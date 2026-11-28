@@ -211,9 +211,12 @@ pub(crate) fn logo_for(command: &str) -> Logo {
 
 /// Identificador estable para perfiles y ramas: minúsculas y separadores simples.
 pub(crate) fn slug(name: &str) -> String {
-    let slug = name
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
+    let mut ascii = String::with_capacity(name.len());
+    for c in name.to_lowercase().chars() {
+        fold(c, &mut ascii);
+    }
+    let slug = ascii
+        .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("-");
@@ -221,6 +224,28 @@ pub(crate) fn slug(name: &str) -> String {
         "agent".into()
     } else {
         slug
+    }
+}
+
+/// La letra sin su acento (`á` → `a`, `ñ` → `n`, `ß` → `ss`). El slug nombra una rama y una
+/// carpeta: git acepta los acentos, pero los escapa al listar los worktrees y cualquier script que
+/// arme la ruta a mano se tropieza. Lo que no es una letra latina (cirílico, kanji) hace de
+/// separador; si no queda nada, `slug` usa "agent".
+fn fold(c: char, out: &mut String) {
+    match c {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => out.push('a'),
+        'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+        'í' | 'ì' | 'î' | 'ï' => out.push('i'),
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => out.push('o'),
+        'ú' | 'ù' | 'û' | 'ü' => out.push('u'),
+        'ý' | 'ÿ' => out.push('y'),
+        'ñ' => out.push('n'),
+        'ç' => out.push('c'),
+        'ß' => out.push_str("ss"),
+        'æ' => out.push_str("ae"),
+        'œ' => out.push_str("oe"),
+        c if c.is_ascii_alphanumeric() => out.push(c),
+        _ => out.push('-'),
     }
 }
 
@@ -787,11 +812,46 @@ mod tests {
     }
 
     #[test]
-    fn slugs_normalize_separators_and_keep_unicode_letters() {
+    fn slugs_normalize_separators_and_drop_accents() {
         assert_eq!(slug("Gemini CLI"), "gemini-cli");
-        assert_eq!(slug("  Mi__Agente / rápido! "), "mi-agente-rápido");
+        assert_eq!(slug("  Mi__Agente / rápido! "), "mi-agente-rapido");
+        // Una rama y una carpeta en ASCII, aunque el título venga con tildes.
+        assert_eq!(slug("Agregar pie de página"), "agregar-pie-de-pagina");
+        assert_eq!(slug("Año nuevo, ¿qué tal?"), "ano-nuevo-que-tal");
+        assert_eq!(slug("Straße für Köln"), "strasse-fur-koln");
+        // Lo que no es latino no deja nada que nombrar.
+        assert_eq!(slug("日本語"), "agent");
         assert_eq!(slug("---"), "agent");
         assert_eq!(slug(""), "agent");
+    }
+
+    #[test]
+    fn an_accented_title_still_gives_an_ascii_folder_and_branch() {
+        let repo = std::env::temp_dir().join(format!("orion-tilde-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |args: &[&str]| git(&repo, args).unwrap();
+        run(&["init", "-q"]);
+        run(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ]);
+
+        // Los títulos los escribe el planificador, y en español vienen con tildes.
+        let wt = create_worktree(&repo, "Agregar pie de página", None).unwrap();
+        assert_eq!(wt.file_name().unwrap(), "agregar-pie-de-pagina-1");
+        assert_eq!(
+            git(&wt, &["branch", "--show-current"]).unwrap(),
+            "orion/agregar-pie-de-pagina-1"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]
