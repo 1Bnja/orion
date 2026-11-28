@@ -9,7 +9,11 @@ mantener una sesión interactiva. `use_for` describe su utilidad al planificador
 El catálogo incluye los providers con plantilla y filtra los binarios disponibles antes
 de planificar, con la misma detección de instalaciones rotas que la paleta. La presencia
 del binario no comprueba credenciales, modelos ni la configuración propia del CLI.
-Claude Code sigue siendo necesario para planificar.
+Para planificar sirve cualquiera de estos CLIs instalados; la ventana muestra solo los que encuentra:
+Claude Code (`claude -p` con `--json-schema`), Gemini CLI (`gemini --approval-mode plan -p`),
+Codex (`codex exec --sandbox read-only -`), Qwen Code (como Gemini) y Antigravity
+(`agy --mode plan -p` con `--json-schema`, el prompt como argumento). Gemini, Codex y Qwen reciben
+el esquema en las instrucciones y usan el modelo y la cuenta configurados en su propio CLI.
 
 ## Referencias de los comandos
 
@@ -20,6 +24,7 @@ no ejecutan consultas reales a estos servicios.
 | --- | --- | --- |
 | Claude Code | `claude {prompt}` | [Referencia CLI](https://code.claude.com/docs/en/cli-reference) |
 | Gemini CLI | `gemini --prompt-interactive {prompt}` | [Configuración](https://geminicli.com/docs/reference/configuration/) |
+| Antigravity CLI | `agy -i {prompt}` | [Referencia CLI](https://antigravity.google/docs/cli/reference/) |
 | Codex | `codex {prompt}` | [Referencia CLI](https://developers.openai.com/codex/cli/reference) |
 | OpenCode | `opencode --prompt {prompt}` | [Referencia CLI V1, TUI](https://opencode.ai/v1/docs/cli/) |
 | Qwen Code | `qwen --prompt-interactive {prompt}` | [Argumentos CLI](https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/settings.md) |

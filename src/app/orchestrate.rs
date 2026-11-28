@@ -138,7 +138,7 @@ pub(super) struct Orchestrate {
     planner: Planner,
     /// El plan lanzado y cómo va cada subtarea; vacío = ninguno en curso.
     plan: Vec<(Subtask, Run)>,
-    /// Índice en `view::PLANNERS`: quién arma el plan.
+    /// Índice en `orchestrator::PLANNERS`: quién arma el plan.
     planner_model: usize,
     /// Los ejecutores que apagaste del equipo.
     excluded: HashSet<String>,
@@ -430,7 +430,7 @@ impl Orion {
         let mut catalog = crate::orchestrator::catalog(&self.settings);
         catalog.retain(|e| !o.excluded.contains(&e.id));
         let extra = self.settings.executors.len();
-        let model = view::PLANNERS[o.planner_model].0;
+        let model = &crate::orchestrator::PLANNERS[o.planner_model];
         let (task, dir, step, planner, ctx) = (
             o.task.clone(),
             o.dir.clone(),

@@ -52,6 +52,17 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         install: "https://geminicli.com/docs/get-started/installation/",
     },
     Provider {
+        name: "Antigravity CLI",
+        binary: "agy",
+        logo: Logo::Generic,
+        command: "agy",
+        about: "Google · antigravity.google/docs/cli",
+        // -i ejecuta el prompt inicial y sigue la sesión interactiva; -p es headless y termina.
+        executor: Some("agy -i {prompt}"),
+        use_for: "programar, explorar repositorios y revisar código con Antigravity",
+        install: "https://antigravity.google/docs/cli/reference/",
+    },
+    Provider {
         name: "Codex",
         binary: "codex",
         logo: Logo::Codex,
