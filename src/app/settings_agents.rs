@@ -193,7 +193,7 @@ fn test_command(shell: &ShellKind, run: &TestRun) -> String {
         use_for: String::new(),
         command: run.command.clone(),
     };
-    agent_command(shell, &subtask, &[executor])
+    agent_command(shell, &subtask, &[executor], None)
 }
 
 impl Orion {

@@ -49,6 +49,10 @@ tocarlo, es la documentación real.
   de cada sistema), [`docs/agent-providers.md`](docs/agent-providers.md) (los CLIs y de dónde
   salen sus comandos), [`assets/`](assets).
 
+Cuando el orquestador de Orion reparte una tarea, el planificador lee este archivo antes de
+dividirla y cada subtarea arranca leyéndolo: es el único contexto que comparten todos los agentes,
+así que lo que diga acá vale para todos.
+
 ## Convenciones
 
 - **Idioma**: español en los comentarios, en los mensajes de commit y en los textos de la UI.

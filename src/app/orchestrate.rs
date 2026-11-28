@@ -11,7 +11,7 @@ use super::overlay;
 use super::{AgentStatus, Orion, Tab};
 use crate::grid::{is_spacer, visible_rows};
 use crate::orchestrator::{
-    Dep, Gate, Planner, Subtask, agent_command, gate, has_commits, prepare_worktree,
+    Dep, Gate, Planner, Subtask, agent_command, gate, has_commits, prepare_worktree, project_map,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -635,7 +635,8 @@ impl Orion {
             Err(e) => return Run::Blocked(e),
         };
         let catalog = crate::orchestrator::catalog(&self.settings);
-        let command = |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog);
+        let map = project_map(&repo);
+        let command = |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog, map);
         if !self.launch_agent(ctx, Some(path.clone()), &s.title, false, command) {
             return Run::Blocked("no pude abrir su pestaña".into());
         }

@@ -60,6 +60,10 @@ its own branch, and Orion tells you when one of them needs you.
   round, the next one is marked, and each working agent shows how long it has been going (`12 s`,
   `3 min`, `1 h 5 min`) and its latest line of activity. Requires
   [Claude Code](https://code.claude.com), installed and signed in.
+- **A shared map of the project**: if the repo has an `AGENTS.md` (or a `CLAUDE.md`) at its root,
+  the planner reads it before splitting the task, and every subtask starts by reading it, whichever
+  CLI runs it. So all the agents work from the same structure and the same conventions, without
+  repeating them in each prompt.
 - **Alerts**: a tab shows a pulsing dot when an agent finishes or asks for permission, even if
   you're looking at another tab.
 - **`Shift+Enter`** adds a new line, for multi-line prompts.
