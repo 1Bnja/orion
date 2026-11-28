@@ -217,44 +217,72 @@ fn mapped(path: &str) -> bool {
     ext.is_some_and(|e| CODE.contains(&e.as_str()))
 }
 
-/// La primera línea de la cabecera del archivo: el comentario con el que abre (`//!`, `///`, `//`,
-/// `#`, `--`) o su primer título de markdown. Nada si empieza con código.
+/// La cabecera del archivo: el comentario con el que abre, sea del lenguaje que sea (`//!`, `///`,
+/// `//`, `#`, `--`, `/* */`, `<!-- -->`) o el primer título si es markdown. Junta sus líneas hasta
+/// la primera frase. Nada si el archivo empieza con código.
 fn headline(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let markdown = path.extension().is_some_and(|e| e == "md");
-    let mut header = String::new();
+    let (mut header, mut block) = (String::new(), false);
     for line in text.lines().take(20) {
         let line = line.trim();
-        if line.starts_with("#!") || line.starts_with("<!--") {
-            continue;
+        if line.starts_with("#!") {
+            continue; // el shebang no cuenta
         }
-        if line.is_empty() {
+        if line.is_empty() && !block {
             if header.is_empty() {
                 continue;
             }
             break; // la cabecera terminó
         }
-        let comment = if markdown {
-            line.strip_prefix("# ")
+        let piece = if block {
+            // Dentro de un /* … */ las líneas no necesitan marca; el `*` es adorno.
+            line.strip_prefix('*').unwrap_or(line)
+        } else if markdown {
+            // En un .md el texto es el contenido: solo su título dice de qué va.
+            let Some(titulo) = line.strip_prefix("# ") else {
+                break;
+            };
+            titulo
         } else {
-            ["//!", "///", "//", "#", "--"]
+            let abre = ["/*", "<!--"].iter().find_map(|m| line.strip_prefix(m));
+            let linea = ["//!", "///", "//", "#", "--"]
                 .iter()
-                .find_map(|m| line.strip_prefix(m))
+                .find_map(|m| line.strip_prefix(m));
+            match (abre, linea) {
+                (Some(texto), _) => {
+                    block = !closes(line);
+                    texto
+                }
+                (None, Some(texto)) => texto,
+                (None, None) => break, // empieza el código
+            }
         };
-        let Some(piece) = comment else {
-            break; // empieza el código
-        };
-        if !header.is_empty() {
-            header.push(' ');
+        let piece = piece.trim_end_matches("*/").trim_end_matches("-->").trim();
+        if !piece.is_empty() {
+            if !header.is_empty() {
+                header.push(' ');
+            }
+            header.push_str(piece);
         }
-        header.push_str(piece.trim());
         // Con una frase alcanza para saber qué hace el archivo.
-        if header.trim_end().ends_with('.') {
+        if header.ends_with('.') || (block && closes(line)) {
             break;
+        }
+        if closes(line) {
+            block = false;
+            if !header.is_empty() {
+                break;
+            }
         }
     }
     let header = header.trim();
     (!header.is_empty()).then(|| shorten(header))
+}
+
+/// Si esa línea cierra un comentario de bloque.
+fn closes(line: &str) -> bool {
+    line.ends_with("*/") || line.ends_with("-->")
 }
 
 /// Una línea corta: sin cortar una palabra por la mitad y sin el punto final.
@@ -312,11 +340,24 @@ mod tests {
             Some("Arma el paquete".into())
         );
         assert_eq!(write("c.md", "# Título\n\ntexto"), Some("Título".into()));
+        assert_eq!(
+            write("d.css", "/* Los colores del tema. */\nbody { color: red; }"),
+            Some("Los colores del tema".into())
+        );
+        assert_eq!(
+            write("e.html", "<!-- La portada del sitio. -->\n<!DOCTYPE html>"),
+            Some("La portada del sitio".into())
+        );
+        // Un comentario de varias líneas se junta en una frase.
+        assert_eq!(
+            write("f.css", "/*\n * Tipografía\n * y colores.\n */\nbody {}"),
+            Some("Tipografía y colores".into())
+        );
         // Empieza con código: no hay cabecera que contar.
-        assert_eq!(write("d.rs", "use std::fs;\n// tarde"), None);
+        assert_eq!(write("g.rs", "use std::fs;\n// tarde"), None);
         // Se corta sin partir una palabra.
         let largo = format!("// {}", "palabra ".repeat(30));
-        let corto = write("e.rs", &largo).unwrap();
+        let corto = write("h.rs", &largo).unwrap();
         assert!(corto.chars().count() <= MAX_DESC + 1, "{corto}");
         assert!(corto.ends_with('…'), "{corto}");
         let _ = std::fs::remove_dir_all(&dir);
