@@ -9,7 +9,7 @@ use super::graph::{self, Edge};
 use super::{Orchestrate, Run, Step};
 use crate::colors::theme;
 use crate::config::Executor;
-use crate::orchestrator::Subtask;
+use crate::orchestrator::{PLANNERS, Subtask};
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
@@ -48,26 +48,6 @@ pub(super) enum Intent {
 
 /// Un ejecutor del catálogo y por qué no se puede usar (None = está instalado).
 pub(super) type Member = (Executor, Option<String>);
-
-/// Quién puede planificar: id y para qué conviene.
-pub(super) const PLANNERS: [(&str, &str); 4] = [
-    (
-        "claude-opus-5-5",
-        "Recomendado. El mejor reparto en tareas grandes o con partes que dependen entre sí.",
-    ),
-    (
-        "claude-sonnet-5-5",
-        "Más rápido y consume menos. Ideal para tareas acotadas.",
-    ),
-    (
-        "claude-haiku-5-5",
-        "El más económico. Úsalo cuando el reparto es evidente.",
-    ),
-    (
-        "claude-fable-5-2",
-        "El más potente, para tareas muy complejas. Puede no estar incluido en tu plan.",
-    ),
-];
 
 /// Puntos de partida para no empezar con la caja vacía: nombre y texto.
 const EXAMPLES: [(&str, &str); 4] = [
@@ -378,14 +358,28 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
         "Planificador",
         "analiza el repo y arma el plan, sin cambiar código",
     );
+    // Solo los instalados: si el elegido desaparece, pasa al primero que haya.
+    let available = crate::orchestrator::planners();
+    if !available.contains(&o.planner_model)
+        && let Some(&first) = available.first()
+    {
+        o.planner_model = first;
+    }
     ui.horizontal_wrapped(|ui| {
-        for (i, (id, _)) in PLANNERS.iter().enumerate() {
-            if overlay::chip(ui, &display_name(id), o.planner_model == i, true, false).clicked() {
+        for &i in &available {
+            if overlay::chip(ui, PLANNERS[i].name, o.planner_model == i, true, false).clicked() {
                 o.planner_model = i;
             }
         }
     });
-    note(ui, PLANNERS[o.planner_model].1);
+    note(
+        ui,
+        if available.is_empty() {
+            "No encuentro ningún planificador: instala Claude Code, Gemini CLI, Codex, Qwen Code o Antigravity CLI."
+        } else {
+            PLANNERS[o.planner_model].about
+        },
+    );
 
     section(ui, "Equipo", "quiénes pueden recibir subtareas");
     let on = |o: &Orchestrate, m: &Member| m.1.is_none() && !o.excluded.contains(&m.0.id);
@@ -532,6 +526,8 @@ fn plan_blocker(o: &Orchestrate, team: &[Member]) -> Option<&'static str> {
         .any(|m| m.1.is_none() && !o.excluded.contains(&m.0.id))
     {
         Some("No hay ningún agente disponible en el equipo")
+    } else if !crate::orchestrator::planners().contains(&o.planner_model) {
+        Some("No hay ningún planificador instalado")
     } else {
         None
     }
@@ -546,7 +542,7 @@ fn planning(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
         spinner(ui, rect.center(), 11.0, theme().fg, time);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let planner = display_name(PLANNERS[o.planner_model].0);
+            let planner = PLANNERS[o.planner_model].name;
             ui.label(
                 RichText::new(format!("{planner} está analizando el repo"))
                     .font(medium(14.0))
