@@ -162,14 +162,6 @@ fn schema(executors: &[Executor]) -> String {
     )
 }
 
-/// El mapa del proyecto que comparten los agentes: `AGENTS.md`, o `CLAUDE.md` si es el que hay.
-/// Devuelve su nombre, para nombrárselo a cada agente; `None` si el repo no tiene ninguno.
-pub(crate) fn project_map(dir: &Path) -> Option<&'static str> {
-    ["AGENTS.md", "CLAUDE.md"]
-        .into_iter()
-        .find(|name| dir.join(name).is_file())
-}
-
 /// Lo primero que se le pide a cada agente. Va en el prompt y no en el archivo que su CLI busque
 /// por su cuenta, porque cada uno busca un nombre distinto (`CLAUDE.md`, `GEMINI.md`…) y algunos
 /// ninguno: así todos arrancan del mismo mapa, y al ser el mismo texto entra en la caché de prompts.
@@ -247,7 +239,7 @@ pub(crate) fn plan(
     // La tarea va por stdin: en Windows, claude.cmd tiene reglas de comillas delicadas para los argumentos.
     let mut stdin = child.stdin.take().expect("stdin es piped");
     stdin
-        .write_all(instructions(task, &executors, project_map(dir)).as_bytes())
+        .write_all(instructions(task, &executors, crate::project_map::find(dir)).as_bytes())
         .map_err(|e| e.to_string())?;
     drop(stdin); // cerrarlo: así claude sabe que el prompt terminó
     let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
@@ -830,23 +822,6 @@ executor = "mi-agente --interactive {prompt}"
         );
         let with = legacy_catalog(&[executor("junie", "x", "junie")]);
         assert!(parse_plan(&out, &with).is_ok());
-    }
-
-    #[test]
-    fn the_project_map_is_agents_md_or_claude_md() {
-        let base = std::env::temp_dir().join(format!("orion-mapa-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        assert_eq!(project_map(&base), None);
-
-        std::fs::write(base.join("CLAUDE.md"), "ver AGENTS.md").unwrap();
-        assert_eq!(project_map(&base), Some("CLAUDE.md"));
-
-        // Con los dos gana AGENTS.md: el otro suele apuntar a este.
-        std::fs::write(base.join("AGENTS.md"), "# mapa").unwrap();
-        assert_eq!(project_map(&base), Some("AGENTS.md"));
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
