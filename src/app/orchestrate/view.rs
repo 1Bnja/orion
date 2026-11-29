@@ -9,7 +9,10 @@ use super::graph::{self, Edge};
 use super::{Orchestrate, Run, Step};
 use crate::colors::theme;
 use crate::config::Executor;
-use crate::orchestrator::{MAX_SUBTASKS, PLANNERS, Subtask, launch_blocker, toggle_dependency};
+use crate::orchestrator::{
+    INSTRUCTIONS_FILE, MAX_SUBTASKS, PLANNERS, Subtask, launch_blocker, project_instructions,
+    toggle_dependency,
+};
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
@@ -1064,6 +1067,21 @@ fn review(
     }
     if full {
         add.on_hover_text(format!("Un plan admite hasta {MAX_SUBTASKS} subtareas"));
+    }
+    // ponytail: se lee en cada frame (es un archivo chico) y así se ve lo recién editado.
+    if let Some(common) = project_instructions(&o.dir) {
+        let title = RichText::new("Instrucciones comunes")
+            .font(medium(12.5))
+            .color(theme().fg);
+        egui::CollapsingHeader::new(title)
+            .id_salt("instrucciones")
+            .show(ui, |ui| {
+                note(
+                    ui,
+                    &format!("Van al final de cada prompt. Se editan en {INSTRUCTIONS_FILE}."),
+                );
+                note(ui, &common);
+            });
     }
     note(
         ui,

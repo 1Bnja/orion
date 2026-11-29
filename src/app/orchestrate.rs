@@ -12,7 +12,8 @@ use super::overlay;
 use super::{AgentStatus, Orion, Tab};
 use crate::orchestrator::{
     Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, add_subtask, agent_command, conflict_note,
-    gate, has_commits, launch_blocker, prepare_worktree, remove_subtask, toggle_dependency,
+    gate, has_commits, launch_blocker, prepare_worktree, project_instructions, remove_subtask,
+    toggle_dependency,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -701,6 +702,9 @@ impl Orion {
                 s.title
             )
         });
+        if let Some(common) = project_instructions(&repo) {
+            s.prompt = format!("{} {common}", s.prompt);
+        }
         let catalog = crate::orchestrator::catalog(&self.settings);
         let map = crate::project_map::find(&repo);
         let command = |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog, map);
