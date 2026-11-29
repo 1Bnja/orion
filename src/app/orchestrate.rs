@@ -9,9 +9,9 @@ mod view;
 
 use super::overlay;
 use super::{AgentStatus, Orion, Tab};
-use crate::grid::{is_spacer, visible_rows};
 use crate::orchestrator::{
-    Dep, Gate, Planner, Subtask, agent_command, gate, has_commits, prepare_worktree,
+    Dep, Gate, Planner, Prepared, Subtask, agent_command, conflict_note, gate, has_commits,
+    prepare_worktree,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -503,7 +503,8 @@ impl Orion {
                             Some(Run::Blocked(why))
                         }
                         Gate::Ready => {
-                            let run = self.start_subtask(ctx, i, &branches);
+                            let (run, notice) = self.start_subtask(ctx, i, &branches);
+                            news.extend(notice);
                             match &run {
                                 Run::Blocked(why) => {
                                     news.push(format!("«{title}» no arrancó: {why}"))
@@ -616,36 +617,53 @@ impl Orion {
                 };
                 let tab = self.tabs.iter().find(|t| t.agent_run == Some(pane))?;
                 let session = tab.panes()?.get(pane)?;
-                let row = visible_rows(&session.term).iter().rev().find_map(|row| {
-                    let cells = row.iter().filter(|c| !is_spacer(c));
-                    let text: String = cells.map(|c| c.c).collect();
-                    view::meaningful(&text).then(|| text.trim_end().to_string())
-                })?;
-                Some((pane, row))
+                Some((pane, super::last_row(session)?))
             })
             .collect()
     }
 
     /// Abre la subtarea `i` en un worktree que parte de las ramas de sus dependencias.
-    fn start_subtask(&mut self, ctx: &egui::Context, i: usize, branches: &[String]) -> Run {
-        let s = self.orchestrate.plan[i].0.clone();
+    /// Además del estado, un aviso si arrancó con una fusión a medias que tiene que resolver.
+    fn start_subtask(
+        &mut self,
+        ctx: &egui::Context,
+        i: usize,
+        branches: &[String],
+    ) -> (Run, Option<String>) {
+        let mut s = self.orchestrate.plan[i].0.clone();
         let repo = self.orchestrate.dir.clone();
-        let (path, branch, base) = match prepare_worktree(&repo, &s.title, branches) {
+        let prepared = match prepare_worktree(&repo, &s.title, branches) {
             Ok(ready) => ready,
-            Err(e) => return Run::Blocked(e),
+            Err(e) => return (Run::Blocked(e), None),
         };
+        let Prepared {
+            path, branch, base, ..
+        } = prepared;
+        // Con una fusión a medias, lo primero que lee el agente es qué chocó y cómo cerrarla.
+        let notice = prepared.conflict.as_ref().map(|conflict| {
+            s.prompt = format!("{} {}", conflict_note(conflict), s.prompt);
+            let files = conflict.files.join(", ");
+            format!(
+                "«{}» arrancó con un conflicto para resolver en {files}",
+                s.title
+            )
+        });
         let catalog = crate::orchestrator::catalog(&self.settings);
         let map = crate::project_map::find(&repo);
         let command = |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog, map);
         if !self.launch_agent(ctx, Some(path.clone()), &s.title, false, command) {
-            return Run::Blocked("no pude abrir su pestaña".into());
+            return (Run::Blocked("no pude abrir su pestaña".into()), None);
         }
         // `launch_agent` la tomó por una terminal en esa carpeta: es un worktree de `repo`.
         let tab = &mut self.tabs[self.active];
         (tab.repo, tab.worktree) = (Some(repo), Some(path));
+        // Lo que su banda cuenta: su rama, qué se le pidió y con qué modelo corre.
+        tab.branch = Some(branch.clone());
+        tab.task = Some(s.title.clone());
+        tab.model = Some(view::display_name(&s.executor));
         let pane = tab.agent_run.unwrap_or(tab.focus);
         self.orchestrate.since.insert(pane, Instant::now());
-        Run::Working { pane, branch, base }
+        (Run::Working { pane, branch, base }, notice)
     }
 }
 

@@ -515,28 +515,93 @@ pub(crate) fn gate(deps: &[(&str, Dep)]) -> Gate {
 
 use crate::agents::git;
 
+/// El worktree de una subtarea, listo para su agente.
+#[derive(Debug)]
+pub(crate) struct Prepared {
+    pub(crate) path: PathBuf,
+    pub(crate) branch: String,
+    /// El commit del que parte el agente (para saber después si hizo commits propios).
+    pub(crate) base: String,
+    /// Una fusión de sus dependencias que chocó y quedó a medias para que la resuelva el agente.
+    pub(crate) conflict: Option<Conflict>,
+}
+
+/// Una fusión que chocó al juntar las ramas de las dependencias.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Conflict {
+    /// La rama que chocó.
+    pub(crate) branch: String,
+    /// Los archivos con conflicto.
+    pub(crate) files: Vec<String>,
+    /// Las ramas que todavía faltan fusionar después de esa.
+    pub(crate) rest: Vec<String>,
+}
+
 /// Un worktree para la subtarea `title` con el código de las ramas de sus dependencias: parte de la
-/// primera y fusiona las demás. Si una fusión choca, la deshace y devuelve el error (el worktree queda
-/// limpio, por si quieres resolverlo a mano). Devuelve la carpeta, su rama y el commit del que parte
-/// el agente (para saber después si hizo commits propios).
+/// primera y fusiona las demás. Si una fusión choca, no la deshace: queda a medias en el worktree
+/// y el agente arranca con la instrucción de resolverla (`conflict_note`). Varias subtareas en
+/// paralelo tocan seguido el mismo archivo (las rutas, el menú), y juntar eso es justo el trabajo
+/// de la que depende de todas; deshacerlo la dejaba bloqueada, y «Reintentar» volvía a chocar.
+/// Si falla otra cosa, se deshace la fusión, se borra el worktree y se devuelve el error.
 pub(crate) fn prepare_worktree(
     repo: &Path,
     title: &str,
     deps: &[String],
-) -> Result<(PathBuf, String, String), String> {
+) -> Result<Prepared, String> {
     let path = crate::agents::create_worktree(repo, title, deps.first().map(String::as_str))?;
-    for branch in deps.iter().skip(1) {
-        if let Err(e) = git(&path, &["merge", "--no-edit", branch]) {
-            let _ = git(&path, &["merge", "--abort"]);
-            return Err(format!(
-                "chocó al fusionar {branch} en {}: deshice la fusión ({e})",
-                path.display()
-            ));
+    // Un error deja el worktree vacío: se borra para que «Reintentar» no los vaya juntando.
+    let discard = |e: String| {
+        if let Some(branch) = crate::agents::worktree_branch(&path) {
+            let _ = crate::agents::remove_worktree(repo, &path, &branch);
         }
+        e
+    };
+    let mut conflict = None;
+    for (k, branch) in deps.iter().enumerate().skip(1) {
+        let Err(e) = git(&path, &["merge", "--no-edit", branch]) else {
+            continue;
+        };
+        let files = git(&path, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+        let files: Vec<String> = files.lines().map(str::to_string).collect();
+        if files.is_empty() {
+            let _ = git(&path, &["merge", "--abort"]);
+            return Err(discard(format!("no pude fusionar {branch}: {e}")));
+        }
+        let rest = deps[k + 1..].to_vec();
+        conflict = Some(Conflict {
+            branch: branch.clone(),
+            files,
+            rest,
+        });
+        break;
     }
-    let branch = git(&path, &["branch", "--show-current"])?;
-    let base = git(&path, &["rev-parse", "HEAD"])?;
-    Ok((path, branch, base))
+    let branch = git(&path, &["branch", "--show-current"]).map_err(discard)?;
+    let base = git(&path, &["rev-parse", "HEAD"]).map_err(discard)?;
+    Ok(Prepared {
+        path,
+        branch,
+        base,
+        conflict,
+    })
+}
+
+/// Lo que se le dice primero al agente cuya fusión quedó a medias: qué chocó, cómo cerrarla y qué
+/// ramas le faltan. Sin comillas invertidas: el prompt viaja entre comillas por la shell.
+pub(crate) fn conflict_note(conflict: &Conflict) -> String {
+    let mut note = format!(
+        "Tu worktree arranca con una fusión a medias: al juntar la rama {} hubo conflictos en {}. \
+         Lo primero es resolverlos conservando lo que aporta cada rama, y cerrar la fusión con \
+         git add y git commit --no-edit.",
+        conflict.branch,
+        conflict.files.join(", ")
+    );
+    if !conflict.rest.is_empty() {
+        note += &format!(
+            " Después fusiona también {} con git merge --no-edit, resolviendo igual lo que choque.",
+            conflict.rest.join(", ")
+        );
+    }
+    note + " Recién entonces sigue con la tarea:"
 }
 
 /// Si `branch` tiene commits que no están en `base`. Ante un error de git, no.
@@ -879,7 +944,12 @@ executor = "mi-agente --interactive {prompt}"
         run(&repo, &["commit", "-q", "-m", "base"]);
         // Un "agente" que escribe un archivo y hace commit en su rama.
         let work = |title: &str, deps: &[String], file: &str, text: &str| {
-            let (path, branch, start) = prepare_worktree(&repo, title, deps).unwrap();
+            let Prepared {
+                path,
+                branch,
+                base: start,
+                ..
+            } = prepare_worktree(&repo, title, deps).unwrap();
             assert!(!has_commits(&repo, &start, &branch), "todavía no hizo nada");
             std::fs::write(path.join(file), text).unwrap();
             run(&path, &["add", "."]);
@@ -893,19 +963,31 @@ executor = "mi-agente --interactive {prompt}"
         let after_a = work("D", std::slice::from_ref(&a), "d.txt", "d");
         assert!(run(&repo, &["log", "--format=%s", &after_a]).contains('A'));
         // Depende de las dos: parte de A y fusiona B.
-        let (both, _, _) = prepare_worktree(&repo, "C", &[a, b]).unwrap();
-        assert!(both.join("a.txt").exists() && both.join("b.txt").exists());
+        let both = prepare_worktree(&repo, "C", &[a, b.clone()]).unwrap();
+        assert!(both.path.join("a.txt").exists() && both.path.join("b.txt").exists());
+        assert_eq!(both.conflict, None);
 
-        // Dos ramas que cambian la misma línea: la fusión choca y no queda a medias.
+        // Dos ramas que cambian la misma línea: la fusión choca y queda a medias para el agente,
+        // que además sabe qué archivo chocó y qué rama le falta juntar después.
         let x = work("X", &[], "comun.txt", "x\n");
         let y = work("Y", &[], "comun.txt", "y\n");
-        let err = prepare_worktree(&repo, "Z", &[x, y]).unwrap_err();
-        assert!(err.contains("chocó"), "{err}");
-        let z = repo.join(".orion/worktrees/z-1");
-        assert_eq!(run(&z, &["status", "--porcelain"]), "");
-        assert!(git(&z, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).is_err());
-        let text = std::fs::read_to_string(z.join("comun.txt")).unwrap();
-        assert_eq!(text.trim(), "x");
+        let z = prepare_worktree(&repo, "Z", &[x, y.clone(), b.clone()]).unwrap();
+        let conflict = z.conflict.expect("chocó");
+        assert_eq!(conflict.branch, y);
+        assert_eq!(conflict.files, ["comun.txt"]);
+        assert_eq!(conflict.rest, [b]);
+        assert!(git(&z.path, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).is_ok());
+        let text = std::fs::read_to_string(z.path.join("comun.txt")).unwrap();
+        assert!(
+            text.contains("<<<<<<<"),
+            "el conflicto queda en el archivo: {text}"
+        );
+        let note = conflict_note(&conflict);
+        assert!(
+            note.contains("comun.txt") && note.contains(&conflict.rest[0]),
+            "{note}"
+        );
+        assert!(!note.contains('`'), "sin comillas invertidas: {note}");
 
         let _ = std::fs::remove_dir_all(&base);
     }

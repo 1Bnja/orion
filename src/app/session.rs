@@ -72,11 +72,44 @@ pub(super) struct Session {
     pub(super) cwd: Option<std::path::PathBuf>,
     /// El agente que Orion escribió en este panel, seguido por las marcas de la shell.
     pub(super) agent: Option<AgentWatch>,
+    /// Cuándo llegó la última salida de la shell (ver `busy`).
+    last_output: Instant,
 }
 
 /// Un comando que terminó en una pestaña que no miras avisa solo si tardó al menos esto
 /// (que `dir` termine no es noticia; que termine un build de 2 minutos, sí).
 const LONG_COMMAND: Duration = Duration::from_secs(10);
+
+/// Lo que escriben los agentes cuando te piden algo (en minúsculas): el menú de un permiso, un
+/// sí o no, una confirmación. Son las opciones o la tecla, no la pregunta: «¿Quieres que…?»
+/// también sale en una respuesta normal, y entonces no necesita nada de ti.
+/// ponytail: es el texto de cada agente y cambia con sus versiones; uno que pregunte con otras
+/// palabras se va a ver «Terminó». Si un agente avisa por OSC 9 (`attention`), eso también cuenta.
+const ASKS: [&str; 9] = [
+    "1. yes",                 // Claude Code, Codex y Gemini: «❯ 1. Yes», «› 1. Yes, proceed»
+    "press enter to confirm", // Codex
+    "esc to cancel",          // Claude Code y Codex, en sus diálogos
+    "allow execution",        // Gemini CLI
+    "apply this change",      // Gemini CLI
+    "permission required",    // OpenCode
+    "(y)es",                  // Aider: «(Y)es/(N)o»
+    "(y/n)",
+    "[y/n]",
+];
+
+/// Cuántas filas del fondo de la pantalla se miran: ahí ponen los agentes sus diálogos. Más
+/// arriba quedan respuestas viejas, que ya no piden nada.
+const ASK_ROWS: usize = 14;
+
+/// Si una fila le pide algo a la persona (ver `ASKS`).
+fn asks(row: &str) -> bool {
+    let row = row.to_lowercase();
+    ASKS.iter().any(|ask| row.contains(ask))
+}
+
+/// Sin salida durante este rato, un agente dejó de trabajar: te está esperando. Dos segundos
+/// aguantan las pausas de un modelo entre una herramienta y la siguiente.
+const QUIET: Duration = Duration::from_secs(2);
 
 /// Tiempo máximo por frame para procesar salida de la shell. El resto queda para el próximo frame.
 /// A ~60 MB/s son unos 600 KB por frame: de sobra para cualquier uso normal.
@@ -142,6 +175,7 @@ impl Session {
             attention: None,
             cwd: None,
             agent: None,
+            last_output: Instant::now(),
         })
     }
 
@@ -171,6 +205,7 @@ impl Session {
         let start = Instant::now();
         // try_recv no bloquea: si no hay nada (o el lector terminó), se sale del while.
         while let Ok(chunk) = self.rx.try_recv() {
+            self.last_output = start;
             for piece in self.marks.feed(&chunk) {
                 match piece {
                     Piece::Data(bytes) => self.processor.advance(&mut self.term, &bytes),
@@ -207,6 +242,36 @@ impl Session {
             }
         }
         false
+    }
+
+    /// Si su programa está escribiendo ahora mismo. Un agente sigue siendo el mismo comando
+    /// desde que arranca hasta que escribes `/exit`, así que las marcas de la shell no separan
+    /// «pensando» de «ya te contestó y espera»: lo que las separa es si sigue saliendo texto.
+    /// ponytail: mira si llegaron bytes, no si cambió la pantalla; un programa que se redibuja
+    /// solo, sin cambiar nada, se vería como si trabajara.
+    pub(super) fn busy(&self) -> bool {
+        self.last_output.elapsed() < QUIET
+    }
+
+    /// Si su programa te está pidiendo que hagas algo: aprobar un comando, aceptar un cambio,
+    /// contestar sí o no. Se mira el fondo de la pantalla, donde los agentes ponen esas
+    /// preguntas, y el último aviso que mandó si habla de un permiso.
+    pub(super) fn asks_for_action(&self) -> bool {
+        let permission = |text: &str| {
+            let text = text.to_lowercase();
+            ["permission", "permiso", "approv", "aprob"]
+                .iter()
+                .any(|word| text.contains(word))
+        };
+        if self.attention.as_deref().is_some_and(permission) {
+            return true;
+        }
+        let rows = crate::grid::visible_rows(&self.term);
+        let bottom = rows.len().saturating_sub(ASK_ROWS);
+        rows[bottom..].iter().any(|row| {
+            let cells = row.iter().filter(|c| !crate::grid::is_spacer(c));
+            asks(&cells.map(|c| c.c).collect::<String>())
+        })
     }
 
     /// Lo que un programa copió desde el último frame (OSC 52), si copió algo.
@@ -482,6 +547,26 @@ impl AgentWatch {
             (Mark::Finished(code), AgentStatus::Running) => self.status = AgentStatus::Done(*code),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod asks_tests {
+    use super::asks;
+
+    #[test]
+    fn a_permission_menu_asks_and_an_answer_does_not() {
+        // Los diálogos de cada agente, como se ven en la terminal.
+        assert!(asks("│ ❯ 1. Yes                                   │"));
+        assert!(asks("› 1. Yes, proceed (y)"));
+        assert!(asks("Press enter to confirm or esc to cancel"));
+        assert!(asks("Allow execution of: 'ls'?"));
+        assert!(asks("Run shell command? (Y)es/(N)o [Yes]:"));
+        // Una respuesta normal, aunque termine en pregunta, no necesita nada de ti.
+        assert!(!asks("¿Quieres que agregue también los tests?"));
+        assert!(!asks("Do you want me to explain the code?"));
+        assert!(!asks("? for shortcuts"));
+        assert!(!asks(""));
     }
 }
 

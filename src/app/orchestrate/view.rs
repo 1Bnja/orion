@@ -1,7 +1,7 @@
 //! Cómo se ve el orquestador: un panel por pasos (describir, revisar el plan, en marcha).
 //! Solo dibuja: lo que se pide vuelve como `Intent` y lo aplica `orchestrate_window`.
 
-use super::super::chrome::{Icon, draw_icon_size, medium};
+use super::super::chrome::{self, Icon, draw_icon_size, elapsed, medium};
 use super::super::overlay::{
     self, Button, Kind, border, dim_text, faint_text, mix, panel_fill, tint,
 };
@@ -20,6 +20,8 @@ use std::time::Duration;
 pub(super) const WIDTH: f32 = 720.0;
 /// Cada cuánto se repinta mientras algo gira: la ventana entera, así que no al máximo.
 const SPINNER_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
+/// Una vuelta del destello que recorre el título de una subtarea en marcha.
+const SWEEP: f32 = 1.6;
 const PAD: i8 = 20;
 
 /// Lo que se pidió desde la ventana.
@@ -69,8 +71,13 @@ const EXAMPLES: [(&str, &str); 4] = [
     ),
 ];
 
-/// "claude-opus-5-5" → "Opus 5.5"; los demás, su id.
+/// "claude-opus-5-5" → "Opus 5.5"; un agente del catálogo, su nombre ("claude-code" → "Claude
+/// Code", que si no quedaba en "Code"); los demás, su id.
 pub(super) fn display_name(id: &str) -> String {
+    let mut agents = crate::agents::PROVIDERS.iter();
+    if let Some(agent) = agents.find(|p| crate::agents::slug(p.name) == id) {
+        return agent.name.to_string();
+    }
     let Some(rest) = id.strip_prefix("claude-") else {
         return id.to_string();
     };
@@ -1010,17 +1017,6 @@ fn active_round(rounds: &[usize], runs: &[&Run]) -> Option<usize> {
         .min()
 }
 
-/// Cuánto lleva trabajando un agente: "12 s", "3 min", "1 h 5 min".
-fn elapsed(d: Duration) -> String {
-    let secs = d.as_secs();
-    match (secs / 3600, secs / 60 % 60) {
-        (0, 0) => format!("{secs} s"),
-        (0, m) => format!("{m} min"),
-        (h, 0) => format!("{h} h"),
-        (h, m) => format!("{h} h {m} min"),
-    }
-}
-
 /// Qué le falta a una subtarea en espera: "Espera a #2 (trabajando, 4 min) y #3 (en espera)".
 /// Cada dependencia es su índice en el plan, cómo va y cuánto lleva su agente, si se sabe.
 fn waiting_text<'a>(deps: impl IntoIterator<Item = (usize, &'a Run, Option<Duration>)>) -> String {
@@ -1047,12 +1043,6 @@ fn waiting_text<'a>(deps: impl IntoIterator<Item = (usize, &'a Run, Option<Durat
     } else {
         format!("Espera a {} y {last}", pending.join(", "))
     }
-}
-
-/// Si una fila de la terminal dice algo: no solo blancos ni dibujo de cajas.
-pub(super) fn meaningful(row: &str) -> bool {
-    row.chars()
-        .any(|c| !c.is_whitespace() && !('\u{2500}'..='\u{257F}').contains(&c))
 }
 
 fn running(ui: &mut Ui, o: &Orchestrate, activity: &HashMap<u64, String>, out: &mut Vec<Intent>) {
@@ -1186,9 +1176,20 @@ fn running(ui: &mut Ui, o: &Orchestrate, activity: &HashMap<u64, String>, out: &
                             }
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let title = RichText::new(&s.title).font(medium(13.5)).color(theme().fg);
-                            ui.add(egui::Label::new(title).truncate())
-                                .on_hover_text(&s.prompt);
+                            // Mientras su agente trabaja, un destello recorre el título: es lo
+                            // que se le pidió, y se ve que sigue en marcha sin leer el estado.
+                            let font = medium(13.5);
+                            let label = if matches!(run, Run::Working { .. }) {
+                                let phase = chrome::sweep(time, SWEEP);
+                                let glow = theme().accent();
+                                let job =
+                                    chrome::shimmer_job(&s.title, font, theme().fg, glow, phase);
+                                egui::Label::new(job)
+                            } else {
+                                let title = RichText::new(&s.title).font(font).color(theme().fg);
+                                egui::Label::new(title).truncate()
+                            };
+                            ui.add(label).on_hover_text(&s.prompt);
                         });
                     });
                 });
@@ -1407,6 +1408,9 @@ mod tests {
         assert_eq!(display_name("claude-opus-5-5"), "Opus 5.5");
         assert_eq!(display_name("claude-fable-5-2"), "Fable 5.2");
         assert_eq!(display_name("deepseek-pro"), "deepseek-pro");
+        // Un agente del catálogo, aunque su id empiece como el de un modelo de Claude.
+        assert_eq!(display_name("claude-code"), "Claude Code");
+        assert_eq!(display_name("gemini-cli"), "Gemini CLI");
     }
 
     #[test]
@@ -1431,26 +1435,6 @@ mod tests {
         assert!(points.iter().any(|p| p.x == 40.0));
         assert!(points.iter().all(|p| p.x >= 40.0));
         assert!(points.windows(2).all(|w| w[0].y <= w[1].y));
-    }
-
-    #[test]
-    fn rows_with_only_blanks_or_box_drawing_say_nothing() {
-        assert!(!meaningful(""));
-        assert!(!meaningful("    "));
-        assert!(!meaningful("  ─│┌┐  "));
-        assert!(meaningful("│ Leyendo src/app.rs │"));
-        assert!(meaningful("cargo test"));
-    }
-
-    #[test]
-    fn elapsed_time_reads_in_the_biggest_units() {
-        let at = |secs| elapsed(Duration::from_secs(secs));
-        assert_eq!(at(0), "0 s");
-        assert_eq!(at(59), "59 s");
-        assert_eq!(at(60), "1 min");
-        assert_eq!(at(200), "3 min");
-        assert_eq!(at(3600), "1 h");
-        assert_eq!(at(3900), "1 h 5 min");
     }
 
     #[test]

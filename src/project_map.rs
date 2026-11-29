@@ -25,7 +25,6 @@ const POINTERS: &[(&str, &str)] = &[
     ("Claude Code", "CLAUDE.md"),
     ("Gemini CLI", "GEMINI.md"),
     ("Qwen Code", "QWEN.md"),
-    ("Crush", "CRUSH.md"),
 ];
 
 /// Archivos que vale la pena mapear: código y documentación. Lo demás (imágenes, fuentes, íconos)

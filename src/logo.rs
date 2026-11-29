@@ -12,6 +12,12 @@ pub(crate) enum Logo {
     Codex,
     OpenCode,
     Aider,
+    Qwen,
+    Copilot,
+    Cursor,
+    Goose,
+    Kimi,
+    Ollama,
     /// Cualquier otro agente: una ventana de terminal.
     Generic,
 }
@@ -29,6 +35,12 @@ impl Logo {
             Self::Codex => include_str!("../assets/agents/codex.svg"),
             Self::OpenCode => include_str!("../assets/agents/opencode.svg"),
             Self::Aider => include_str!("../assets/agents/aider.svg"),
+            Self::Qwen => include_str!("../assets/agents/qwen.svg"),
+            Self::Copilot => include_str!("../assets/agents/copilot.svg"),
+            Self::Cursor => include_str!("../assets/agents/cursor.svg"),
+            Self::Goose => include_str!("../assets/agents/goose.svg"),
+            Self::Kimi => include_str!("../assets/agents/kimi.svg"),
+            Self::Ollama => include_str!("../assets/agents/ollama.svg"),
             Self::Generic => include_str!("../assets/agents/generic.svg"),
         }
     }
@@ -96,12 +108,18 @@ fn winding(shapes: &[Vec<(f32, f32)>], x: f32, y: f32) -> i32 {
 mod tests {
     use super::*;
 
-    const ALL: [Logo; 6] = [
+    const ALL: [Logo; 12] = [
         Logo::Claude,
         Logo::Gemini,
         Logo::Codex,
         Logo::OpenCode,
         Logo::Aider,
+        Logo::Qwen,
+        Logo::Copilot,
+        Logo::Cursor,
+        Logo::Goose,
+        Logo::Kimi,
+        Logo::Ollama,
         Logo::Generic,
     ];
 
@@ -130,5 +148,14 @@ mod tests {
         assert_eq!(at(Logo::OpenCode, 12, 14), 255); // el bloque dentro del hueco
         assert_eq!(at(Logo::Aider, 12, 11), 0); // el triángulo de la A
         assert_eq!(at(Logo::Claude, 12, 12), 255); // el centro del destello
+        // Los logos que se bajaron venían con la regla "evenodd" y `scripts/logo-svg.py` los
+        // pasó a "nonzero": sus huecos tienen que seguir vacíos.
+        assert_eq!(at(Logo::Ollama, 10, 9), 0); // la cara, por dentro del contorno
+        assert_eq!(at(Logo::Ollama, 4, 9), 255); // el contorno
+        assert_eq!(at(Logo::Cursor, 13, 13), 0); // la cara abierta del cubo
+        assert_eq!(at(Logo::Cursor, 5, 13), 255);
+        assert_eq!(at(Logo::Copilot, 7, 9), 0); // un cristal de las antiparras
+        assert_eq!(at(Logo::Copilot, 9, 14), 255); // un ojo: otro <path>, dentro del hueco
+        assert_eq!(at(Logo::Kimi, 20, 3), 255); // el punto de la K
     }
 }
