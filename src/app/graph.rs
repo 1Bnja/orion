@@ -1218,7 +1218,7 @@ impl GraphTab {
     }
 
     /// Hay una operación de git en curso (mientras, Orion ignora los clics que lanzan otra) o una
-    /// recarga en camino (lo pintado todavía es lo de antes).
+    /// recarga en camino (hasta que llega, la pantalla puede mostrar un WIP que ya no existe).
     #[cfg(test)]
     pub(super) fn busy(&self) -> bool {
         self.actions.busy() || self.loading.is_some()
