@@ -281,10 +281,13 @@ impl Orchestrate {
         self.step.lock().unwrap().clone()
     }
 
-    /// Deja de seguir el plan y cierra la ventana.
+    /// Deja de seguir el plan y vuelve a la tarea, en el mismo repo, con la ventana abierta.
     fn forget(&mut self) {
-        (self.plan, self.open, self.paused) = (Vec::new(), false, false);
+        (self.plan, self.paused) = (Vec::new(), false);
         self.cleanup = None;
+        (self.expanded, self.linking) = (None, None);
+        self.open = true;
+        self.set(Step::Writing);
         self.persist();
     }
 
@@ -836,5 +839,32 @@ mod tests {
         // Lo que está en curso o salió bien no se reintenta.
         assert!(!Run::Waiting.can_retry());
         assert!(!done(Some(0), true).can_retry());
+    }
+
+    #[test]
+    fn forget_keeps_the_orchestrator_open_to_write_another_task() {
+        let mut o = Orchestrate {
+            open: true,
+            paused: true,
+            plan: vec![(
+                Subtask {
+                    title: "a".into(),
+                    prompt: "p".into(),
+                    executor: "e".into(),
+                    after: vec![],
+                },
+                Run::Waiting,
+            )],
+            ..Orchestrate::default()
+        };
+        o.forget();
+        // La ventana sigue abierta y lista para otra tarea; no se cierra ni se queda en el plan.
+        assert!(o.open, "la ventana sigue abierta");
+        assert!(
+            matches!(o.step(), Step::Writing),
+            "vuelve a escribir una tarea"
+        );
+        assert!(o.plan.is_empty());
+        assert!(!o.paused);
     }
 }
