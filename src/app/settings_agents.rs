@@ -187,6 +187,7 @@ fn test_command(shell: &ShellKind, run: &TestRun) -> String {
         prompt: TEST_PROMPT.into(),
         executor: "prueba".into(),
         after: Vec::new(),
+        ..Subtask::default()
     };
     let executor = Executor {
         id: "prueba".into(),
@@ -218,6 +219,7 @@ impl Orion {
 
 /// El contenido de la sección. Los cambios van a `new`: la ventana los aplica y los guarda.
 pub(super) fn section(ui: &mut egui::Ui, new: &mut Settings, panel: &mut AgentsPanel) {
+    difficulty(ui, new);
     known_agents(ui, new);
     local_models(ui, new, panel);
     add_form(ui, new, panel);
@@ -233,6 +235,41 @@ fn heading(ui: &mut egui::Ui, text: &str) {
 fn copy_button(ui: &mut egui::Ui, text: &str) {
     if ui.button("Copiar").on_hover_text(text).clicked() {
         ui.ctx().copy_text(text.into());
+    }
+}
+
+/// Qué ejecutor preselecciona el orquestador para cada dificultad.
+fn difficulty(ui: &mut egui::Ui, new: &mut Settings) {
+    const PLANNER: &str = "Lo elige el planificador";
+    heading(ui, "Modelo según la dificultad");
+    let catalog = catalog_with_sources(new);
+    for (name, description, value) in [
+        (
+            "Subtareas simples",
+            "Textos, tests puntuales y cambios acotados",
+            &mut new.simple_executor,
+        ),
+        (
+            "Subtareas complejas",
+            "Diseño, arquitectura y problemas difíciles",
+            &mut new.complex_executor,
+        ),
+    ] {
+        setting_row(ui, name, description, |ui| {
+            let selected = if value.is_empty() {
+                PLANNER
+            } else {
+                value.as_str()
+            };
+            egui::ComboBox::from_id_salt(name)
+                .selected_text(selected.to_string())
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(value, String::new(), PLANNER);
+                    for (e, _) in &catalog {
+                        ui.selectable_value(value, e.id.clone(), &e.id);
+                    }
+                });
+        });
     }
 }
 

@@ -64,6 +64,8 @@ pub(crate) fn config_text(settings: &Settings) -> String {
             .map(toml::Value::String)
             .collect(),
     );
+    let simple_executor = toml::Value::String(settings.simple_executor.clone());
+    let complex_executor = toml::Value::String(settings.complex_executor.clone());
     let renderer = toml::Value::String(settings.renderer.clone());
     let renderers: Vec<&str> = (crate::renderer::GPUS.iter())
         .filter(|g| g.1.available())
@@ -154,6 +156,10 @@ auto_executors = {auto_executors}
 # Ids de los CLIs detectados que no quieres en el orquestador (Configuración → Agentes).
 # No afecta a tus [[agent]] ni [[executor]].
 disabled_executors = {disabled_executors}
+# Ejecutor que el orquestador preselecciona según la dificultad de cada subtarea
+# (Configuración → Agentes). Vacío = lo elige el planificador.
+simple_executor = {simple_executor}
+complex_executor = {complex_executor}
 # Motor gráfico (se aplica al reiniciar). Hay: {renderers}.
 # Automático usa el nativo del sistema y, si no arranca, prueba los demás.
 renderer = {renderer}
@@ -231,6 +237,10 @@ pub(crate) struct Settings {
     pub(crate) auto_executors: bool,
     /// Ids de providers detectados que el usuario sacó del orquestador.
     pub(crate) disabled_executors: Vec<String>,
+    /// Id del ejecutor preferido para las subtareas simples; vacío = el que elija el planificador.
+    pub(crate) simple_executor: String,
+    /// Lo mismo para las complejas.
+    pub(crate) complex_executor: String,
     /// Graphics backend, applied on restart.
     pub(crate) renderer: String,
     /// Cambios de color de la interfaz ([colors]); lo que falte usa el tema.
@@ -457,6 +467,8 @@ impl Default for Settings {
             ui_scale: 1.0,
             auto_executors: true,
             disabled_executors: Vec::new(),
+            simple_executor: "claude-haiku-5-5".into(),
+            complex_executor: "claude-opus-5-5".into(),
             renderer: crate::renderer::GPUS[0].0.into(),
             colors: ColorSettings::default(),
             font: FontSettings::default(),
@@ -906,6 +918,8 @@ mod tests {
             worktree: true,
         }];
         s.disabled_executors = vec!["codex".into(), r#"raro "id" \x"#.into()];
+        s.simple_executor = "codex".into();
+        s.complex_executor = String::new(); // «lo elige el planificador» también se guarda
         s.executors = vec![Executor {
             id: "junie".into(),
             use_for: r#"cambios "grandes" en C:\repo"#.into(),

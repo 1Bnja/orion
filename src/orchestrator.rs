@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::agents::{PROVIDERS, slug};
 use crate::config::{Executor, Settings};
+use crate::file_graph::FileGraph;
 
 /// Los ejecutores de Claude, siempre disponibles: id, para qué sirve (va en las instrucciones).
 const CLAUDE: [(&str, &str); 3] = [
@@ -209,7 +210,12 @@ pub(crate) fn unavailable(catalog: &[Executor]) -> Vec<String> {
 /// Más que esto ya no se puede seguir en pestañas (ni conviene gastar tanto de una vez).
 pub(crate) const MAX_SUBTASKS: usize = 6;
 
-#[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, Debug)]
+/// Cuántos archivos puede nombrar el planificador por subtarea.
+const MAX_PLANNED_FILES: usize = 6;
+/// Cuántas rutas lleva como máximo la línea de archivos del prompt (las propias y sus vecinas).
+const MAX_PROMPT_FILES: usize = 8;
+
+#[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, Debug, Default)]
 pub(crate) struct Subtask {
     /// Corto: da nombre a la rama y la carpeta del worktree.
     pub(crate) title: String,
@@ -220,6 +226,36 @@ pub(crate) struct Subtask {
     /// Índices (desde 0) de subtareas anteriores cuyo código necesita: arranca cuando terminan.
     #[serde(default)]
     pub(crate) after: Vec<usize>,
+    /// Los archivos que va a cambiar o crear, rutas desde la raíz.
+    #[serde(default)]
+    pub(crate) files: Vec<String>,
+    /// La línea «Empieza por: …» de su prompt (la arma `map_files`); vacía si no hay archivos.
+    #[serde(default)]
+    pub(crate) start_here: String,
+    /// "simple" o "compleja", según el planificador: con eso `suggest_executors` cambia el
+    /// ejecutor. Vacío (u otra cosa) = se respeta el que vino.
+    #[serde(default)]
+    pub(crate) level: String,
+}
+
+/// Preselecciona en cada subtarea el ejecutor que prefieres para su dificultad. Si no elegiste
+/// ninguno, o el elegido no está en `offered` (apagado o sin instalar), queda el del planificador.
+pub(crate) fn suggest_executors(
+    plan: &mut [Subtask],
+    offered: &[String],
+    simple: &str,
+    complex: &str,
+) {
+    for s in plan {
+        let preferred = match s.level.as_str() {
+            "simple" => simple,
+            "compleja" => complex,
+            _ => continue,
+        };
+        if offered.iter().any(|id| id == preferred) {
+            s.executor = preferred.into();
+        }
+    }
 }
 
 /// El esquema que `claude -p` hace cumplir a la respuesta.
@@ -228,7 +264,7 @@ fn schema(executors: &[Executor]) -> String {
         .map(|e| serde_json::Value::from(e.id.as_str()).to_string())
         .collect();
     format!(
-        r#"{{"type":"object","properties":{{"subtasks":{{"type":"array","minItems":1,"maxItems":{MAX_SUBTASKS},"items":{{"type":"object","properties":{{"title":{{"type":"string","maxLength":40}},"prompt":{{"type":"string"}},"executor":{{"type":"string","enum":[{}]}},"after":{{"type":"array","items":{{"type":"integer","minimum":0}}}}}},"required":["title","prompt","executor"]}}}}}},"required":["subtasks"]}}"#,
+        r#"{{"type":"object","properties":{{"subtasks":{{"type":"array","minItems":1,"maxItems":{MAX_SUBTASKS},"items":{{"type":"object","properties":{{"title":{{"type":"string","maxLength":40}},"prompt":{{"type":"string"}},"executor":{{"type":"string","enum":[{}]}},"after":{{"type":"array","items":{{"type":"integer","minimum":0}}}},"files":{{"type":"array","maxItems":{MAX_PLANNED_FILES},"items":{{"type":"string"}}}},"level":{{"type":"string","enum":["simple","compleja"]}}}},"required":["title","prompt","executor"]}}}}}},"required":["subtasks"]}}"#,
         models.join(",")
     )
 }
@@ -283,9 +319,14 @@ fn instructions(
          Para cada subtarea: un título corto (unas 4 palabras), un prompt completo que se entienda \
          solo, y el ejecutor más barato que la haga bien, según para qué sirve cada uno:\n{}\n\
          Si la tarea pide un ejecutor concreto para una parte, usa ese: lo eligió el usuario.\n\
+         `level`: \"simple\" (textos, tests puntuales, cambios mecánicos o acotados) o \"compleja\" \
+         (diseño, arquitectura, problemas difíciles). Ponlo en cada subtarea, salvo en las que \
+         tengan un ejecutor pedido por la tarea.\n\
          `after` (opcional): los índices, desde 0, de subtareas ANTERIORES cuyo código necesita de \
          verdad (por ejemplo, usa una función que otra crea). Esa subtarea arranca cuando aquellas \
          terminan, desde sus ramas. Úsalo solo cuando haga falta: cada `after` hace esperar.\n\
+         `files`: los archivos que la subtarea va a cambiar o crear, rutas desde la raíz. Solo los \
+         que de verdad tocará.\n\
          Cada prompt tiene que pedirle al agente que, al terminar, haga commit de su trabajo en su rama.\n\
          {}Si conviene, la última subtarea puede ser una revisión del conjunto que dependa de las demás.\n\
          Escribe títulos y prompts en el idioma de la tarea.\n{answer}\nTarea:\n{task}",
@@ -480,6 +521,127 @@ fn check(subtasks: Vec<Subtask>, executors: &[Executor]) -> Result<Vec<Subtask>,
     Ok(subtasks)
 }
 
+/// Una ruta del planificador, con `/` y sin `./`. `None` si no queda dentro del repo, si es una
+/// carpeta o si no existen ni ella ni su carpeta (la inventó).
+fn planned_file(root: &Path, raw: &str) -> Option<String> {
+    use std::path::Component;
+    let raw = raw.trim().replace('\\', "/");
+    let mut parts = Vec::new();
+    for part in Path::new(&raw).components() {
+        match part {
+            Component::Normal(name) => parts.push(name.to_str()?),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    let path = parts.join("/");
+    let full = root.join(&path);
+    let real = !path.is_empty() && !full.is_dir() && full.parent().is_some_and(Path::is_dir);
+    real.then_some(path)
+}
+
+/// Los vecinos directos de `files` en el grafo, como mucho `room`: primero quienes los usan (lo
+/// que se rompe si cambia una firma) y después lo que ellos usan, cada grupo por grado.
+fn neighbors<'a>(
+    graph: &'a FileGraph,
+    files: &[String],
+    room: usize,
+) -> (Vec<&'a str>, Vec<&'a str>) {
+    let own: Vec<bool> = (graph.nodes.iter())
+        .map(|n| files.contains(&n.path))
+        .collect();
+    let ranked = |mut found: Vec<usize>| {
+        found.retain(|&i| !own[i]);
+        found.sort_unstable_by_key(|&i| (std::cmp::Reverse(graph.nodes[i].degree()), i));
+        found.dedup();
+        found
+    };
+    let edges = graph.edges.iter();
+    let users = ranked(
+        edges
+            .clone()
+            .filter(|e| own[e.to])
+            .map(|e| e.from)
+            .collect(),
+    );
+    let mut used = ranked(edges.filter(|e| own[e.from]).map(|e| e.to).collect());
+    used.retain(|i| !users.contains(i));
+    let path = |i: usize| graph.nodes[i].path.as_str();
+    let users: Vec<&str> = users.into_iter().take(room).map(path).collect();
+    let room = room - users.len();
+    (users, used.into_iter().take(room).map(path).collect())
+}
+
+/// Cuando vuelve el plan: descarta las rutas inventadas y arma la línea de archivos de cada
+/// subtarea, que le ahorra al agente buscar por dónde empezar. Sin modelo de por medio.
+/// ponytail: «a crear» se mira al planificar; si lo crea una dependencia, la marca queda vieja.
+pub(crate) fn map_files(subtasks: &mut [Subtask], root: &Path, graph: Option<&FileGraph>) {
+    for s in subtasks {
+        let mut files: Vec<String> = Vec::new();
+        for file in s.files.iter().filter_map(|f| planned_file(root, f)) {
+            if files.len() < MAX_PLANNED_FILES && !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        s.files = files;
+        s.start_here.clear();
+        if s.files.is_empty() {
+            continue;
+        }
+        let own: Vec<String> = (s.files.iter())
+            .map(|f| match root.join(f).is_file() {
+                true => f.clone(),
+                false => format!("{f} (a crear)"),
+            })
+            .collect();
+        let room = MAX_PROMPT_FILES - own.len();
+        let (users, used) = graph.map_or_else(Default::default, |g| neighbors(g, &s.files, room));
+        let mut line = format!("Empieza por: {}.", own.join(", "));
+        for (label, list) in [("Los usan", users), ("Usan", used)] {
+            if !list.is_empty() {
+                line += &format!(" {label}: {}.", list.join(", "));
+            }
+        }
+        s.start_here = line + " Lee estos antes de buscar en el resto del repo.";
+    }
+}
+
+/// Los pares de subtareas que correrían en paralelo (ninguna espera a la otra, ni a través de
+/// terceras) y pueden chocar: `(a, b, por qué)`, con `a < b`.
+/// ponytail: recorre todas las aristas por cada par en cada frame; con 6 subtareas alcanza.
+pub(crate) fn clashes(plan: &[Subtask], graph: Option<&FileGraph>) -> Vec<(usize, usize, String)> {
+    // `after` solo apunta hacia atrás: una pasada alcanza para saber todo lo que espera cada una.
+    let mut waits: Vec<Vec<usize>> = Vec::with_capacity(plan.len());
+    for s in plan {
+        let mut all = s.after.clone();
+        all.extend(s.after.iter().filter_map(|&j| waits.get(j)).flatten());
+        waits.push(all);
+    }
+    let mut found = Vec::new();
+    for (b, second) in plan.iter().enumerate() {
+        for (a, first) in plan.iter().enumerate().take(b) {
+            if waits[b].contains(&a) {
+                continue;
+            }
+            let (x, y) = (&first.files, &second.files);
+            let shared = x.iter().find(|f| y.contains(f));
+            let why = shared.map(|f| format!("tocan {f}")).or_else(|| {
+                let g = graph?;
+                g.edges.iter().find_map(|e| {
+                    let (from, to) = (&g.nodes[e.from].path, &g.nodes[e.to].path);
+                    let crossed = (x.contains(from) && y.contains(to))
+                        || (y.contains(from) && x.contains(to));
+                    crossed.then(|| format!("pueden chocar: {from} usa {to}"))
+                })
+            });
+            if let Some(why) = why {
+                found.push((a, b, why));
+            }
+        }
+    }
+    found
+}
+
 /// El pedido de commit con que nace el prompt de una subtarea agregada a mano: sin commit, las que
 /// dependen de ella quedan bloqueadas.
 const COMMIT_REQUEST: &str = "Al terminar, haz commit de tu trabajo en tu rama.";
@@ -491,7 +653,7 @@ pub(crate) fn add_subtask(plan: &mut Vec<Subtask>) {
         title: format!("Subtarea {}", plan.len() + 1),
         prompt: format!("\n\n{COMMIT_REQUEST}"),
         executor,
-        after: Vec::new(),
+        ..Subtask::default()
     });
 }
 
@@ -719,7 +881,8 @@ fn program(p: &PlannerCli) -> Result<Command, String> {
 }
 
 /// Lo que se escribe en la pestaña del subagente: la plantilla de su ejecutor con el prompt puesto,
-/// que empieza por leer el mapa del proyecto (`map`, de `project_map`) si el repo tiene uno.
+/// que empieza por leer el mapa del proyecto (`map`, de `project_map`) si el repo tiene uno, y
+/// sigue con la línea de archivos de la subtarea (`start_here`) si la tiene.
 /// El prompt va en una línea (un salto de línea en la shell sería un Enter), sin comillas dobles
 /// (cmd no las admite dentro de un argumento, y Windows PowerShell las pierde al pasarlas) y sin `!` ni `%`
 /// (los shims .bat/.cmd pasan por cmd, que los expande). Sin `{prompt}` en la plantilla, va al final.
@@ -729,10 +892,9 @@ pub(crate) fn agent_command(
     catalog: &[Executor],
     map: Option<&str>,
 ) -> String {
-    let full = match map {
-        Some(m) => format!("{} {}", read_map_first(m), subtask.prompt),
-        None => subtask.prompt.clone(),
-    };
+    let intro = map.map(read_map_first).unwrap_or_default();
+    // `split_whitespace` se lleva los espacios que sobren si falta alguna parte.
+    let full = format!("{intro} {} {}", subtask.start_here, subtask.prompt);
     let prompt: String = full
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -1001,6 +1163,7 @@ executor = "mi-agente --interactive {prompt}"
                 prompt: "p".into(),
                 executor: "x".into(),
                 after: a.to_vec(),
+                ..Subtask::default()
             })
             .collect()
     }
@@ -1167,6 +1330,30 @@ executor = "mi-agente --interactive {prompt}"
     }
 
     #[test]
+    fn the_preferred_executor_follows_the_difficulty() {
+        let mut plan: Vec<Subtask> = ["simple", "compleja", "", "Otra"]
+            .map(|level| Subtask {
+                title: "t".into(),
+                prompt: "p".into(),
+                executor: "planificador".into(),
+                level: level.into(),
+                ..Subtask::default()
+            })
+            .into();
+        let offered = ["barato".to_string(), "capaz".to_string()];
+        let executors =
+            |plan: &[Subtask]| -> Vec<String> { plan.iter().map(|s| s.executor.clone()).collect() };
+        // Sin preferencia o con una que no se ofrece, queda lo del planificador.
+        suggest_executors(&mut plan, &offered, "", "apagado");
+        assert_eq!(executors(&plan), ["planificador"; 4]);
+        suggest_executors(&mut plan, &offered, "barato", "capaz");
+        assert_eq!(
+            executors(&plan),
+            ["barato", "capaz", "planificador", "planificador"]
+        );
+    }
+
+    #[test]
     fn the_plan_comes_in_structured_output() {
         let out = format!(
             r#"{{"type":"result","is_error":false,"result":"…","structured_output":{{"subtasks":[{}]}}}}"#,
@@ -1277,7 +1464,7 @@ executor = "mi-agente --interactive {prompt}"
             title: "x".into(),
             prompt: "Agrega un test".into(),
             executor: "agente".into(),
-            after: Vec::new(),
+            ..Subtask::default()
         };
         let all = legacy_catalog(&[executor("agente", "", "agente {prompt}")]);
         let con = agent_command(&SHELLS[0], &s, &all, Some("AGENTS.md"));
@@ -1317,7 +1504,7 @@ executor = "mi-agente --interactive {prompt}"
             title: "x".into(),
             prompt: "Corre 100% de los tests! ya".into(),
             executor: executor.into(),
-            after: Vec::new(),
+            ..Subtask::default()
         };
         let all = legacy_catalog(&[
             executor("junie", "", "junie --model=mix.normal --prompt={prompt}"),
@@ -1345,6 +1532,86 @@ executor = "mi-agente --interactive {prompt}"
         for c in [junie, opencode, plano] {
             assert!(!c.contains(['!', '%']), "{c}");
         }
+    }
+
+    fn with_files(files: &[&str], after: &[usize]) -> Subtask {
+        Subtask {
+            files: files.iter().map(|f| f.to_string()).collect(),
+            after: after.to_vec(),
+            ..Subtask::default()
+        }
+    }
+
+    #[test]
+    fn invented_paths_are_dropped_and_new_files_are_marked() {
+        let root = std::env::temp_dir().join(format!("orion-files-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "").unwrap();
+        let raw = [
+            r".\src\a.rs",
+            "src/a.rs",
+            "src/b.rs",
+            "inventada/c.rs",
+            "../fuera.rs",
+            "src",
+            "",
+        ];
+        let mut plan = [with_files(&raw, &[]), with_files(&["inventada/c.rs"], &[])];
+        map_files(&mut plan, &root, None);
+        assert_eq!(plan[0].files, ["src/a.rs", "src/b.rs"]);
+        assert_eq!(
+            plan[0].start_here,
+            "Empieza por: src/a.rs, src/b.rs (a crear). Lee estos antes de buscar en el resto \
+             del repo."
+        );
+        let command = agent_command(&SHELLS[0], &plan[0], &[], Some("AGENTS.md"));
+        let at = |text: &str| command.find(text).unwrap();
+        assert!(at("lee AGENTS.md") < at("Empieza por:"), "{command}");
+        // Sin archivos válidos, no hay línea.
+        assert!(plan[1].files.is_empty() && plan[1].start_here.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn neighbors_put_users_first_by_degree_up_to_the_cap() {
+        let graph = crate::file_graph::build_from_sources(
+            PathBuf::new(),
+            &[
+                ("a.md", "[b](b.md)"),
+                ("b.md", ""),
+                ("poco.md", "[a](a.md)"),
+                ("zmucho.md", "[a](a.md) [b](b.md)"),
+            ],
+        );
+        let own = ["a.md".to_string()];
+        let (users, used) = neighbors(&graph, &own, 7);
+        assert_eq!(users, ["zmucho.md", "poco.md"]);
+        assert_eq!(used, ["b.md"]);
+        assert_eq!(neighbors(&graph, &own, 1), (vec!["zmucho.md"], vec![]));
+    }
+
+    #[test]
+    fn parallel_subtasks_clash_by_file_or_by_edge() {
+        let graph = crate::file_graph::build_from_sources(
+            PathBuf::new(),
+            &[("a.md", "[b](b.md)"), ("b.md", ""), ("c.md", "")],
+        );
+        let mut plan = vec![
+            with_files(&["b.md"], &[]),
+            with_files(&["c.md"], &[]),
+            with_files(&["a.md", "c.md"], &[]),
+        ];
+        assert_eq!(
+            clashes(&plan, Some(&graph)),
+            [
+                (0, 2, "pueden chocar: a.md usa b.md".to_string()),
+                (1, 2, "tocan c.md".to_string()),
+            ]
+        );
+        // Encadenar los resuelve, también cuando la espera es a través de otra.
+        toggle_dependency(&mut plan, 0, 1).unwrap();
+        toggle_dependency(&mut plan, 1, 2).unwrap();
+        assert!(clashes(&plan, Some(&graph)).is_empty());
     }
 
     #[test]
@@ -1375,7 +1642,7 @@ executor = "mi-agente --interactive {prompt}"
             title: "x".into(),
             prompt: "Arregla \"el\" test\nde l'app".into(),
             executor: "claude-sonnet-5-5".into(),
-            after: Vec::new(),
+            ..Subtask::default()
         };
         let command = agent_command(&SHELLS[0], &s, &legacy_catalog(&[]), None);
         // PowerShell (Windows) y zsh (Mac) usan comillas simples, cada una con su escape.
