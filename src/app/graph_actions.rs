@@ -1796,8 +1796,9 @@ mod tests {
                 .map(|(_, p)| *p)
         }
 
-        /// Hasta que `done` se cumple y no queda una operación en curso: si el próximo clic
-        /// llegara mientras git sigue trabajando, Orion lo ignoraría (así fallaba en CI).
+        /// Hasta que `done` se cumple y no queda una operación ni una recarga en curso: un clic
+        /// con git trabajando se ignora, y uno sobre lo de antes de recargar se pierde (así
+        /// fallaba en CI).
         fn wait(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
             for _ in 0..1500 {
                 self.frame(Vec::new());

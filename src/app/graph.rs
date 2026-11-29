@@ -1217,14 +1217,15 @@ impl GraphTab {
         self.reload(ctx);
     }
 
-    /// Cada frame: recarga si la pestaña vuelve a estar a la vista, recoge lo que terminó y,
-    /// mientras se ve, cada `FINGERPRINT_EVERY` mira si el repo cambió.
-    /// Hay una operación de git en curso (mientras, Orion ignora los clics que lanzan otra).
+    /// Hay una operación de git en curso (mientras, Orion ignora los clics que lanzan otra) o una
+    /// recarga en camino (lo pintado todavía es lo de antes).
     #[cfg(test)]
     pub(super) fn busy(&self) -> bool {
-        self.actions.busy()
+        self.actions.busy() || self.loading.is_some()
     }
 
+    /// Cada frame: recarga si la pestaña vuelve a estar a la vista, recoge lo que terminó y,
+    /// mientras se ve, cada `FINGERPRINT_EVERY` mira si el repo cambió.
     pub(super) fn poll(&mut self, ctx: &egui::Context, shown: bool) {
         if shown && !self.shown {
             self.reload(ctx);
