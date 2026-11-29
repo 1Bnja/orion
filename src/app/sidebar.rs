@@ -175,17 +175,14 @@ struct HeaderButtons {
     orchestrate: egui::Response,
 }
 
-/// El nombre de un grupo de pestañas. Los grupos de repo tienen tres botones a la derecha
-/// (mapa de archivos, grafo de ramas y nuevo agente/terminal).
+/// El nombre de un grupo de pestañas y los accesos del repo a su derecha.
 fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<HeaderButtons> {
     ui.add_space(6.0);
     let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let plus_rect = side_button(rect, ROW / 2.0);
     let graph_rect = plus_rect.translate(vec2(-22.0, 0.0));
     let files_rect = graph_rect.translate(vec2(-22.0, 0.0));
-    let end = if repo.is_some() {
-        files_rect
-    let orchestrate_rect = graph_rect.translate(vec2(-22.0, 0.0));
+    let orchestrate_rect = files_rect.translate(vec2(-22.0, 0.0));
     let end = if repo.is_some() {
         orchestrate_rect
     } else {
@@ -409,6 +406,7 @@ impl Orion {
                     }
                     if buttons.files.clicked() {
                         *action = Some(Action::FileGraph(i));
+                    }
                     if buttons.orchestrate.clicked() {
                         *action = Some(Action::OrchestrateIn(i));
                     }
