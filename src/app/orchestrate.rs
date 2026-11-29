@@ -18,7 +18,7 @@ use crate::file_graph::FileGraph;
 use crate::orchestrator::{
     Dep, Gate, MAX_SUBTASKS, PLANNERS, Planner, Prepared, Subtask, add_subtask, agent_command,
     conflict_note, gate, has_commits, launch_blocker, map_files, prepare_worktree,
-    project_instructions, remove_subtask, toggle_dependency,
+    project_instructions, remove_subtask, suggest_executors, toggle_dependency,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -769,6 +769,10 @@ impl Orion {
         catalog.retain(|e| !o.excluded.contains(&e.id));
         let extra = self.settings.executors.len();
         let model = &PLANNERS[o.planner_model];
+        let (simple, complex) = (
+            self.settings.simple_executor.clone(),
+            self.settings.complex_executor.clone(),
+        );
         let (task, dir, step, planner, ctx) = (
             o.task.clone(),
             o.dir.clone(),
@@ -779,6 +783,7 @@ impl Orion {
         std::thread::spawn(move || {
             let result = match crate::orchestrator::plan(&task, &dir, model, &planner, &catalog) {
                 Ok((mut subtasks, offered)) => {
+                    suggest_executors(&mut subtasks, &offered, &simple, &complex);
                     // Una sola carga por plan, acá que ya estamos fuera del hilo de la ventana.
                     let graph = (subtasks.iter().any(|s| !s.files.is_empty()))
                         .then(|| crate::file_graph::load(&dir).ok())
@@ -1155,6 +1160,7 @@ mod tests {
             title: title.into(),
             prompt: "p".into(),
             executor: "e".into(),
+            after: vec![],
             ..Subtask::default()
         }
     }

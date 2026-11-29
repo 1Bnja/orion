@@ -232,6 +232,30 @@ pub(crate) struct Subtask {
     /// La línea «Empieza por: …» de su prompt (la arma `map_files`); vacía si no hay archivos.
     #[serde(default)]
     pub(crate) start_here: String,
+    /// "simple" o "compleja", según el planificador: con eso `suggest_executors` cambia el
+    /// ejecutor. Vacío (u otra cosa) = se respeta el que vino.
+    #[serde(default)]
+    pub(crate) level: String,
+}
+
+/// Preselecciona en cada subtarea el ejecutor que prefieres para su dificultad. Si no elegiste
+/// ninguno, o el elegido no está en `offered` (apagado o sin instalar), queda el del planificador.
+pub(crate) fn suggest_executors(
+    plan: &mut [Subtask],
+    offered: &[String],
+    simple: &str,
+    complex: &str,
+) {
+    for s in plan {
+        let preferred = match s.level.as_str() {
+            "simple" => simple,
+            "compleja" => complex,
+            _ => continue,
+        };
+        if offered.iter().any(|id| id == preferred) {
+            s.executor = preferred.into();
+        }
+    }
 }
 
 /// El esquema que `claude -p` hace cumplir a la respuesta.
@@ -240,7 +264,7 @@ fn schema(executors: &[Executor]) -> String {
         .map(|e| serde_json::Value::from(e.id.as_str()).to_string())
         .collect();
     format!(
-        r#"{{"type":"object","properties":{{"subtasks":{{"type":"array","minItems":1,"maxItems":{MAX_SUBTASKS},"items":{{"type":"object","properties":{{"title":{{"type":"string","maxLength":40}},"prompt":{{"type":"string"}},"executor":{{"type":"string","enum":[{}]}},"after":{{"type":"array","items":{{"type":"integer","minimum":0}}}},"files":{{"type":"array","maxItems":{MAX_PLANNED_FILES},"items":{{"type":"string"}}}}}},"required":["title","prompt","executor"]}}}}}},"required":["subtasks"]}}"#,
+        r#"{{"type":"object","properties":{{"subtasks":{{"type":"array","minItems":1,"maxItems":{MAX_SUBTASKS},"items":{{"type":"object","properties":{{"title":{{"type":"string","maxLength":40}},"prompt":{{"type":"string"}},"executor":{{"type":"string","enum":[{}]}},"after":{{"type":"array","items":{{"type":"integer","minimum":0}}}},"files":{{"type":"array","maxItems":{MAX_PLANNED_FILES},"items":{{"type":"string"}}}},"level":{{"type":"string","enum":["simple","compleja"]}}}},"required":["title","prompt","executor"]}}}}}},"required":["subtasks"]}}"#,
         models.join(",")
     )
 }
@@ -295,6 +319,9 @@ fn instructions(
          Para cada subtarea: un título corto (unas 4 palabras), un prompt completo que se entienda \
          solo, y el ejecutor más barato que la haga bien, según para qué sirve cada uno:\n{}\n\
          Si la tarea pide un ejecutor concreto para una parte, usa ese: lo eligió el usuario.\n\
+         `level`: \"simple\" (textos, tests puntuales, cambios mecánicos o acotados) o \"compleja\" \
+         (diseño, arquitectura, problemas difíciles). Ponlo en cada subtarea, salvo en las que \
+         tengan un ejecutor pedido por la tarea.\n\
          `after` (opcional): los índices, desde 0, de subtareas ANTERIORES cuyo código necesita de \
          verdad (por ejemplo, usa una función que otra crea). Esa subtarea arranca cuando aquellas \
          terminan, desde sus ramas. Úsalo solo cuando haga falta: cada `after` hace esperar.\n\
@@ -1300,6 +1327,30 @@ executor = "mi-agente --interactive {prompt}"
         assert!(!note.contains('`'), "sin comillas invertidas: {note}");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_preferred_executor_follows_the_difficulty() {
+        let mut plan: Vec<Subtask> = ["simple", "compleja", "", "Otra"]
+            .map(|level| Subtask {
+                title: "t".into(),
+                prompt: "p".into(),
+                executor: "planificador".into(),
+                level: level.into(),
+                ..Subtask::default()
+            })
+            .into();
+        let offered = ["barato".to_string(), "capaz".to_string()];
+        let executors =
+            |plan: &[Subtask]| -> Vec<String> { plan.iter().map(|s| s.executor.clone()).collect() };
+        // Sin preferencia o con una que no se ofrece, queda lo del planificador.
+        suggest_executors(&mut plan, &offered, "", "apagado");
+        assert_eq!(executors(&plan), ["planificador"; 4]);
+        suggest_executors(&mut plan, &offered, "barato", "capaz");
+        assert_eq!(
+            executors(&plan),
+            ["barato", "capaz", "planificador", "planificador"]
+        );
     }
 
     #[test]
