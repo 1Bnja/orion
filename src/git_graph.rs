@@ -1,6 +1,7 @@
 //! Datos para la pestaña "Grafo" (`app::graph`): las ramas y commits del repo, en filas
 //! con su carril y las líneas que bajan a la fila siguiente (estilo GitKraken, solo lectura).
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Un commit tal como lo cuenta `git log`.
@@ -14,12 +15,27 @@ pub struct Commit {
     pub subject: String,
 }
 
-/// Una fila del grafo: el carril del commit y las líneas que bajan a la fila siguiente.
-#[derive(Clone, Debug)]
+/// Una fila del grafo: dónde va el commit y qué líneas la cruzan.
+///
+/// Cada línea corre por un carril y solo cambia de carril en la fila de un commit, con un codo
+/// (estilo GitKraken): sale del nodo en horizontal y dobla hacia abajo, o baja y dobla hacia el
+/// nodo. Así no hay diagonales a media fila que crucen otras líneas, y un nodo nunca queda
+/// atravesado por una línea que no es suya.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
+    /// Carril del commit.
     pub lane: usize,
-    /// Líneas desde los carriles de esta fila hacia los de la fila siguiente.
-    pub edges: Vec<(usize, usize)>,
+    /// Llega una línea desde arriba por el carril del commit (un hijo en la misma rama).
+    pub up: bool,
+    /// Sale una línea hacia abajo por el carril del commit (hacia el primer padre).
+    pub down: bool,
+    /// Carriles que cruzan la fila entera sin tocar el commit.
+    pub through: Vec<usize>,
+    /// Carriles que bajan desde arriba y doblan hacia el commit: hijos en otras ramas, o sea,
+    /// el punto donde esas ramas se separaron.
+    pub bends_in: Vec<usize>,
+    /// Carriles hacia los que sale el commit y dobla hacia abajo: los otros padres de un merge.
+    pub bends_out: Vec<usize>,
 }
 
 /// Los commits y sus filas, en el mismo orden (`rows[i]` corresponde a `commits[i]`).
@@ -27,7 +43,11 @@ pub struct Row {
 pub struct Graph {
     pub commits: Vec<Commit>,
     pub rows: Vec<Row>,
+    /// Cuántos carriles usa el grafo (el ancho que necesita).
     pub lanes: usize,
+    /// Fila del commit de HEAD, si está entre los leídos. Va siempre en el carril 0 y nada
+    /// ocupa ese carril más arriba: ahí se dibuja la línea hacia el WIP.
+    pub head: Option<usize>,
 }
 
 /// Una referencia del repo (rama, tag, stash o worktree) y el commit al que apunta.
@@ -84,23 +104,51 @@ pub fn load_rev(repo: &Path, rev: Option<&str>, limit: usize) -> Result<Graph, S
     }
     args.push("--");
     let text = crate::agents::git(repo, &args)?;
-    let commits = parse(&text);
-    let rows = layout(&commits);
+    Ok(build(parse(&text)))
+}
 
-    // El máximo carril usado es el mayor índice que aparece en una fila o en un edge.
-    let mut lanes = 0;
-    for row in &rows {
-        lanes = lanes.max(row.lane + 1);
-        for &(a, b) in &row.edges {
-            lanes = lanes.max(a + 1).max(b + 1);
-        }
+/// Arma el grafo de commits ya leídos (en orden topológico, los hijos antes que los padres).
+pub fn build(commits: Vec<Commit>) -> Graph {
+    let head = commits.iter().position(|c| {
+        c.refs
+            .iter()
+            .any(|r| r == "HEAD" || r.starts_with("HEAD -> "))
+    });
+    // El tronco: la cadena de primeros padres desde HEAD (o desde el primer commit, si HEAD no
+    // está entre los leídos, como al filtrar por una rama). Va recto por el carril 0.
+    let index: HashMap<&str, usize> = commits
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.id.as_str(), i))
+        .collect();
+    let mut trunk = HashSet::new();
+    let tip = head.or((!commits.is_empty()).then_some(0));
+    let mut next = tip;
+    while let Some(i) = next.filter(|&i| trunk.insert(commits[i].id.as_str())) {
+        next = commits[i]
+            .parents
+            .first()
+            .and_then(|p| index.get(p.as_str()).copied());
     }
-
-    Ok(Graph {
+    let rows = layout(&commits, &trunk, tip.map(|i| commits[i].id.as_str()));
+    let lanes = rows
+        .iter()
+        .flat_map(|row| {
+            let lines = row
+                .through
+                .iter()
+                .chain(&row.bends_in)
+                .chain(&row.bends_out);
+            std::iter::once(&row.lane).chain(lines)
+        })
+        .max()
+        .map_or(0, |&lane| lane + 1);
+    Graph {
         commits,
         rows,
         lanes,
-    })
+        head,
+    }
 }
 
 /// Ramas locales y remotas, tags, stashes y worktrees del repo.
@@ -329,100 +377,97 @@ fn parse(text: &str) -> Vec<Commit> {
         .collect()
 }
 
-/// Asigna carriles con el algoritmo clásico: cada carril guarda el commit que espera.
-fn layout(commits: &[Commit]) -> Vec<Row> {
-    // `lanes[j]` es el id del commit que el carril j está esperando (o None si está libre).
-    let mut lanes: Vec<Option<String>> = Vec::new();
-    let mut rows: Vec<Row> = Vec::with_capacity(commits.len());
+/// Asigna carriles con el algoritmo clásico (cada carril guarda el commit que espera), con dos
+/// reglas para que se lea fácil: el tronco va siempre por el carril 0, que queda reservado
+/// para él (vacío por encima de su punta), y las ramas siguen por su carril hasta el commit
+/// del que salieron, donde doblan hacia él.
+fn layout<'a>(commits: &'a [Commit], trunk: &HashSet<&str>, tip: Option<&str>) -> Vec<Row> {
+    // `lanes[j]` es el id del commit que el carril j está esperando (None si está libre).
+    let mut lanes: Vec<Option<&'a str>> = Vec::new();
+    // Commits del tronco que faltan: mientras quede alguno, el carril 0 es solo suyo.
+    let mut trunk_left = trunk.len();
+    let mut rows = Vec::with_capacity(commits.len());
 
     for commit in commits {
-        let before = lanes.clone();
-
-        // Carriles que ya esperaban este commit porque un hijo lo reservó.
-        let expecting: Vec<usize> = before
-            .iter()
-            .enumerate()
-            .filter(|(_, slot)| slot.as_deref() == Some(commit.id.as_str()))
-            .map(|(i, _)| i)
+        let id = commit.id.as_str();
+        let on_trunk = trunk.contains(id);
+        let reserve = usize::from(trunk_left > 0);
+        let expecting: Vec<usize> = (lanes.iter().enumerate())
+            .filter(|(_, slot)| **slot == Some(id))
+            .map(|(j, _)| j)
             .collect();
-
-        // Si varios hijos lo esperaban, nos quedamos con el carril más bajo.
-        let lane = match expecting.first() {
-            Some(&l) => l,
-            None => match lanes.iter().position(|slot| slot.is_none()) {
-                Some(j) => j,
-                None => {
-                    lanes.push(None);
-                    lanes.len() - 1
-                }
-            },
+        let lane = if on_trunk {
+            0
+        } else {
+            match expecting.first() {
+                Some(&j) => j,
+                None => free(&mut lanes, reserve, &[]),
+            }
         };
+        if lanes.len() <= lane {
+            lanes.resize(lane + 1, None);
+        }
 
-        // Los carriles duplicados quedan libres: convergen al carril elegido.
-        // La convergencia se dibuja en la fila anterior, que es la que baja hacia esta.
-        if expecting.len() > 1
-            && let Some(previous) = rows.last_mut()
-        {
-            for (_, to) in &mut previous.edges {
-                if *to != lane && expecting.contains(to) {
-                    *to = lane;
-                }
+        let mut row = Row {
+            lane,
+            ..Row::default()
+        };
+        for (j, slot) in lanes.iter().enumerate() {
+            match *slot {
+                Some(x) if x == id && j == lane => row.up = true,
+                Some(x) if x == id => row.bends_in.push(j),
+                Some(_) => row.through.push(j),
+                None => {}
             }
         }
         for &j in &expecting {
             lanes[j] = None;
         }
+        if on_trunk {
+            trunk_left -= 1;
+        }
+        let reserve = usize::from(trunk_left > 0);
 
-        // El primer padre hereda el carril; los demás reutilizan uno que los espere o abren hueco.
-        let mut parent_lanes = Vec::with_capacity(commit.parents.len());
+        // El primer padre sigue por el carril del commit, aunque ya lo espere otra rama: las
+        // dos líneas van en paralelo hasta él.
         if let Some(first) = commit.parents.first() {
-            lanes[lane] = Some(first.clone());
-            parent_lanes.push(lane);
-            for parent in &commit.parents[1..] {
-                let j = match lanes
-                    .iter()
-                    .position(|slot| slot.as_deref() == Some(parent.as_str()))
-                {
-                    Some(j) => j,
-                    None => match lanes.iter().position(|slot| slot.is_none()) {
-                        Some(j) => {
-                            lanes[j] = Some(parent.clone());
-                            j
-                        }
-                        None => {
-                            lanes.push(Some(parent.clone()));
-                            lanes.len() - 1
-                        }
-                    },
-                };
-                parent_lanes.push(j);
+            lanes[lane] = Some(first.as_str());
+            row.down = true;
+        }
+        // Los otros padres (un merge) van por el carril que ya los espera o por uno libre. Los
+        // carriles que acaban de llegar al commit no se reusan en la misma fila: la línea
+        // entraría y saldría por el mismo lado y parecería pasar de largo.
+        for parent in commit.parents.iter().skip(1) {
+            let parent = parent.as_str();
+            let j = match lanes.iter().position(|slot| *slot == Some(parent)) {
+                Some(j) => j,
+                // La punta del tronco, si todavía no apareció, se alcanza directo por el carril
+                // 0, que está vacío hasta ella.
+                None if Some(parent) == tip && lanes[0].is_none() => 0,
+                None => free(&mut lanes, reserve, &row.bends_in),
+            };
+            lanes[j] = Some(parent);
+            if !row.bends_out.contains(&j) {
+                row.bends_out.push(j);
             }
         }
-        // Sin padres, el carril del commit queda libre (ya está en None).
-
-        // Líneas de esta fila a la siguiente.
-        let mut edges = Vec::new();
-        // Los carriles que pasan de largo sin tocarse.
-        let width = before.len().max(lanes.len());
-        for j in 0..width {
-            if j == lane {
-                continue;
-            }
-            let old = before.get(j).and_then(|slot| slot.as_deref());
-            let new = lanes.get(j).and_then(|slot| slot.as_deref());
-            if old.is_some() && old == new {
-                edges.push((j, j));
-            }
+        // Los carriles libres del final no hace falta recordarlos.
+        while lanes.len() > 1 && lanes.last() == Some(&None) {
+            lanes.pop();
         }
-        // El commit hacia cada padre.
-        for &parent_lane in &parent_lanes {
-            edges.push((lane, parent_lane));
-        }
-
-        rows.push(Row { lane, edges });
+        rows.push(row);
     }
-
     rows
+}
+
+/// Un carril libre desde `from` (sin usar los de `skip`); si no hay, abre uno a la derecha.
+fn free(lanes: &mut Vec<Option<&str>>, from: usize, skip: &[usize]) -> usize {
+    let found = (from..lanes.len()).find(|j| lanes[*j].is_none() && !skip.contains(j));
+    found.unwrap_or_else(|| {
+        let j = lanes.len().max(from);
+        lanes.resize(j + 1, None);
+        j
+    })
 }
 
 #[cfg(test)]
@@ -458,32 +503,119 @@ mod tests {
         assert!(commits[1].refs.is_empty());
     }
 
+    fn with_refs(mut c: Commit, refs: &[&str]) -> Commit {
+        c.refs = refs.iter().map(|r| r.to_string()).collect();
+        c
+    }
+
     #[test]
     fn layout_puro_abre_usa_y_libera_carriles() {
-        let commits = vec![
-            commit("merge", &["a", "b"]),
+        let graph = build(vec![
+            with_refs(commit("merge", &["a", "b"]), &["HEAD -> main"]),
             commit("a", &["raiz"]),
             commit("b", &["raiz"]),
             commit("raiz", &[]),
-        ];
-        let rows = layout(&commits);
-        assert_eq!(rows.len(), 4);
+        ]);
+        let rows = &graph.rows;
+        assert_eq!((graph.lanes, graph.head), (2, Some(0)));
 
-        // El merge nace en el carril 0 y reparte a sus dos padres.
-        assert_eq!(rows[0].lane, 0);
-        assert!(rows[0].edges.contains(&(0, 0)));
-        assert!(rows[0].edges.contains(&(0, 1)));
+        // El merge va en el tronco (carril 0): baja por su carril y dobla hacia el 1.
+        let merge = Row {
+            lane: 0,
+            down: true,
+            bends_out: vec![1],
+            ..Row::default()
+        };
+        assert_eq!(rows[0], merge);
+        // `a` sigue el tronco; la rama lateral pasa de largo por el carril 1.
+        let a = Row {
+            lane: 0,
+            up: true,
+            down: true,
+            through: vec![1],
+            ..Row::default()
+        };
+        assert_eq!(rows[1], a);
+        // `b` vive en el carril 1 y sigue por él hasta la raíz, aunque el tronco ya la espere.
+        assert_eq!((rows[2].lane, rows[2].up, rows[2].down), (1, true, true));
+        assert_eq!(rows[2].through, vec![0]);
+        // La raíz recibe al tronco desde arriba y a la rama con un codo; no baja nada.
+        let raiz = Row {
+            lane: 0,
+            up: true,
+            bends_in: vec![1],
+            ..Row::default()
+        };
+        assert_eq!(rows[3], raiz);
+    }
 
-        // La rama lateral ocupa el carril 1 y converge al 0 en su propia fila.
-        assert_eq!(rows[1].lane, 0);
-        assert_eq!(rows[2].lane, 1);
-        assert!(rows[2].edges.contains(&(0, 0)));
-        assert!(rows[2].edges.contains(&(1, 0)));
+    #[test]
+    fn el_tronco_va_por_el_carril_0_aunque_otra_rama_sea_mas_nueva() {
+        // `lado` es lo más nuevo, pero HEAD está en `main`: el tronco no se corre.
+        let graph = build(vec![
+            commit("lado", &["base"]),
+            with_refs(commit("main", &["base"]), &["HEAD -> main"]),
+            commit("base", &[]),
+        ]);
+        let rows = &graph.rows;
+        assert_eq!(graph.head, Some(1));
+        assert_eq!(rows[0].lane, 1);
+        // Por encima de HEAD el carril 0 queda libre (ahí va la línea del WIP).
+        assert!(!rows[0].through.contains(&0) && !rows[0].up);
+        assert_eq!((rows[1].lane, rows[1].up), (0, false));
+        assert_eq!(rows[1].through, vec![1]);
+        // La rama dobla hacia el commit del que salió.
+        assert_eq!((rows[2].lane, rows[2].bends_in.clone()), (0, vec![1]));
+    }
 
-        // La raíz recibe la convergencia y no tiene líneas propias.
-        assert_eq!(rows[3].lane, 0);
-        assert!(rows[3].edges.is_empty());
-        assert!(rows.last().unwrap().edges.is_empty());
+    #[test]
+    fn un_merge_hacia_la_punta_del_tronco_baja_por_el_carril_0() {
+        // Una rama que trajo los cambios de main: su merge apunta a la punta del tronco, que
+        // todavía no apareció; la línea baja directo por el carril 0, que está libre.
+        let graph = build(vec![
+            commit("trae", &["rama", "main"]),
+            commit("rama", &["base"]),
+            with_refs(commit("main", &["base"]), &["HEAD -> main"]),
+            commit("base", &[]),
+        ]);
+        let rows = &graph.rows;
+        assert_eq!(rows[0].lane, 1);
+        assert_eq!(rows[0].bends_out, vec![0]);
+        assert_eq!(rows[1].through, vec![0]);
+        assert!(rows[2].up && rows[2].lane == 0);
+        assert_eq!(graph.lanes, 2);
+    }
+
+    #[test]
+    fn ninguna_linea_atraviesa_un_nodo() {
+        // Varias ramas que se cruzan y se fusionan, con lo más nuevo fuera del tronco.
+        let graph = build(vec![
+            commit("x2", &["x1"]),
+            with_refs(commit("m2", &["m1", "y1"]), &["HEAD -> main"]),
+            commit("y1", &["m0"]),
+            commit("x1", &["m1"]),
+            commit("m1", &["m0", "z1"]),
+            commit("z1", &["m0"]),
+            commit("m0", &[]),
+        ]);
+        for (i, row) in graph.rows.iter().enumerate() {
+            assert!(!row.through.contains(&row.lane), "fila {i}: {row:?}");
+            assert!(!row.bends_out.contains(&row.lane), "fila {i}: {row:?}");
+            assert!(!row.bends_in.contains(&row.lane), "fila {i}: {row:?}");
+        }
+        // Lo que baja de una fila es lo que entra a la siguiente.
+        for pair in graph.rows.windows(2) {
+            let mut below: Vec<usize> = pair[0].through.clone();
+            below.extend(&pair[0].bends_out);
+            below.extend(pair[0].down.then_some(pair[0].lane));
+            let mut above: Vec<usize> = pair[1].through.clone();
+            above.extend(&pair[1].bends_in);
+            above.extend(pair[1].up.then_some(pair[1].lane));
+            below.sort();
+            below.dedup();
+            above.sort();
+            assert_eq!(below, above, "{pair:?}");
+        }
     }
 
     fn run(repo: &Path, args: &[&str]) {
@@ -520,34 +652,40 @@ mod tests {
         assert_eq!(graph.commits.len(), 4);
         assert_eq!(graph.lanes, 2);
 
-        // El merge tiene dos padres, vive en el carril 0 y baja a los carriles 0 y 1.
+        // El merge es HEAD: va en el carril 0, sigue por él y dobla hacia el carril 1.
         let merge = graph
             .commits
             .iter()
             .position(|c| c.parents.len() == 2)
             .unwrap();
+        assert_eq!(graph.head, Some(merge));
         assert_eq!(graph.rows[merge].lane, 0);
-        assert!(graph.rows[merge].edges.contains(&(0, 0)));
-        assert!(graph.rows[merge].edges.contains(&(0, 1)));
+        assert!(graph.rows[merge].down);
+        assert_eq!(graph.rows[merge].bends_out, vec![1]);
 
-        // La rama lateral ocupa el carril 1 y converge al 0 en su propia fila.
+        // La rama lateral ocupa el carril 1 y dobla hacia el commit del que salió.
         let lateral = graph
             .commits
             .iter()
             .position(|c| c.subject == "lateral")
             .unwrap();
         assert_eq!(graph.rows[lateral].lane, 1);
-        assert!(graph.rows[lateral].edges.contains(&(1, 0)));
+        let fork = graph
+            .commits
+            .iter()
+            .position(|c| c.subject == "base")
+            .unwrap();
+        assert_eq!(graph.rows[fork].bends_in, vec![1]);
 
-        // La raíz recibe la convergencia y no tiene líneas propias.
+        // La raíz no tiene líneas hacia abajo.
         let root = graph
             .commits
             .iter()
             .position(|c| c.parents.is_empty())
             .unwrap();
         assert_eq!(graph.rows[root].lane, 0);
-        assert!(graph.rows[root].edges.is_empty());
-        assert!(graph.rows.last().unwrap().edges.is_empty());
+        assert!(!graph.rows[root].down);
+        assert!(graph.rows[root].bends_out.is_empty());
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -4,7 +4,7 @@
 use super::chrome::{
     Icon, draw_icon, icon_button, icon_text_button, label, medium, section_header, selectable_row,
 };
-use super::graph::{GraphView, Prefs, ROW, date_utc};
+use super::graph::{GraphView, Prefs, date_utc};
 use super::graph_actions::{Actions, Target, open_file};
 use crate::colors::{surface, theme};
 use crate::git_graph::{self, Commit, Details, FileChange, RefItem, Refs};
@@ -695,56 +695,43 @@ impl Panels {
         }
     }
 
-    /// Encima de la lista: el aviso del último clic y, si hay cambios sin commitear, la fila WIP.
+    /// Encima de la lista, el aviso del último clic. Además le pasa a la lista el WIP, que
+    /// ella dibuja como su primera fila.
     pub(super) fn header(&mut self, ui: &mut egui::Ui, view: &mut GraphView) {
-        let mut hide = false;
-        if let Some(notice) = &self.notice {
-            let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-            let close_rect = egui::Rect::from_center_size(
-                pos2(rect.max.x - 12.0, rect.center().y),
-                vec2(22.0, 22.0),
-            );
-            label(
-                ui.painter(),
-                egui::Rect::from_min_max(rect.min, pos2(close_rect.min.x - 6.0, rect.max.y)),
-                notice,
-                FontId::proportional(12.0),
-                theme().ansi[3],
-            );
-            let close = icon_button(
-                ui,
-                close_rect,
-                ui.make_persistent_id("ocultar-aviso"),
-                Icon::Close,
-            );
-            hide = close.on_hover_text("Ocultar aviso").clicked();
-        }
-        if hide {
-            self.notice = None;
-        }
-        if self.wip.is_empty() {
+        view.wip = self.wip.len();
+        view.wip_open = self.wip_open && view.selected.is_none();
+        let Some(notice) = &self.notice else {
             return;
-        }
-        let open = self.wip_open && view.selected.is_none();
-        let (rect, response) = selectable_row(ui, ROW, open);
-        if response.clicked() {
-            self.wip_open = true;
-            view.selected = None;
-            self.notice = None;
-        }
-        let n = self.wip.len();
-        let text = format!(
-            "// WIP · {n} {}",
-            if n == 1 { "archivo" } else { "archivos" }
+        };
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+        let close_rect = egui::Rect::from_center_size(
+            pos2(rect.max.x - 12.0, rect.center().y),
+            vec2(22.0, 22.0),
         );
         label(
             ui.painter(),
-            rect.shrink2(vec2(8.0, 0.0)),
-            text,
-            FontId::monospace(13.0),
-            theme().secondary(),
+            egui::Rect::from_min_max(rect.min, pos2(close_rect.min.x - 6.0, rect.max.y)),
+            notice,
+            FontId::proportional(12.0),
+            theme().ansi[3],
         );
+        let close = icon_button(
+            ui,
+            close_rect,
+            ui.make_persistent_id("ocultar-aviso"),
+            Icon::Close,
+        );
+        if close.on_hover_text("Ocultar aviso").clicked() {
+            self.notice = None;
+        }
+    }
+
+    /// Se pulsó la fila del WIP en la lista: el panel derecho pasa a mostrarlo.
+    pub(super) fn open_wip(&mut self, view: &mut GraphView) {
+        self.wip_open = true;
+        view.selected = None;
+        view.wip_open = true;
+        self.notice = None;
     }
 }
 
@@ -830,11 +817,12 @@ mod tests {
             "bin",
             "-viejo",
             "+nuevo",
-            "// WIP · 2 archivos",
         ] {
             assert!(texts.iter().any(|t| t == expected), "{expected}: {texts:?}");
         }
         assert!(texts.iter().any(|t| t == &id), "hash: {texts:?}");
+        // La lista se entera del WIP para dibujarlo como su primera fila.
+        assert_eq!(view.wip, 2);
         // Sin clics, nada cambió.
         assert_eq!(view.selected, Some(1));
         assert!(panels.notice.is_none());

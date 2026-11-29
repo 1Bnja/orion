@@ -643,6 +643,63 @@ pub fn create_pr(repo: &Path, title: &str, body: &str, base: &str) -> Result<Str
         .ok_or_else(|| format!("gh no devolvió la URL: {}", join(&stdout, &stderr)))
 }
 
+/// La rama por defecto de `origin` (a la que apunta `origin/HEAD`), si git la sabe.
+pub fn default_branch(repo: &Path) -> Option<String> {
+    let full = read(
+        repo,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )
+    .ok()?;
+    let branch = full.trim().strip_prefix("origin/")?;
+    (!branch.is_empty()).then(|| branch.to_string())
+}
+
+/// Los commits de `head` que no están en `base` (en `origin/base` si existe), del más viejo
+/// al más nuevo: (asunto, cuerpo). Sirve para escribir la descripción de un PR.
+pub fn commits_since(repo: &Path, base: &str, head: &str) -> Vec<(String, String)> {
+    if check(&[base, head]).is_err() {
+        return Vec::new();
+    }
+    let remote = format!("origin/{base}");
+    let verify = |rev: &str| {
+        let rev = format!("{rev}^{{commit}}");
+        read(
+            repo,
+            &["rev-parse", "--verify", "--quiet", "--end-of-options", &rev],
+        )
+        .is_ok()
+    };
+    let from = if verify(&remote) {
+        remote
+    } else {
+        base.to_string()
+    };
+    let range = format!("{from}..{head}");
+    let text = read(
+        repo,
+        &[
+            "log",
+            "--reverse",
+            "--format=%s%x1f%b%x1e",
+            "--end-of-options",
+            &range,
+            "--",
+        ],
+    )
+    .unwrap_or_default();
+    text.split('\x1e')
+        .filter_map(|record| {
+            let (subject, body) = record.trim_start_matches('\n').split_once('\x1f')?;
+            Some((subject.to_string(), body.trim().to_string()))
+        })
+        .collect()
+}
+
 /// La página de GitHub que compara `base` con `head`; `None` si `origin` no es de GitHub.
 pub fn compare_url(repo: &Path, base: &str, head: &str) -> Option<String> {
     let url = read(repo, &["remote", "get-url", "origin"]).ok()?;

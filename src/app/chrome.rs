@@ -137,10 +137,15 @@ pub(super) fn draw_icon(ui: &egui::Ui, icon: Icon, c: Pos2, color: Color32) {
 
 /// Same as `draw_icon`, with an explicit side length in points.
 pub(super) fn draw_icon_size(ui: &egui::Ui, icon: Icon, c: Pos2, color: Color32, size: f32) {
-    let tex = texture(ui.ctx(), icon);
+    paint_icon(ui.painter(), icon, c, color, size);
+}
+
+/// Same as `draw_icon_size`, with a painter (so it follows the painter's clip and opacity).
+pub(super) fn paint_icon(painter: &Painter, icon: Icon, c: Pos2, color: Color32, size: f32) {
+    let tex = texture(painter.ctx(), icon);
     let rect = Rect::from_center_size(c, vec2(size, size));
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    ui.painter().image(tex.id(), rect, uv, color);
+    painter.image(tex.id(), rect, uv, color);
 }
 
 /// Side of an agent logo, in points.
