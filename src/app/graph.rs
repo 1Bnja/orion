@@ -29,7 +29,7 @@ pub(super) const ROW: f32 = 30.0;
 const LANE: f32 = 22.0;
 /// Margen a cada lado de los carriles, dentro de la columna del grafo.
 const PAD: f32 = 8.0;
-/// Radio del nodo con las iniciales y del punto de un merge.
+/// Radio del nodo de un commit y del punto de un merge.
 const NODE: f32 = 9.0;
 const MERGE_NODE: f32 = 4.5;
 /// Grosor de las líneas y radio de sus codos (menos de media fila: el codo cabe en su fila).
@@ -55,9 +55,6 @@ const MESSAGE_MIN: f32 = 140.0;
 const GAP: f32 = 10.0;
 /// Colores ANSI para los carriles: sin negros, grises ni blancos (0, 7, 8 y 15).
 const LANE_COLORS: [usize; 12] = [4, 2, 5, 3, 6, 1, 12, 10, 13, 11, 14, 9];
-/// Colores ANSI para el relleno de los nodos, según el autor (en otro orden que los carriles,
-/// para que un autor no tenga siempre el color de la rama donde está).
-const AUTHOR_COLORS: [usize; 12] = [1, 6, 3, 5, 2, 4, 9, 14, 11, 13, 10, 12];
 
 /// El estado de la vista.
 pub(super) struct GraphView {
@@ -341,22 +338,12 @@ fn initials(author: &str) -> String {
     }
 }
 
-/// Qué color ANSI le toca a un autor: FNV-1a del nombre (el hasher de `std` no promete
-/// repetir valores entre versiones).
-fn author_slot(author: &str) -> usize {
-    let hash = author
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-    AUTHOR_COLORS[(hash % AUTHOR_COLORS.len() as u64) as usize]
-}
-
-/// El relleno del nodo de un autor: su color del tema, llevado hacia el fondo para que el aro
-/// del carril resalte encima y las iniciales se lean.
-fn author_color(author: &str) -> Color32 {
-    let t = theme();
-    mix(t.ansi[author_slot(author)], t.bg, 0.35)
+/// ¿Hay más de un autor entre los commits cargados? Con uno solo, sus iniciales repetidas en
+/// cada nodo no dicen nada.
+fn several_authors(commits: &[Commit]) -> bool {
+    commits
+        .windows(2)
+        .any(|pair| pair[0].author != pair[1].author)
 }
 
 /// Dónde empieza y termina cada columna de la lista. Nunca se pisan: si falta ancho cede
@@ -506,9 +493,16 @@ fn draw_lines(painter: &Painter, cols: &Columns, row: &Row, y: Rangef) {
     }
 }
 
-/// El nodo de un commit: las iniciales del autor sobre su color, con el aro del carril; o un
-/// punto si es un merge. El elegido lleva un halo.
-fn node(painter: &Painter, center: Pos2, commit: &Commit, color: Color32, selected: bool) {
+/// El nodo de un commit: un círculo del color de su carril, con las iniciales del autor si se
+/// pasan; o un punto si es un merge. El elegido lleva un halo.
+fn node(
+    painter: &Painter,
+    center: Pos2,
+    commit: &Commit,
+    color: Color32,
+    selected: bool,
+    with_initials: bool,
+) {
     let merge = commit.parents.len() > 1;
     let radius = if merge { MERGE_NODE } else { NODE };
     if selected {
@@ -518,20 +512,16 @@ fn node(painter: &Painter, center: Pos2, commit: &Commit, color: Color32, select
             Stroke::new(2.0, color.gamma_multiply(0.45)),
         );
     }
-    if merge {
-        painter.circle_filled(center, radius, color);
-        return;
+    painter.circle_filled(center, radius, color);
+    if with_initials && !merge {
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            initials(&commit.author),
+            medium(8.5),
+            readable(theme().bg, color),
+        );
     }
-    let fill = author_color(&commit.author);
-    // El aro (2 px) va por dentro del radio: el círculo mide `NODE` en total.
-    painter.circle(center, NODE - 1.0, fill, Stroke::new(2.0, color));
-    painter.text(
-        center,
-        Align2::CENTER_CENTER,
-        initials(&commit.author),
-        medium(8.5),
-        readable(theme().fg, fill),
-    );
 }
 
 /// Relleno, borde, texto e ícono de un chip, a partir del color de su carril.
@@ -823,6 +813,7 @@ impl GraphView {
             let need = graph_need(self.graph.lanes);
             let cols = Columns::new(area.x_range(), self.refs_w, self.graph_w, need);
             self.header(ui, &cols);
+            let with_initials = several_authors(&self.graph.commits);
             let offset = self.offset();
             let mut scroll = egui::ScrollArea::vertical().auto_shrink(false);
             if let Some(i) = self.scroll_to.take() {
@@ -845,7 +836,7 @@ impl GraphView {
                                     icon_text_button(ui, Icon::Plus, "Cargar más", true).clicked();
                             });
                         }
-                        Some(i) => self.row(ui, i, &cols, &needle, now, actions),
+                        Some(i) => self.row(ui, i, &cols, &needle, now, with_initials, actions),
                     }
                 }
             });
@@ -887,6 +878,7 @@ impl GraphView {
             .clicked()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn row(
         &mut self,
         ui: &mut egui::Ui,
@@ -894,6 +886,7 @@ impl GraphView {
         cols: &Columns,
         needle: &str,
         now: i64,
+        with_initials: bool,
         actions: &mut Actions,
     ) {
         let selected = self.selected == Some(i);
@@ -1055,7 +1048,7 @@ impl GraphView {
             dashed_vline(&lines, x, Rangef::new(rect.min.y - 0.5, end), stroke);
         }
         let center = pos2(node_x, y);
-        node(&graph, center, commit, color, selected);
+        node(&graph, center, commit, color, selected, with_initials);
 
         // El mensaje (el de un merge, más apagado: dice poco) y la fecha.
         let t = theme();
@@ -1628,17 +1621,22 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn author_colors_are_stable_and_come_from_the_theme() {
-        assert_eq!(author_color("Ana Pérez"), author_color("Ana Pérez"));
-        // Valor fijo (FNV-1a("a") = 0xaf63dc4c8601ec8c): si cambia el hash, los autores
-        // cambian de color entre versiones.
-        let index = (0xaf63_dc4c_8601_ec8c_u64 % AUTHOR_COLORS.len() as u64) as usize;
-        assert_eq!(author_slot("a"), AUTHOR_COLORS[index]);
-        let t = theme();
-        assert_eq!(
-            author_color("a"),
-            mix(t.ansi[AUTHOR_COLORS[index]], t.bg, 0.35)
-        );
+    fn initials_only_with_several_authors() {
+        let draw = |graph: Graph| {
+            let mut view = GraphView::new(graph);
+            let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+                view.list(ui, false, &mut Actions::new(PathBuf::from(".")));
+            });
+            output.textures_delta.clear();
+            texts(&output)
+        };
+        let has_initials = |texts: Vec<String>| texts.iter().any(|t| t == "AP");
+        assert!(has_initials(draw(sample())));
+        let mut solo = sample();
+        for commit in &mut solo.commits {
+            commit.author = "Ana Pérez".into();
+        }
+        assert!(!has_initials(draw(solo)));
     }
 
     #[test]
