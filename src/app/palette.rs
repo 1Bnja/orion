@@ -585,6 +585,15 @@ impl Orion {
                 "Ramas y commits del repo",
                 Action::Graph(a),
             ));
+            let map = crate::project_map::find(repo).unwrap_or(crate::project_map::NAMES[0]);
+            let detail = format!("{map}: la estructura al día para todos los agentes");
+            list.push(Command::run(
+                Projects,
+                Icon::FilePlus,
+                "Actualizar el mapa del proyecto",
+                &detail,
+                Action::UpdateMap(a),
+            ));
             list.push(
                 Command::run(
                     Projects,

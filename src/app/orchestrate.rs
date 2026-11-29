@@ -635,7 +635,8 @@ impl Orion {
             Err(e) => return Run::Blocked(e),
         };
         let catalog = crate::orchestrator::catalog(&self.settings);
-        let command = |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog);
+        let map = crate::project_map::find(&repo);
+        let command = |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog, map);
         if !self.launch_agent(ctx, Some(path.clone()), &s.title, false, command) {
             return Run::Blocked("no pude abrir su pestaña".into());
         }

@@ -316,6 +316,8 @@ enum Action {
     Review(usize),
     /// Abrir (o enfocar, si ya está) la pestaña Grafo del repo de esa pestaña.
     Graph(usize),
+    /// Poner al día el mapa del proyecto (`AGENTS.md`) del repo de esa pestaña.
+    UpdateMap(usize),
     /// Fusionar la rama de esa pestaña en la rama del repo principal.
     Merge(usize),
     /// Borrar el worktree y la rama de esa pestaña, y cerrarla.
@@ -821,6 +823,19 @@ impl Orion {
         self.show_toast(format!("Worktrees limpiados: {removed}{kept}"));
     }
 
+    /// Pone al día `AGENTS.md` en el repo de la pestaña `i`: la estructura entre los marcadores y
+    /// los punteros de los agentes instalados que buscan otro nombre. Lo demás del archivo no se
+    /// toca, y el resultado queda sin commitear: se revisa en la pestaña Grafo como cualquier cambio.
+    fn update_map(&mut self, i: usize) {
+        let Some(repo) = self.tabs.get(i).and_then(|t| t.repo.clone()) else {
+            return self.show_toast("Esta pestaña no está en un repo");
+        };
+        match crate::project_map::update(&repo) {
+            Ok(summary) => self.show_toast(summary.text()),
+            Err(e) => self.show_toast(format!("No pude actualizar el mapa: {e}")),
+        }
+    }
+
     /// Cierra una pestaña (y las shells de todos sus paneles). Si era la última, queda el inicio vacío.
     fn close_tab(&mut self, ctx: &egui::Context, index: usize) {
         let tab = self.remove_tab(ctx, index);
@@ -1104,6 +1119,7 @@ impl Orion {
             Action::OpenSaved(i) => self.open_saved(ctx, i),
             Action::Review(i) => self.open_review(i),
             Action::Graph(i) => self.open_graph(i),
+            Action::UpdateMap(i) => self.update_map(i),
             Action::Merge(i) => self.merge_tab(i),
             Action::Discard(i) => self.discard_tab(ctx, i),
             Action::ForgetSaved(i) => {

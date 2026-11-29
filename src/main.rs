@@ -26,6 +26,7 @@ mod links;
 mod local_models;
 mod logo;
 mod orchestrator;
+mod project_map;
 mod pty;
 mod renderer;
 mod update;

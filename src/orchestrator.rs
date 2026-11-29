@@ -233,13 +233,29 @@ fn schema(executors: &[Executor]) -> String {
     )
 }
 
+/// Lo primero que se le pide a cada agente. Va en el prompt y no en el archivo que su CLI busque
+/// por su cuenta, porque cada uno busca un nombre distinto (`CLAUDE.md`, `GEMINI.md`…) y algunos
+/// ninguno: así todos arrancan del mismo mapa, y al ser el mismo texto entra en la caché de prompts.
+fn read_map_first(map: &str) -> String {
+    format!(
+        "Antes de empezar, lee {map} en la raíz del repo: tiene la estructura y las convenciones \
+         del proyecto, y lo que diga ahí manda sobre tus costumbres."
+    )
+}
+
 /// Las instrucciones para el planificador, con la tarea al final. `schema` va en el texto para los
 /// CLIs que no pueden hacerlo cumplir.
-fn instructions(task: &str, executors: &[Executor], schema: Option<&str>) -> String {
+fn instructions(
+    task: &str,
+    executors: &[Executor],
+    map: Option<&str>,
+    schema: Option<&str>,
+) -> String {
     let answer = schema.map_or_else(String::new, |s| {
         format!(
-            "Responde SOLO con un objeto JSON, sin texto ni bloques de código alrededor, que cumpla \
-             este esquema:\n{s}\n"
+            "Responde SOLO con un objeto JSON, sin texto ni bloques de código alrededor, que cumpla              este esquema:
+{s}
+"
         )
     });
     let models: Vec<String> = (executors.iter())
@@ -257,9 +273,15 @@ fn instructions(task: &str, executors: &[Executor], schema: Option<&str>) -> Str
          verdad (por ejemplo, usa una función que otra crea). Esa subtarea arranca cuando aquellas \
          terminan, desde sus ramas. Úsalo solo cuando haga falta: cada `after` hace esperar.\n\
          Cada prompt tiene que pedirle al agente que, al terminar, haga commit de su trabajo en su rama.\n\
-         Si conviene, la última subtarea puede ser una revisión del conjunto que dependa de las demás.\n\
+         {}Si conviene, la última subtarea puede ser una revisión del conjunto que dependa de las demás.\n\
          Escribe títulos y prompts en el idioma de la tarea.\n{answer}\nTarea:\n{task}",
-        models.join("\n")
+        models.join("\n"),
+        map.map_or_else(String::new, |m| {
+            format!(
+                "El repo tiene {m} en la raíz, con su estructura y sus convenciones: léelo antes de \
+                 dividir la tarea. No lo repitas en los prompts, que cada agente lo lee igual.\n"
+            )
+        })
     )
 }
 
@@ -289,7 +311,13 @@ pub(crate) fn plan(
     let (schema, name) = (schema(&executors), planner_cli.name);
     // Claude y Antigravity hacen cumplir el esquema y lo devuelven en `structured_output`.
     let enforced = matches!(planner_cli.binary, "claude" | "agy");
-    let prompt = instructions(task, &executors, (!enforced).then_some(schema.as_str()));
+    let map = crate::project_map::find(dir);
+    let prompt = instructions(
+        task,
+        &executors,
+        map,
+        (!enforced).then_some(schema.as_str()),
+    );
     let mut cmd = program(planner_cli)?;
     match planner_cli.binary {
         "claude" => cmd
@@ -530,7 +558,8 @@ fn program(p: &PlannerCli) -> Result<Command, String> {
     }
 }
 
-/// Lo que se escribe en la pestaña del subagente: la plantilla de su ejecutor con el prompt puesto.
+/// Lo que se escribe en la pestaña del subagente: la plantilla de su ejecutor con el prompt puesto,
+/// que empieza por leer el mapa del proyecto (`map`, de `project_map`) si el repo tiene uno.
 /// El prompt va en una línea (un salto de línea en la shell sería un Enter), sin comillas dobles
 /// (cmd no las admite dentro de un argumento, y Windows PowerShell las pierde al pasarlas) y sin `!` ni `%`
 /// (los shims .bat/.cmd pasan por cmd, que los expande). Sin `{prompt}` en la plantilla, va al final.
@@ -538,9 +567,13 @@ pub(crate) fn agent_command(
     shell: &crate::pty::ShellKind,
     subtask: &Subtask,
     catalog: &[Executor],
+    map: Option<&str>,
 ) -> String {
-    let prompt: String = subtask
-        .prompt
+    let full = match map {
+        Some(m) => format!("{} {}", read_map_first(m), subtask.prompt),
+        None => subtask.prompt.clone(),
+    };
+    let prompt: String = full
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -692,7 +725,7 @@ executor = "mi-agente --interactive {prompt}"
         let plan = parse_plan(&out, &all, "Claude Code").unwrap();
         assert_eq!(all.last().unwrap().use_for, "programar y revisar");
         assert_eq!(
-            agent_command(&SHELLS[0], &plan[0], &all),
+            agent_command(&SHELLS[0], &plan[0], &all, None),
             "mi-agente --interactive 'Escribe tests'"
         );
     }
@@ -939,7 +972,7 @@ executor = "mi-agente --interactive {prompt}"
         let schema: serde_json::Value = serde_json::from_str(&schema(&all)).unwrap();
         let ids = &schema["properties"]["subtasks"]["items"]["properties"]["executor"]["enum"];
         assert_eq!(ids.as_array().unwrap().len(), 4);
-        assert!(instructions("x", &all, None).contains("- junie: mix"));
+        assert!(instructions("x", &all, None, None).contains("- junie: mix"));
     }
 
     fn executor(id: &str, use_for: &str, command: &str) -> Executor {
@@ -983,6 +1016,30 @@ executor = "mi-agente --interactive {prompt}"
     }
 
     #[test]
+    fn every_subtask_starts_by_reading_the_map() {
+        let s = Subtask {
+            title: "x".into(),
+            prompt: "Agrega un test".into(),
+            executor: "agente".into(),
+            after: Vec::new(),
+        };
+        let all = legacy_catalog(&[executor("agente", "", "agente {prompt}")]);
+        let con = agent_command(&SHELLS[0], &s, &all, Some("AGENTS.md"));
+        assert!(con.contains("lee AGENTS.md"), "{con}");
+        assert!(con.ends_with("Agrega un test'"), "{con}");
+        // Sin mapa en el repo, no se le pide leer nada.
+        let sin = agent_command(&SHELLS[0], &s, &all, None);
+        assert!(!sin.contains("AGENTS.md"), "{sin}");
+    }
+
+    #[test]
+    fn the_planner_is_told_about_the_map_only_when_there_is_one() {
+        let all = legacy_catalog(&[]);
+        assert!(instructions("x", &all, Some("AGENTS.md"), None).contains("AGENTS.md"));
+        assert!(!instructions("x", &all, None, None).contains(".md"));
+    }
+
+    #[test]
     fn the_template_gets_the_prompt_without_bang_or_percent() {
         let s = |executor: &str| Subtask {
             title: "x".into(),
@@ -997,18 +1054,18 @@ executor = "mi-agente --interactive {prompt}"
         ]);
         let q = "'";
         let sh = &SHELLS[0];
-        let junie = agent_command(sh, &s("junie"), &all);
+        let junie = agent_command(sh, &s("junie"), &all, None);
         assert_eq!(
             junie,
             format!("junie --model=mix.normal --prompt={q}Corre 100 de los tests ya{q}")
         );
-        let opencode = agent_command(sh, &s("opencode"), &all);
+        let opencode = agent_command(sh, &s("opencode"), &all, None);
         assert_eq!(
             opencode,
             format!("opencode -m deepseek/x --prompt {q}Corre 100 de los tests ya{q}")
         );
         // Sin {prompt}, va al final.
-        let plano = agent_command(sh, &s("plano"), &all);
+        let plano = agent_command(sh, &s("plano"), &all, None);
         assert_eq!(
             plano,
             format!("plano --rapido {q}Corre 100 de los tests ya{q}")
@@ -1048,7 +1105,7 @@ executor = "mi-agente --interactive {prompt}"
             executor: "claude-sonnet-5-5".into(),
             after: Vec::new(),
         };
-        let command = agent_command(&SHELLS[0], &s, &legacy_catalog(&[]));
+        let command = agent_command(&SHELLS[0], &s, &legacy_catalog(&[]), None);
         // PowerShell (Windows) y zsh (Mac) usan comillas simples, cada una con su escape.
         let expected = if cfg!(windows) {
             "claude --model claude-sonnet-5-5 'Arregla ''el'' test de l''app'"

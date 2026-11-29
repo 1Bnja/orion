@@ -60,6 +60,16 @@ its own branch, and Orion tells you when one of them needs you.
   round, the next one is marked, and each working agent shows how long it has been going (`12 s`,
   `3 min`, `1 h 5 min`) and its latest line of activity. Requires
   [Claude Code](https://code.claude.com), installed and signed in.
+- **A shared map of the project** (`AGENTS.md`): the structure of the repo and the conventions of
+  the house, in one file that every agent reads. The orchestrator's planner reads it before
+  splitting the task, and each subtask starts by reading it, whichever CLI runs it, so they all
+  work the same way without repeating it in every prompt. Palette → "Actualizar el mapa del
+  proyecto" keeps it current: Orion writes the file map (every file git follows, with the first
+  line of its header) **between markers**, and never touches a word you wrote outside them. If the
+  repo has no map yet, it creates one with the structure filled in and the conventions left for you
+  to write. Agents that look for a file of their own (`CLAUDE.md`, `GEMINI.md`…) get a one-line
+  pointer to it, and only if you have that CLI installed. Nothing is committed: the changes show up
+  in the Grafo tab like any other.
 - **Alerts**: a tab shows a pulsing dot when an agent finishes or asks for permission, even if
   you're looking at another tab.
 - **`Shift+Enter`** adds a new line, for multi-line prompts.
