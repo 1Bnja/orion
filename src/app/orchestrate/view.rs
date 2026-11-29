@@ -11,8 +11,8 @@ use super::{Orchestrate, Run, Step};
 use crate::colors::theme;
 use crate::config::{Executor, Price};
 use crate::orchestrator::{
-    INSTRUCTIONS_FILE, MAX_SUBTASKS, PLANNERS, Subtask, launch_blocker, project_instructions,
-    toggle_dependency,
+    INSTRUCTIONS_FILE, MAX_SUBTASKS, PLANNERS, Subtask, can_wait_for, launch_blocker,
+    project_instructions, toggle_dependency,
 };
 use crate::usage::{self, Report};
 use eframe::egui::{
@@ -984,8 +984,10 @@ fn link_circle(
     rect.center()
 }
 
-/// El título y el prompt de una subtarea, para cambiarlos, y el botón para quitarla.
-fn editor(ui: &mut Ui, id: u32, i: usize, s: &Subtask, removable: bool, out: &mut Vec<Intent>) {
+/// El título y el prompt de una subtarea, para cambiarlos, de cuáles depende (eso decide en qué
+/// ronda arranca) y el botón para quitarla.
+fn editor(ui: &mut Ui, id: u32, i: usize, subtasks: &[Subtask], out: &mut Vec<Intent>) {
+    let s = &subtasks[i];
     let (mut title, mut prompt) = (s.title.clone(), s.prompt.clone());
     let field = |ui: &mut Ui, edit: egui::TextEdit| {
         egui::Frame::new()
@@ -1015,7 +1017,27 @@ fn editor(ui: &mut Ui, id: u32, i: usize, s: &Subtask, removable: bool, out: &mu
     if changed {
         out.push(Intent::Edit(i, title, prompt));
     }
-    if removable
+    if subtasks.len() > 1 {
+        note(
+            ui,
+            "Empieza después de (sin marcar ninguna, empieza al lanzar):",
+        );
+        ui.horizontal_wrapped(|ui| {
+            for (j, other) in subtasks.iter().enumerate().filter(|&(j, _)| j != i) {
+                let mut on = s.after.contains(&j);
+                let label = format!("#{} {}", j + 1, other.title);
+                let check = egui::Checkbox::new(&mut on, label);
+                let response = ui.add_enabled(can_wait_for(subtasks, i, j), check);
+                if response
+                    .on_disabled_hover_text("No se puede: se formaría un ciclo")
+                    .changed()
+                {
+                    out.push(Intent::Link(j, i));
+                }
+            }
+        });
+    }
+    if subtasks.len() > 1
         && Button::new("Quitar subtarea", Kind::Danger)
             .icon(Icon::Trash)
             .small()
@@ -1107,7 +1129,7 @@ fn review(
                     });
                 });
                 if open {
-                    editor(ui, o.editor, i, s, subtasks.len() > 1, out);
+                    editor(ui, o.editor, i, subtasks, out);
                 }
             });
             cards.1[i].1 = card_rect(ui, top);

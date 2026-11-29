@@ -539,6 +539,14 @@ pub(crate) fn toggle_dependency(plan: &mut Vec<Subtask>, a: usize, b: usize) -> 
     Some(moved)
 }
 
+/// Si en el editor de la subtarea `i` se puede marcar o desmarcar que va después de la `j`:
+/// quitar siempre; poner, solo si no cierra un ciclo. Con `j` ya detrás de `i`, alternar quitaría
+/// esa dependencia, que no es lo que dice la casilla.
+pub(crate) fn can_wait_for(plan: &[Subtask], i: usize, j: usize) -> bool {
+    plan[i].after.contains(&j)
+        || (!plan[j].after.contains(&i) && toggle_dependency(&mut plan.to_vec(), j, i).is_some())
+}
+
 /// Por qué un plan editado todavía no se puede lanzar; `None` = se puede.
 pub(crate) fn launch_blocker(plan: &[Subtask]) -> Option<String> {
     plan.iter().enumerate().find_map(|(i, s)| {
@@ -1024,6 +1032,22 @@ executor = "mi-agente --interactive {prompt}"
         assert_eq!(toggle_dependency(&mut plan, 1, 1), None);
         assert_eq!(toggle_dependency(&mut plan, 0, 9), None);
         assert_eq!(plan, before);
+    }
+
+    #[test]
+    fn an_added_subtask_can_join_two_branches() {
+        let mut plan = edited(&[&[], &[], &[0]]);
+        add_subtask(&mut plan);
+        for j in [1, 2] {
+            assert!(can_wait_for(&plan, 3, j));
+            toggle_dependency(&mut plan, j, 3).unwrap();
+        }
+        assert_eq!(plan[3].after, [1, 2]);
+        // Marcada se puede desmarcar; al revés (directo o por otra) sería un ciclo.
+        assert!(can_wait_for(&plan, 3, 1));
+        assert!(!can_wait_for(&plan, 2, 3));
+        assert!(!can_wait_for(&plan, 0, 3));
+        assert!(!can_wait_for(&plan, 0, 0));
     }
 
     #[test]
