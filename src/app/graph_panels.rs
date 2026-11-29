@@ -72,6 +72,14 @@ fn short(hash: &str) -> &str {
     &hash[..hash.len().min(8)]
 }
 
+/// Lo mínimo que se deja a la lista de commits: los paneles nunca se lo quitan.
+const LIST_MIN: f32 = 320.0;
+/// Anchos mínimo y máximo de los paneles de refs y de detalle.
+const LEFT_MIN: f32 = 120.0;
+const LEFT_MAX: f32 = 420.0;
+const RIGHT_MIN: f32 = 240.0;
+const RIGHT_MAX: f32 = 900.0;
+
 /// El marco de los paneles laterales: el mismo gris de la barra lateral, con aire adentro.
 fn panel_frame() -> egui::Frame {
     egui::Frame::new()
@@ -235,10 +243,24 @@ impl Panels {
         actions: &mut Actions,
     ) -> Option<Option<String>> {
         let (mut change, mut clicked) = (None, None);
+        // El panel cede ante la lista y, con un commit o el WIP abierto, también ante el
+        // detalle: se achica hasta su mínimo y, si ni así cabe, se oculta. El detalle solo
+        // flota cuando ni la lista y él juntos caben.
+        // ponytail: oculto, se pierde también «Todas las ramas» del filtro; vuelve al cerrar el
+        // detalle (Esc o clic en el commit) o al agrandar la ventana.
+        let avail = ui.available_width();
+        let detail = view.selected.is_some() || self.wip_open;
+        let mut max = (avail - LIST_MIN).min(LEFT_MAX);
+        if detail && avail >= LIST_MIN + RIGHT_MIN {
+            max = max.min(avail - LIST_MIN - RIGHT_MIN);
+        }
+        if max < LEFT_MIN {
+            return None;
+        }
         let panel = egui::Panel::left("grafo-refs")
             .resizable(true)
-            .default_size(self.left_w)
-            .size_range(120.0..=420.0)
+            .default_size(self.left_w.min(max))
+            .size_range(LEFT_MIN..=max)
             .frame(panel_frame())
             .show_separator_line(false)
             .show(ui, |ui| {
@@ -385,7 +407,10 @@ impl Panels {
                         }
                     });
             });
-        self.left_w = panel.response.rect.width();
+        // Lo que eligió la persona se recuerda; lo que impuso una ventana chica, no.
+        if self.left_w <= max {
+            self.left_w = panel.response.rect.width();
+        }
         if let Some(hash) = clicked {
             self.select(view, &hash);
         }
@@ -420,47 +445,90 @@ impl Panels {
             None => Some(self.wip.clone()),
         };
         let mut select = None;
-        let panel = egui::Panel::right("grafo-detalle")
-            .resizable(true)
-            .default_size(self.right_w)
-            .size_range(240.0..=900.0)
-            .frame(panel_frame())
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let height = ui.available_height() * if self.file.is_some() { 0.45 } else { 1.0 };
-                egui::ScrollArea::vertical()
-                    .id_salt("grafo-detalle-info")
-                    .max_height(height)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.add_space(6.0);
-                        match &commit {
-                            Some(commit) => {
-                                select = self.commit_info(ui, commit);
-                                ui.add_space(8.0);
-                                if let Some(files) = &files {
-                                    self.file_list(ui, &id, files);
-                                }
-                            }
-                            // El WIP: preparar, quitar, resolver conflictos y commitear.
-                            None => {
-                                let open = self
-                                    .file
-                                    .as_ref()
-                                    .map(|(of, path)| (of == STAGED, path.as_str()));
-                                if let Some((staged, path)) = actions.commit_panel(ui, open) {
-                                    let same = open == Some((staged, path.as_str()));
-                                    let of = if staged { STAGED } else { WIP };
-                                    self.file = (!same).then(|| (of.to_string(), path));
-                                }
+        // Lo que se mira antes de armar el contenido, que toma prestados `self` y `actions`.
+        let right_w = self.right_w;
+        let room = (ui.available_width() - LIST_MIN).min(RIGHT_MAX);
+        let docked = room >= RIGHT_MIN;
+        // Flotando, Esc lo cierra (si no hay un diálogo abierto, que es de quien es el Esc).
+        let esc = !docked
+            && !actions.dialog_open()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let mut body = |ui: &mut egui::Ui| {
+            let height = ui.available_height() * if self.file.is_some() { 0.45 } else { 1.0 };
+            egui::ScrollArea::vertical()
+                .id_salt("grafo-detalle-info")
+                .max_height(height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add_space(6.0);
+                    match &commit {
+                        Some(commit) => {
+                            select = self.commit_info(ui, commit);
+                            ui.add_space(8.0);
+                            if let Some(files) = &files {
+                                self.file_list(ui, &id, files);
                             }
                         }
+                        // El WIP: preparar, quitar, resolver conflictos y commitear.
+                        None => {
+                            let open = self
+                                .file
+                                .as_ref()
+                                .map(|(of, path)| (of == STAGED, path.as_str()));
+                            if let Some((staged, path)) = actions.commit_panel(ui, open) {
+                                let same = open == Some((staged, path.as_str()));
+                                let of = if staged { STAGED } else { WIP };
+                                self.file = (!same).then(|| (of.to_string(), path));
+                            }
+                        }
+                    }
+                });
+            if let Some(key) = self.file.clone() {
+                self.diff_view(ui, &ctx, key, actions);
+            }
+        };
+        if docked {
+            let panel = egui::Panel::right("grafo-detalle")
+                .resizable(true)
+                .default_size(right_w.min(room))
+                .size_range(RIGHT_MIN..=room)
+                .frame(panel_frame())
+                .show_separator_line(false)
+                .show(ui, |ui| body(ui));
+            // Lo que eligió la persona se recuerda; lo que impuso una ventana chica, no.
+            if right_w <= room {
+                self.right_w = panel.response.rect.width();
+            }
+        } else {
+            // No cabe al lado de la lista: flota encima de ella, del lado derecho, con sombra.
+            let area = ui.available_rect_before_wrap();
+            let width = right_w
+                .min(area.width() - 12.0)
+                .max(area.width().min(RIGHT_MIN));
+            let rect = egui::Rect::from_min_size(
+                pos2(area.max.x - width, area.min.y),
+                vec2(width, area.height()),
+            );
+            egui::Area::new(ui.make_persistent_id("grafo-detalle-flotante"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(rect.min)
+                .show(ui.ctx(), |ui| {
+                    let frame = panel_frame()
+                        .stroke(egui::Stroke::new(1.0, theme().line()))
+                        .shadow(ui.style().visuals.popup_shadow);
+                    frame.show(ui, |ui| {
+                        let inner = rect.shrink2(vec2(8.0, 6.0));
+                        ui.set_min_size(inner.size());
+                        ui.set_max_size(inner.size());
+                        body(ui);
                     });
-                if let Some(key) = self.file.clone() {
-                    self.diff_view(ui, &ctx, key, actions);
-                }
-            });
-        self.right_w = panel.response.rect.width();
+                });
+            if esc {
+                view.selected = None;
+                self.wip_open = false;
+                view.wip_open = false;
+            }
+        }
         if let Some(hash) = select {
             self.select(view, &hash);
         }
@@ -469,16 +537,31 @@ impl Panels {
     /// Hash, autor, fecha, mensaje y padres. Devuelve el padre pulsado, si alguno.
     fn commit_info(&self, ui: &mut egui::Ui, commit: &Commit) -> Option<String> {
         let mut select = None;
-        ui.horizontal(|ui| {
-            ui.add(egui::Label::new(
-                RichText::new(&commit.id).monospace().color(theme().fg),
-            ));
-            let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-            let copy = icon_button(ui, rect, ui.make_persistent_id("copiar-hash"), Icon::Copy);
-            if copy.on_hover_text("Copiar hash").clicked() {
-                ui.ctx().copy_text(commit.id.clone());
-            }
-        });
+        // El hash entero no cabe en un panel angosto: se corta con "…" en vez de ensanchar el
+        // panel (y sacarlo de la ventana). El botón copia el hash completo.
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        let copy_rect =
+            egui::Rect::from_center_size(pos2(row.max.x - 11.0, row.center().y), vec2(22.0, 22.0));
+        let text = egui::Rect::from_min_max(row.min, pos2(copy_rect.min.x - 4.0, row.max.y));
+        label(
+            ui.painter(),
+            text,
+            &commit.id,
+            FontId::monospace(12.5),
+            theme().fg,
+        );
+        let copy = icon_button(
+            ui,
+            copy_rect,
+            ui.make_persistent_id("copiar-hash"),
+            Icon::Copy,
+        );
+        if copy
+            .on_hover_text(format!("Copiar hash\n{}", commit.id))
+            .clicked()
+        {
+            ui.ctx().copy_text(commit.id.clone());
+        }
         ui.weak(format!("{}  ·  {}", commit.author, date_utc(commit.time)));
         ui.add_space(6.0);
         match self.details.get(&commit.id) {
@@ -827,5 +910,64 @@ mod tests {
         assert_eq!(view.selected, Some(1));
         assert!(panels.notice.is_none());
         output.textures_delta.clear();
+    }
+
+    /// #79: con la ventana angosta los paneles no se comen ni pisan la lista. Cada panel se
+    /// queda con lo que sobra después del mínimo de la lista; el de refs se oculta si no cabe
+    /// y el de detalle pasa a flotar encima, sin perderse.
+    #[test]
+    fn los_paneles_no_pisan_la_lista_en_una_ventana_angosta() {
+        for width in [300.0, 360.0, 480.0, 560.0, 640.0, 760.0, 900.0, 1400.0] {
+            let mut view = GraphView::new(sample());
+            view.selected = Some(1);
+            let id = view.graph.commits[1].id.clone();
+            let mut panels = Panels::new(PathBuf::from("."), &Prefs::default());
+            panels
+                .details
+                .insert(id.clone(), Some(Ok(Details::default())));
+            let ctx = egui::Context::default();
+            let mut central = egui::Rect::NOTHING;
+            let mut texts = Vec::new();
+            // Unos frames: los paneles se acomodan a su tamaño en el segundo.
+            for _ in 0..3 {
+                let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 700.0));
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let mut actions = Actions::new(PathBuf::from("."));
+                    panels.left(ui, &mut view, None, &mut actions);
+                    panels.right(ui, &mut view, &mut actions);
+                    central = ui.available_rect_before_wrap();
+                });
+                texts = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        Shape::Text(text) => Some(text.galley.text().to_string()),
+                        _ => None,
+                    })
+                    .collect();
+                output.textures_delta.clear();
+            }
+            let room = LIST_MIN.min(width);
+            assert!(central.width() >= room - 0.5, "{width}: lista {central:?}");
+            assert!(central.max.x <= width + 0.5, "{width}: lista {central:?}");
+            // El detalle sigue a la vista, al costado o flotando.
+            assert!(texts.contains(&id), "{width}: {texts:?}");
+            // Si lista y detalle caben juntos, el detalle va al costado (el de refs cede).
+            if width >= LIST_MIN + RIGHT_MIN {
+                assert!(
+                    central.max.x <= width - RIGHT_MIN + 0.5,
+                    "{width}: {central:?}"
+                );
+            }
+            // Con espacio de sobra, los dos paneles van al costado con su ancho de siempre.
+            if width >= 1400.0 {
+                assert_eq!(central.min.x, Prefs::default().left_w);
+                assert_eq!(central.max.x, width - Prefs::default().right_w);
+            }
+        }
     }
 }

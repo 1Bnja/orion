@@ -959,9 +959,15 @@ impl GraphView {
             } else {
                 0.0
             };
-            let room = refs.max - x - badge;
+            let mut room = refs.max - x - badge;
+            // Con la columna muy angosta, el primero se queda con todo el ancho (sin "+N"): un
+            // chip recortado dice más que un contador solo. Su tooltip lista todas las refs.
+            let squeezed = k == 0 && room < 48.0;
+            if squeezed {
+                room = refs.max - x;
+            }
             // El primero va siempre (recortado si hace falta); los demás, solo si caben enteros.
-            if room < 48.0 || (k > 0 && chip_width(&chips, label) > room) {
+            if room < 36.0 || (k > 0 && (room < 48.0 || chip_width(&chips, label) > room)) {
                 break;
             }
             let chip = paint_chip(&chips, label, x, y, room, color);
@@ -978,8 +984,14 @@ impl GraphView {
             {
                 actions.checkout(ui.ctx(), &branch);
             }
+            let hover = if squeezed {
+                let all: Vec<String> = labels.iter().map(RefLabel::hover).collect();
+                all.join("\n")
+            } else {
+                label.hover()
+            };
             response
-                .on_hover_text(label.hover())
+                .on_hover_text(hover)
                 .context_menu(|ui| ref_menu(ui, label, actions));
             x = chip.max.x + 4.0;
             shown += 1;
