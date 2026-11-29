@@ -1294,6 +1294,8 @@ mod tests {
         let b = back.new_for(PathBuf::from("b"));
         assert_eq!(a.chosen.as_deref(), Some("gemini"));
         assert_eq!(a.excluded, HashSet::from(["x".to_string()]));
+        // También se recuerda un id que ya no existe: la caída al primero va al elegir el índice.
+        assert_eq!(b.chosen.as_deref(), Some("ya-no-existe"));
         assert_eq!(b.excluded, HashSet::from(["y".to_string()]));
 
         let gemini = PLANNERS.iter().position(|p| p.id == "gemini").unwrap();
