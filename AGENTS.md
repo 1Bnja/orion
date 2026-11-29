@@ -45,6 +45,8 @@ tocarlo, es la documentación real.
   [`local_models.rs`](src/local_models.rs), [`project_map.rs`](src/project_map.rs) (este archivo:
   buscarlo, generarlo y los punteros de cada CLI), y la ventana en
   [`src/app/orchestrate/`](src/app/orchestrate) (`view`, `graph`, `cleanup`).
+- **Consumo**: [`usage.rs`](src/usage.rs) (tokens y costo, leídos de las sesiones que Claude Code
+  y Codex guardan en disco).
 - **Git**: [`git_graph.rs`](src/git_graph.rs) (leer el grafo),
   [`git_ops.rs`](src/git_ops.rs) (operaciones), y la pestaña en `src/app/graph*.rs`.
 - **Lo demás**: [`update.rs`](src/update.rs) (actualizador), [`scripts/`](scripts) (los paquetes
@@ -119,6 +121,7 @@ Lo escribe Orion y se pone al día desde la paleta («Actualizar el mapa del pro
 - `shell_integration.ps1` — Integración de Orion con PowerShell
 - `shell_integration.zsh` — Orion shell integration for zsh
 - `update.rs` — Actualizador: busca una versión más nueva en GitHub Releases y la instala sin salir de Orion
+- `usage.rs` — Consumo: cuántos tokens gastó cada agente y cuánto cuestan, leyendo lo que cada herramienta deja en disco, sin pedirle nada a ninguna API
 
 **src/app**
 

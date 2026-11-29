@@ -74,6 +74,11 @@ its own branch, and Orion tells you when one of them needs you.
   to write. Agents that look for a file of their own (`CLAUDE.md`, `GEMINI.md`…) get a one-line
   pointer to it, and only if you have that CLI installed. Nothing is committed: the changes show up
   in the Grafo tab like any other.
+- **Usage and cost**: each subtask card shows the tokens its agent spent and an estimated cost,
+  with a total for the plan; the sidebar shows today's total, and hovering any of them breaks it
+  down by tool and model. Orion reads the session files that Claude Code and Codex keep on disk
+  (no API calls); other CLIs show «sin datos». Claude prices are built in; add or override them
+  with `[[price]]` in `config.toml` (USD per million tokens), which Codex models need to get a cost.
 - **Alerts**: a tab shows a pulsing dot when an agent finishes or asks for permission, even if
   you're looking at another tab.
 - **`Shift+Enter`** adds a new line, for multi-line prompts.
