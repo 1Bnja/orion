@@ -76,6 +76,7 @@ mod tests {
                 prompt: "p".into(),
                 executor: "x".into(),
                 after: a.to_vec(),
+                level: String::new(),
             })
             .collect();
         let refs: Vec<&Subtask> = plan.iter().collect();

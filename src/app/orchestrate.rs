@@ -17,7 +17,7 @@ use super::{AgentStatus, Orion, Tab, folder_name, same_path_key};
 use crate::orchestrator::{
     Dep, Gate, MAX_SUBTASKS, PLANNERS, Planner, Prepared, Subtask, add_subtask, agent_command,
     conflict_note, gate, has_commits, launch_blocker, prepare_worktree, project_instructions,
-    remove_subtask, toggle_dependency,
+    remove_subtask, suggest_executors, toggle_dependency,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -767,6 +767,10 @@ impl Orion {
         catalog.retain(|e| !o.excluded.contains(&e.id));
         let extra = self.settings.executors.len();
         let model = &PLANNERS[o.planner_model];
+        let (simple, complex) = (
+            self.settings.simple_executor.clone(),
+            self.settings.complex_executor.clone(),
+        );
         let (task, dir, step, planner, ctx) = (
             o.task.clone(),
             o.dir.clone(),
@@ -776,7 +780,8 @@ impl Orion {
         );
         std::thread::spawn(move || {
             let result = match crate::orchestrator::plan(&task, &dir, model, &planner, &catalog) {
-                Ok((subtasks, offered)) => {
+                Ok((mut subtasks, offered)) => {
+                    suggest_executors(&mut subtasks, &offered, &simple, &complex);
                     // Por qué el menú ofrece lo que ofrece: cuántos vienen de config.toml y cuáles faltan.
                     let missing = crate::orchestrator::unavailable(&catalog);
                     let mut note = match extra {
@@ -1058,6 +1063,7 @@ mod tests {
             prompt: "p".into(),
             executor: "e".into(),
             after,
+            level: String::new(),
         };
         let working = Run::Working {
             pane: 7,
@@ -1147,6 +1153,7 @@ mod tests {
             prompt: "p".into(),
             executor: "e".into(),
             after: vec![],
+            level: String::new(),
         }
     }
 

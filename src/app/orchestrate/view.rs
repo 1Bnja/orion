@@ -1692,6 +1692,7 @@ mod tests {
             prompt: "p".into(),
             executor: "x".into(),
             after: after.to_vec(),
+            level: String::new(),
         };
         let plan = [task(&[]), task(&[]), task(&[0]), task(&[1, 2])];
         let refs: Vec<&Subtask> = plan.iter().collect();
