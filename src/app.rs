@@ -398,7 +398,8 @@ pub(crate) struct Orion {
     settings: Settings,
     menu: SettingsMenu,
     palette: Palette,
-    orchestrate: orchestrate::Orchestrate,
+    /// Un orquestador por proyecto (repo raíz) y su ventana.
+    orchestrate: orchestrate::Orchestrators,
     /// Tokens y costo de hoy y de los agentes del plan.
     usage: crate::usage::Monitor,
     project: Project,
@@ -515,8 +516,11 @@ enum Action {
     Agent(usize),
     /// Abrir el agente preinstalado con ese índice en `agents::PROVIDERS`.
     Provider(usize),
-    /// Abrir la ventana del orquestador (una tarea → varios agentes, cada uno con su modelo).
+    /// Abrir la ventana del orquestador (una tarea → varios agentes, cada uno con su modelo) en
+    /// el repo de la pestaña actual.
     Orchestrate,
+    /// Abrirla en el orquestador del repo de esa pestaña (el botón del grupo en el sidebar).
+    OrchestrateIn(usize),
     /// Abrir la ventana de "Nuevo proyecto": un repo y un agente, en su propia pestaña.
     NewProject,
     /// Otro agente en el repo de esa pestaña (el `bool` es si va en un worktree nuevo).
@@ -691,7 +695,7 @@ impl Orion {
             settings,
             menu: SettingsMenu::default(),
             palette: Palette::default(),
-            orchestrate: orchestrate::Orchestrate::restore(),
+            orchestrate: orchestrate::Orchestrators::restore(),
             usage: Default::default(),
             project: Default::default(),
             review: None,
@@ -1373,6 +1377,7 @@ impl Orion {
             Action::Agent(i) => self.open_agent(ctx, i),
             Action::Provider(i) => self.open_provider(ctx, i),
             Action::Orchestrate => self.open_orchestrate(),
+            Action::OrchestrateIn(i) => self.orchestrate_in(i),
             Action::NewProject => self.open_project(),
             Action::InProject(tab, choice, worktree) => {
                 if let Some(repo) = self.tabs.get(tab).and_then(|t| t.repo.clone()) {
@@ -1973,8 +1978,8 @@ impl eframe::App for Orion {
         if let Some(action) = self.review_window(&ctx) {
             self.apply_action(&ctx, action);
         }
-        if let Some(subtasks) = self.orchestrate_window(&ctx) {
-            self.launch_plan(&ctx, subtasks);
+        if let Some((k, subtasks)) = self.orchestrate_window(&ctx) {
+            self.launch_plan(&ctx, k, subtasks);
         }
         self.advance_plan(&ctx);
         self.usage.poll(&ctx, self.orchestrate.worktrees());

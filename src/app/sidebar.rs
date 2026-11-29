@@ -1,5 +1,6 @@
 //! The tab sidebar: the "new tab" button, one row per tab (grouped by repo), the saved projects
 //! and the version at the bottom. Its right edge can be dragged to make it wider or narrower.
+//! Cada grupo de repo lleva, a la derecha, su orquestador, su grafo y «otro agente».
 
 use super::agentbar;
 use super::chrome::{
@@ -171,6 +172,7 @@ struct HeaderButtons {
     graph: egui::Response,
     /// Its file graph tab.
     files: egui::Response,
+    orchestrate: egui::Response,
 }
 
 /// El nombre de un grupo de pestañas. Los grupos de repo tienen tres botones a la derecha
@@ -183,6 +185,9 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<He
     let files_rect = graph_rect.translate(vec2(-22.0, 0.0));
     let end = if repo.is_some() {
         files_rect
+    let orchestrate_rect = graph_rect.translate(vec2(-22.0, 0.0));
+    let end = if repo.is_some() {
+        orchestrate_rect
     } else {
         plus_rect
     };
@@ -194,12 +199,20 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<He
     let repo = repo?;
     let files = nodes_button(ui, files_rect, row.id.with("archivos"));
     let graph = graph_button(ui, graph_rect, row.id.with("grafo"));
+    // El mismo ícono que encabeza la ventana del orquestador.
+    let orchestrate = icon_button(
+        ui,
+        orchestrate_rect,
+        row.id.with("orquestar"),
+        Icon::GitMerge,
+    );
     let plus = icon_button(ui, plus_rect, row.id.with("mas"), Icon::Plus);
     row.on_hover_text(repo.display().to_string());
     Some(HeaderButtons {
         plus: plus.on_hover_text("Otro agente en este proyecto"),
         graph: graph.on_hover_text("Ver grafo de ramas"),
         files: files.on_hover_text("Ver mapa de archivos"),
+        orchestrate: orchestrate.on_hover_text("Orquestar este proyecto"),
     })
 }
 
@@ -396,6 +409,8 @@ impl Orion {
                     }
                     if buttons.files.clicked() {
                         *action = Some(Action::FileGraph(i));
+                    if buttons.orchestrate.clicked() {
+                        *action = Some(Action::OrchestrateIn(i));
                     }
                 }
                 (shown, branches) = (Some(tab.repo.as_ref()), false);
