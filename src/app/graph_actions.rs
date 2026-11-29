@@ -6,7 +6,7 @@ use super::chrome::{
     Icon, RADIUS, draw_icon, icon_button, icon_text_button, label, medium, selectable_row, toggle,
 };
 use super::graph_panels::change_icon;
-use crate::colors::theme;
+use crate::colors::{readable, theme};
 use crate::git_graph::{FileChange, Refs, joined};
 use crate::git_ops::{self, InProgress, PullMode, ResetMode, WorkStatus};
 use crate::links::{self, Link};
@@ -14,6 +14,7 @@ use eframe::egui::{self, Color32, FontId, Key, Modifiers, RichText, Sense, pos2,
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 /// Lo que se lee del repo junto con el grafo, en el hilo de carga.
 #[derive(Default)]
@@ -93,6 +94,140 @@ fn summary_color(chars: usize) -> Color32 {
     }
 }
 
+/// Los tipos de commit de conventional commits que ofrece el panel, con lo que significan.
+const COMMIT_TYPES: [(&str, &str); 8] = [
+    ("feat", "Algo nuevo"),
+    ("fix", "Arregla un error"),
+    ("docs", "Solo documentación"),
+    ("refactor", "Reordena sin cambiar lo que hace"),
+    ("test", "Tests"),
+    ("perf", "Más rápido o liviano"),
+    ("style", "Formato, sin cambiar el código"),
+    ("chore", "Mantenimiento: dependencias, CI, scripts"),
+];
+
+/// Largo de línea que se recomienda en un mensaje de commit (lo que muestra `git log` sin
+/// cortar en una terminal de 80 columnas).
+const WRAP: usize = 72;
+
+/// El prefijo conventional del resumen (`feat(grafo)!: `) partido en tipo y el resto del
+/// prefijo (alcance y `!`). `None` si no empieza con uno.
+fn conventional(summary: &str) -> Option<(&str, &str, &str)> {
+    let (head, rest) = summary.split_once(": ")?;
+    let end = head.find(['(', '!']).unwrap_or(head.len());
+    let (kind, extra) = head.split_at(end);
+    let valid_extra = extra.is_empty()
+        || extra == "!"
+        || (extra.starts_with('(') && extra.trim_end_matches('!').ends_with(')'));
+    let valid = !kind.is_empty() && kind.bytes().all(|b| b.is_ascii_lowercase()) && valid_extra;
+    valid.then_some((kind, extra, rest))
+}
+
+/// El tipo de commit del resumen, si es uno de los que ofrece el panel.
+fn commit_type(summary: &str) -> Option<&'static str> {
+    let (kind, _, _) = conventional(summary)?;
+    COMMIT_TYPES.iter().map(|(t, _)| *t).find(|t| *t == kind)
+}
+
+/// El resumen con el tipo `kind`: cambia el que tenía (y conserva alcance y `!`), lo pone si
+/// no había, o lo quita si ya era ese.
+fn with_commit_type(summary: &str, kind: &str) -> String {
+    match conventional(summary) {
+        Some((old, _, rest)) if old == kind => rest.to_string(),
+        Some((_, extra, rest)) => format!("{kind}{extra}: {rest}"),
+        None => format!("{kind}: {summary}"),
+    }
+}
+
+/// Cuántas líneas pasan de `WRAP` caracteres.
+fn long_lines(text: &str) -> usize {
+    text.lines().filter(|l| l.chars().count() > WRAP).count()
+}
+
+/// Corta en palabras las líneas que pasan de `WRAP` caracteres. No junta líneas cortas (un
+/// salto puesto a mano se respeta) y la continuación de un ítem de lista va con sangría.
+fn wrap_message(text: &str) -> String {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.chars().count() <= WRAP {
+            out.push(line.to_string());
+            continue;
+        }
+        let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+        let rest = line.trim_start();
+        let bullet = ["- ", "* ", "+ "].iter().any(|b| rest.starts_with(b));
+        let hang = format!("{indent}{}", if bullet { "  " } else { "" });
+        let mut current = indent.clone();
+        for word in rest.split_whitespace() {
+            let empty = current.trim().is_empty();
+            let len = current.chars().count() + usize::from(!empty) + word.chars().count();
+            if !empty && len > WRAP {
+                out.push(std::mem::replace(&mut current, hang.clone()));
+            }
+            if !current.trim().is_empty() {
+                current.push(' ');
+            }
+            current.push_str(word);
+        }
+        out.push(current);
+    }
+    out.join("\n")
+}
+
+/// El hash corto que imprime `git commit` (`[main 1a2b3c4] asunto`).
+fn commit_hash(output: &str) -> Option<&str> {
+    let inside = output.lines().find_map(|l| l.strip_prefix('['))?;
+    let head = inside.split(']').next()?;
+    let hash = head.rsplit(' ').next()?;
+    (hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
+}
+
+/// Una píldora que se puede elegir (los tipos de commit).
+fn pill(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
+    let t = theme();
+    let font = medium(11.5);
+    let width = ui
+        .painter()
+        .layout_no_wrap(text.into(), font.clone(), t.fg)
+        .size()
+        .x;
+    let (rect, response) = ui.allocate_exact_size(vec2(width + 16.0, 20.0), Sense::click());
+    let (fill, border, color) = if on {
+        (t.accent(), t.accent(), readable(t.bg, t.accent()))
+    } else if response.hovered() {
+        (t.hover(), t.muted(), t.fg)
+    } else {
+        (Color32::TRANSPARENT, t.line(), t.secondary())
+    };
+    let stroke = egui::Stroke::new(1.0, border);
+    ui.painter()
+        .rect(rect, 10.0, fill, stroke, egui::StrokeKind::Inside);
+    // El texto se arma ya con su color: el de una galley armada antes no se puede cambiar.
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        font,
+        color,
+    );
+    response
+}
+
+/// Cuánto dura a la vista el aviso de una operación que salió bien.
+const NOTICE_FOR: Duration = Duration::from_secs(5);
+
+/// Título y descripción de un PR a partir de sus commits (del más viejo al más nuevo).
+fn pr_text(commits: &[(String, String)], fallback: &str) -> (String, String) {
+    match commits {
+        [] => (fallback.to_string(), String::new()),
+        [(subject, body)] => (subject.clone(), body.clone()),
+        [.., (last, _)] => {
+            let list: Vec<String> = commits.iter().map(|(s, _)| format!("- {s}")).collect();
+            (last.clone(), format!("## Cambios\n\n{}", list.join("\n")))
+        }
+    }
+}
+
 fn op_name(op: InProgress) -> &'static str {
     match op {
         InProgress::Merge => "Merge",
@@ -140,6 +275,8 @@ struct PrForm {
     body: String,
     base: String,
     head: String,
+    /// Subir la rama antes de crear el PR (no está en el remoto o tiene commits sin subir).
+    push: bool,
     link: Option<String>,
     error: Option<(String, Option<String>)>,
 }
@@ -286,6 +423,8 @@ pub(super) struct Actions {
     running: Option<(String, Receiver<Done>)>,
     /// La última operación que falló y su error completo.
     error: Option<(String, String)>,
+    /// La última operación que salió bien y cuándo terminó (se muestra unos segundos).
+    done: Option<(String, Instant)>,
     state: State,
     /// La rama actual; `None` con HEAD suelto.
     current: Option<String>,
@@ -304,6 +443,7 @@ impl Actions {
             repo,
             running: None,
             error: None,
+            done: None,
             state: State::default(),
             current: None,
             stashes: 0,
@@ -347,6 +487,7 @@ impl Actions {
             ctx.request_repaint();
         });
         self.error = None;
+        self.done = None;
         self.running = Some((label.into(), rx));
     }
 
@@ -374,16 +515,37 @@ impl Actions {
         let label = label.clone();
         self.running = None;
         let mut failed = None;
+        let mut success = None;
         match done {
-            Done::Text(result) => failed = result.err(),
+            Done::Text(Ok(_)) => {
+                // Lo que se hace a cada rato (preparar, quitar) no necesita aviso.
+                let quiet = ["Preparar", "Quitar", "Resolver"];
+                if !quiet.iter().any(|q| label.starts_with(q)) {
+                    success = Some(format!("{label}: listo"));
+                }
+            }
+            Done::Text(Err(e)) => failed = Some(e),
             Done::Commit(commit, push) => match commit {
-                Ok(_) => {
+                Ok(output) => {
                     self.summary.clear();
                     self.description.clear();
+                    let what = if self.amend {
+                        "Commit corregido"
+                    } else {
+                        "Commit"
+                    };
                     self.amend = false;
-                    if let Some(Err(e)) = push {
-                        failed = Some(format!("El commit quedó hecho, pero el push falló:\n{e}"));
-                    }
+                    let hash = commit_hash(&output).map_or(String::new(), |h| format!(" {h}"));
+                    success = Some(match push {
+                        Some(Err(e)) => {
+                            failed =
+                                Some(format!("El commit quedó hecho, pero el push falló:\n{e}"));
+                            None
+                        }
+                        Some(Ok(_)) => Some(format!("{what}{hash} hecho y subido")),
+                        None => Some(format!("{what}{hash} hecho")),
+                    })
+                    .flatten();
                 }
                 Err(e) => failed = Some(e),
             },
@@ -415,6 +577,8 @@ impl Actions {
         }
         if let Some(e) = failed {
             self.error = Some((label, e));
+        } else if let Some(text) = success {
+            self.done = Some((text, Instant::now()));
         }
         true
     }
@@ -429,12 +593,29 @@ impl Actions {
             .is_some_and(|b| self.state.tracking.contains_key(b));
         let status = &self.state.status;
         let dirty = !status.staged.is_empty() || !status.unstaged.is_empty();
+        // Cuánto va adelante y atrás la rama actual: se ve en los botones, como en GitKraken.
+        let (ahead, behind) = branch
+            .as_ref()
+            .and_then(|b| self.state.tracking.get(b).copied())
+            .unwrap_or_default();
+        let count = |text: &str, arrow: char, n: u32| {
+            if n > 0 {
+                format!("{text} {arrow}{n}")
+            } else {
+                text.to_string()
+            }
+        };
         ui.horizontal(|ui| {
             if icon_text_button(ui, Icon::Refresh, "Fetch", idle).clicked() && idle {
                 self.run(&ctx, "Fetch", git_ops::fetch);
             }
 
-            let pull = icon_text_button(ui, Icon::ArrowBarToDown, "Pull", idle);
+            let pull =
+                icon_text_button(ui, Icon::ArrowBarToDown, &count("Pull", '↓', behind), idle)
+                    .on_hover_text(match behind {
+                        0 => "Traer los commits nuevos del remoto".to_string(),
+                        n => format!("El remoto tiene {n} commit(s) que no tienes"),
+                    });
             if idle {
                 egui::Popup::menu(&pull).show(|ui| {
                     if item(ui, Icon::ArrowBarToDown, "Pull (solo fast-forward)", true) {
@@ -448,7 +629,16 @@ impl Actions {
                 });
             }
 
-            let push = icon_text_button(ui, Icon::ArrowBarUp, "Push", idle && branch.is_some());
+            let push = icon_text_button(
+                ui,
+                Icon::ArrowBarUp,
+                &count("Push", '↑', ahead),
+                idle && branch.is_some(),
+            )
+            .on_hover_text(match ahead {
+                0 => "Subir tu rama al remoto".to_string(),
+                n => format!("Tienes {n} commit(s) sin subir"),
+            });
             if let (true, Some(b)) = (idle, &branch) {
                 egui::Popup::menu(&push).show(|ui| {
                     if !upstream {
@@ -521,21 +711,63 @@ impl Actions {
         });
     }
 
+    /// Abre el formulario de PR ya escrito: la base es la rama por defecto del remoto; con un
+    /// solo commit, el título y la descripción son los suyos; con varios, la descripción los
+    /// lista. Si la rama no está al día en el remoto, se sube antes.
+    /// ponytail: las dos lecturas de git corren en el hilo de la ventana (tardan poco); en un
+    /// repo enorme convendría pedirlas en un hilo y rellenar el formulario al llegar.
     fn open_pr(&mut self) {
-        if let Some(head) = &self.current {
-            self.dialog = Some(Dialog::Pr(PrForm {
-                title: self.state.subject.clone(),
-                body: String::new(),
-                base: "main".into(),
-                head: head.clone(),
-                link: None,
-                error: None,
-            }));
-        }
+        let Some(head) = self.current.clone() else {
+            return;
+        };
+        let base = git_ops::default_branch(&self.repo).unwrap_or_else(|| "main".into());
+        let commits = git_ops::commits_since(&self.repo, &base, &head);
+        let (title, body) = pr_text(&commits, &self.state.subject);
+        let push = self
+            .state
+            .tracking
+            .get(&head)
+            .is_none_or(|&(ahead, _)| ahead > 0);
+        self.dialog = Some(Dialog::Pr(PrForm {
+            title,
+            body,
+            base,
+            head,
+            push,
+            link: None,
+            error: None,
+        }));
     }
 
     /// El error de la última operación, entero, con un botón para cerrarlo.
     pub(super) fn messages(&mut self, ui: &mut egui::Ui) {
+        if let Some((text, when)) = &self.done {
+            let left = NOTICE_FOR.saturating_sub(when.elapsed());
+            if left.is_zero() {
+                self.done = None;
+            } else {
+                ui.ctx().request_repaint_after(left);
+                let green = theme().ansi[2];
+                egui::Frame::new()
+                    .fill(green.gamma_multiply(0.12))
+                    .stroke(egui::Stroke::new(1.0, green.gamma_multiply(0.5)))
+                    .corner_radius(RADIUS)
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        let (rect, _) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                        draw_icon(
+                            ui,
+                            Icon::Check,
+                            pos2(rect.min.x + 9.0, rect.center().y),
+                            green,
+                        );
+                        let rect =
+                            egui::Rect::from_min_max(pos2(rect.min.x + 24.0, rect.min.y), rect.max);
+                        label(ui.painter(), rect, text, medium(12.5), theme().fg);
+                    });
+            }
+        }
         let Some((what, error)) = &self.error else {
             return;
         };
@@ -773,10 +1005,24 @@ impl Actions {
 
         ui.add_space(10.0);
         ui.separator();
+        // El tipo de cambio (conventional commits): un clic lo pone al principio del resumen.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            let current = commit_type(&self.summary);
+            for (kind, what) in COMMIT_TYPES {
+                if pill(ui, kind, current == Some(kind))
+                    .on_hover_text(what)
+                    .clicked()
+                {
+                    self.summary = with_commit_type(&self.summary, kind);
+                }
+            }
+        });
+        ui.add_space(4.0);
         let n = self.summary.chars().count();
         ui.horizontal(|ui| {
             let edit = egui::TextEdit::singleline(&mut self.summary)
-                .hint_text("Resumen")
+                .hint_text("Resumen: qué cambia, en una línea")
                 // El contador (28) y el espacio entre los dos.
                 .desired_width(
                     (ui.available_width() - 28.0 - ui.spacing().item_spacing.x).max(40.0),
@@ -792,10 +1038,27 @@ impl Actions {
             );
         });
         let description = egui::TextEdit::multiline(&mut self.description)
-            .hint_text("Descripción")
-            .desired_rows(4)
+            .hint_text("Descripción: por qué cambia y qué hay que saber para revisarlo")
+            .desired_rows(5)
             .desired_width(f32::INFINITY);
         ui.add(description);
+        let long = long_lines(&self.description);
+        if long > 0 {
+            ui.horizontal_wrapped(|ui| {
+                let text = match long {
+                    1 => format!("1 línea pasa de {WRAP} caracteres"),
+                    n => format!("{n} líneas pasan de {WRAP} caracteres"),
+                };
+                ui.label(RichText::new(text).size(11.5).color(theme().ansi[3]));
+                let fix = icon_text_button(ui, Icon::Font, &format!("Ajustar a {WRAP}"), true);
+                if fix
+                    .on_hover_text("Corta las líneas largas en palabras, sin juntar las cortas")
+                    .clicked()
+                {
+                    self.description = wrap_message(&self.description);
+                }
+            });
+        }
         let was = self.amend;
         toggle(ui, "Amend", &mut self.amend).on_hover_text("Cambia el último commit");
         if self.amend && !was {
@@ -1186,6 +1449,9 @@ impl Actions {
                     ui.label("Rama base");
                     ui.add(egui::TextEdit::singleline(&mut form.base).desired_width(f32::INFINITY));
                     ui.weak(format!("{} → {}", form.head, form.base.trim()));
+                    let push = format!("Subir {} antes de crear el PR", form.head);
+                    toggle(ui, &push, &mut form.push)
+                        .on_hover_text("GitHub solo puede abrir el PR si la rama está en el remoto");
                     ui.add_space(6.0);
                     if let Some(link) = &form.link {
                         ui.label("PR creado:");
@@ -1204,9 +1470,10 @@ impl Actions {
                                     links::open(Link::Url(url.clone()));
                                 }
                             }
-                            None => {
+                            None if error.contains("GitHub") => {
                                 ui.weak("origin no es un repo de GitHub: no hay página para abrirlo a mano.");
                             }
+                            None => {}
                         }
                     }
                     ui.add_space(6.0);
@@ -1220,9 +1487,13 @@ impl Actions {
                             form.error = None;
                             let (title, body) = (form.title.trim().to_string(), form.body.clone());
                             let (base, head) = (form.base.trim().to_string(), form.head.clone());
+                            let push = form.push;
                             run = Some((
                                 "Crear PR".into(),
                                 Box::new(move |r: &Path| {
+                                    if push && let Err(e) = git_ops::push(r, &head, false) {
+                                        return Done::Pr(Err((format!("El push de {head} falló:\n{e}"), None)));
+                                    }
                                     Done::Pr(git_ops::create_pr(r, &title, &body, &base).map_err(|e| {
                                         (e, git_ops::compare_url(r, &base, &head))
                                     }))
@@ -1365,6 +1636,79 @@ mod tests {
         }
         assert!(actions.idle());
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn el_tipo_de_commit_se_pone_cambia_y_quita() {
+        assert_eq!(
+            with_commit_type("agrega el grafo", "feat"),
+            "feat: agrega el grafo"
+        );
+        assert_eq!(with_commit_type("feat: agrega", "fix"), "fix: agrega");
+        // El alcance y el `!` se conservan; el mismo tipo otra vez lo quita.
+        assert_eq!(
+            with_commit_type("feat(grafo)!: agrega", "docs"),
+            "docs(grafo)!: agrega"
+        );
+        assert_eq!(with_commit_type("feat: agrega", "feat"), "agrega");
+        assert_eq!(commit_type("refactor(ui): x"), Some("refactor"));
+        assert_eq!(commit_type("Merge: x"), None);
+        assert_eq!(commit_type("nada: de esto"), None);
+        assert_eq!(commit_type("feat sin dos puntos"), None);
+        // Un texto con ": " que no es un prefijo no se toca.
+        assert_eq!(
+            with_commit_type("Nota (ver): x", "fix"),
+            "fix: Nota (ver): x"
+        );
+    }
+
+    #[test]
+    fn ajustar_corta_solo_las_lineas_largas() {
+        let long = "Cada rama corre por su carril y cambia de carril solo en la fila de un commit, con un codo redondeado.";
+        let text = format!(
+            "corta\n\n{long}\n- un ítem de lista que también es demasiado largo para una sola línea de setenta y dos"
+        );
+        assert_eq!(long_lines(&text), 2);
+        let wrapped = wrap_message(&text);
+        assert_eq!(long_lines(&wrapped), 0);
+        let lines: Vec<&str> = wrapped.lines().collect();
+        assert_eq!(
+            &lines[..3],
+            [
+                "corta",
+                "",
+                "Cada rama corre por su carril y cambia de carril solo en la fila de un"
+            ]
+        );
+        // La continuación del ítem va con sangría, y no se pierden palabras.
+        assert!(lines.last().unwrap().starts_with("  "), "{wrapped}");
+        let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(words(&wrapped), words(&text));
+        assert_eq!(wrap_message("ya está bien"), "ya está bien");
+    }
+
+    #[test]
+    fn hash_de_git_commit_y_texto_del_pr() {
+        assert_eq!(
+            commit_hash("[main 1a2b3c4] asunto\n 1 file changed"),
+            Some("1a2b3c4")
+        );
+        assert_eq!(
+            commit_hash("[main (root-commit) 1a2b3c4] asunto"),
+            Some("1a2b3c4")
+        );
+        assert_eq!(commit_hash("nada"), None);
+        let one = vec![("feat: uno".to_string(), "por qué".to_string())];
+        assert_eq!(pr_text(&one, "x"), ("feat: uno".into(), "por qué".into()));
+        let two = vec![
+            ("a".to_string(), String::new()),
+            ("b".to_string(), String::new()),
+        ];
+        assert_eq!(
+            pr_text(&two, "x"),
+            ("b".into(), "## Cambios\n\n- a\n- b".into())
+        );
+        assert_eq!(pr_text(&[], "último"), ("último".into(), String::new()));
     }
 
     /// Maneja la pestaña Grafo de verdad (clics, teclado, menús) con eventos de egui.
@@ -1551,7 +1895,7 @@ mod tests {
             git(&repo, &["diff", "--name-only"]).is_empty()
         });
         d.wait_for("Quitar todo");
-        d.click("Resumen");
+        d.click("Resumen: qué cambia, en una línea");
         d.type_text("propio");
         d.key(Key::Enter, Modifiers::COMMAND | Modifiers::CTRL);
         d.wait_gone("// WIP · 2 archivos");
@@ -1619,7 +1963,7 @@ mod tests {
         };
         d.wait("stash guardado", |_| stashes() == Some(1));
         assert!(git(&repo, &["status", "--porcelain"]).is_empty());
-        d.wait_for("refs/stash");
+        d.wait_for("stash");
         d.click("Pop");
         d.wait("stash aplicado", |_| stashes() == Some(0));
         let a = std::fs::read_to_string(repo.join("a.txt")).unwrap();
@@ -1632,6 +1976,141 @@ mod tests {
         d.wait_for("origin no es un repo de GitHub: no hay página para abrirlo a mano.");
         d.key(Key::Escape, Modifiers::NONE);
         d.wait_gone("Pull request de main");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Lo que más se usa a diario, de punta a punta contra un remoto: un commit con tipo y la
+    /// descripción ajustada, commit y push, amend con push forzado, pull de lo que subió otro
+    /// clon y un PR que sube la rama y llega escrito.
+    #[test]
+    fn commit_push_amend_pull_y_pr_contra_un_remoto() {
+        let git = |dir: &Path, args: &[&str]| crate::agents::git(dir, args).unwrap();
+        let base = std::env::temp_dir().join(format!("orion-flujo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (repo, bare, other) = (
+            base.join("repo"),
+            base.join("remoto.git"),
+            base.join("otro"),
+        );
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&base, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        let config = [
+            ("user.name", "t"),
+            ("user.email", "t@t"),
+            ("core.autocrlf", "false"),
+            ("commit.gpgsign", "false"),
+        ];
+        for (key, value) in config {
+            git(&repo, &["config", key, value]);
+        }
+        git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        let write =
+            |dir: &Path, file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+        write(&repo, "a.txt", "raiz\n");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "raiz"]);
+        git(&repo, &["push", "-qu", "origin", "main"]);
+        let remote_main = || git(&bare, &["rev-parse", "main"]);
+        let head = || git(&repo, &["rev-parse", "HEAD"]);
+
+        let mut d = Driver {
+            ctx: egui::Context::default(),
+            tab: crate::app::graph::GraphTab::new(repo.clone()),
+            time: 0.0,
+            texts: Vec::new(),
+        };
+
+        // Commit con tipo y descripción ajustada a 72, y push en el mismo clic.
+        write(&repo, "a.txt", "uno\n");
+        d.click("// WIP · 1 archivo");
+        d.click("Preparar todo");
+        d.wait_for("Quitar todo");
+        d.click("Resumen: qué cambia, en una línea");
+        d.type_text("agrega el grafo");
+        d.click("feat");
+        d.click("Descripción: por qué cambia y qué hay que saber para revisarlo");
+        let why =
+            "Cada rama corre recta por su carril y cambia de carril solo en la fila de un commit.";
+        d.type_text(why);
+        d.click("Ajustar a 72");
+        d.wait_gone("1 línea pasa de 72 caracteres");
+        d.click("Commit y push");
+        d.wait("commit y push", |d| {
+            d.texts.iter().any(|(t, _)| t.ends_with("hecho y subido"))
+        });
+        assert_eq!(remote_main(), head());
+        let message = git(&repo, &["log", "-1", "--format=%B"]);
+        assert_eq!(
+            message,
+            format!("feat: agrega el grafo\n\n{}", wrap_message(why))
+        );
+
+        // Amend: trae el mensaje anterior; después, push forzado (la rama se reescribió).
+        write(&repo, "a.txt", "uno y medio\n");
+        d.wait_for("// WIP · 1 archivo");
+        d.click("// WIP · 1 archivo");
+        d.click("Preparar todo");
+        d.wait_for("Quitar todo");
+        d.click("Amend");
+        d.wait_for("feat: agrega el grafo");
+        d.click("Commit");
+        d.wait("amend", |d| {
+            d.texts
+                .iter()
+                .any(|(t, _)| t.starts_with("Commit corregido"))
+        });
+        assert_eq!(git(&repo, &["rev-list", "--count", "HEAD"]), "2");
+        d.click("Push ↑1");
+        d.click("Push con force-with-lease…");
+        d.click("Push forzado");
+        d.wait("push forzado", |_| remote_main() == head());
+
+        // Otro clon sube un commit: Fetch lo muestra en el botón y Pull lo trae.
+        git(
+            &base,
+            &[
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
+        for (key, value) in config {
+            git(&other, &["config", key, value]);
+        }
+        write(&other, "b.txt", "de otro\n");
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-qm", "fix: desde otro clon"]);
+        git(&other, &["push", "-q"]);
+        d.click("Fetch");
+        d.click("Pull ↓1");
+        d.click("Pull (solo fast-forward)");
+        d.wait("pull", |_| head() == remote_main());
+        assert_eq!(
+            git(&repo, &["log", "-1", "--format=%s"]),
+            "fix: desde otro clon"
+        );
+
+        // PR de una rama con dos commits que no está en el remoto: llega escrito y la sube.
+        git(&repo, &["checkout", "-qb", "feature"]);
+        for (file, subject) in [("c.txt", "feat: uno"), ("d.txt", "feat: dos")] {
+            write(&repo, file, subject);
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-qm", subject]);
+        }
+        d.wait_for("feature");
+        d.click("Crear PR");
+        d.wait_for("Pull request de feature");
+        d.wait_for("## Cambios\n\n- feat: uno\n- feat: dos");
+        d.wait_for("Subir feature antes de crear el PR");
+        d.click("Crear PR");
+        d.wait_for("origin no es un repo de GitHub: no hay página para abrirlo a mano.");
+        assert_eq!(git(&bare, &["rev-parse", "feature"]), head());
+        d.key(Key::Escape, Modifiers::NONE);
 
         let _ = std::fs::remove_dir_all(&base);
     }

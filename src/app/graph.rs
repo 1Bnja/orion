@@ -1,48 +1,63 @@
-//! La vista "Grafo" (solo lectura): las ramas y los commits del repo, uno por fila, con las
-//! refs a la izquierda y, junto a ellas, las líneas del grafo.
+//! La vista "Grafo": las ramas y los commits del repo, uno por fila, en cuatro columnas
+//! (refs, grafo, mensaje y fecha) que nunca se pisan.
+//!
+//! El dibujo sigue a GitKraken: cada rama corre recta por su carril y cambia de carril solo en
+//! la fila de un commit, con un codo redondeado; cada fila lleva una banda tenue del color de
+//! su carril que une el nodo con el mensaje, y las refs son chips del mismo color unidos al
+//! nodo por una línea. Todos los colores salen del tema: al cambiarlo, el grafo cambia con él.
 
-use super::chrome::{Icon, icon_text_button, label, medium, search_field, selectable_row, toggle};
+use super::chrome::{
+    Icon, icon_text_button, label, medium, paint_icon, search_field, selectable_row, toggle,
+};
 use super::graph_actions::{self, Actions, Target};
 use super::graph_panels::Panels;
-use crate::colors::theme;
+use crate::colors::{mix, readable, theme};
 use crate::git_graph::{self, Commit, Graph, Refs, Row};
-use eframe::egui::epaint::{CubicBezierShape, RectShape};
-use eframe::egui::{self, Color32, FontId, Rect, Sense, Shape, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::epaint::PathShape;
+use eframe::egui::text::{LayoutJob, TextWrapping};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Painter, Pos2, Rangef, Rect, Sense, Stroke, StrokeKind, pos2,
+    vec2,
+};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Alto fijo de cada fila (lo necesita `show_rows`).
-pub(super) const ROW: f32 = 28.0;
+pub(super) const ROW: f32 = 30.0;
 /// Distancia entre carriles.
-const LANE: f32 = 24.0;
+const LANE: f32 = 22.0;
+/// Margen a cada lado de los carriles, dentro de la columna del grafo.
+const PAD: f32 = 8.0;
 /// Radio del nodo con las iniciales y del punto de un merge.
-const NODE: f32 = 10.0;
-const MERGE_NODE: f32 = 4.0;
-/// Ancho de la columna de refs, a la izquierda del grafo.
-const REFS_W: f32 = 160.0;
-/// Límites al arrastrar el borde de la columna de refs.
-const REFS_MIN: f32 = 80.0;
-const REFS_MAX: f32 = 360.0;
+const NODE: f32 = 9.0;
+const MERGE_NODE: f32 = 4.5;
+/// Grosor de las líneas y radio de sus codos (menos de media fila: el codo cabe en su fila).
+const LINE: f32 = 2.0;
+const BEND: f32 = 9.0;
+/// Alto de un chip de ref y ancho del contador "+N" de las que no caben.
+const CHIP_H: f32 = 20.0;
+const BADGE_W: f32 = 28.0;
+/// Ancho inicial de la columna de refs y sus límites al arrastrar el borde.
+const REFS_W: f32 = 170.0;
+const REFS_MIN: f32 = 60.0;
+const REFS_MAX: f32 = 420.0;
+/// Ancho máximo de la columna del grafo (si hay más carriles, los últimos se desvanecen) y
+/// sus límites al arrastrar el borde.
+const GRAPH_W: f32 = 260.0;
+const GRAPH_MIN: f32 = LANE + 2.0 * PAD;
+const GRAPH_MAX: f32 = 900.0;
 /// Alto de la fila de encabezado de columnas.
-const HEADER: f32 = 22.0;
-/// Columnas de la derecha.
-const DATE_W: f32 = 84.0;
+const HEADER: f32 = 24.0;
+/// Columna de la fecha, el mínimo que se deja al mensaje y el aire entre grafo y mensaje.
+const DATE_W: f32 = 88.0;
+const MESSAGE_MIN: f32 = 140.0;
+const GAP: f32 = 10.0;
 /// Colores ANSI para los carriles: sin negros, grises ni blancos (0, 7, 8 y 15).
 const LANE_COLORS: [usize; 12] = [4, 2, 5, 3, 6, 1, 12, 10, 13, 11, 14, 9];
-/// Rellenos de los nodos, según el autor: todos se leen con iniciales blancas.
-const AUTHOR_COLORS: [Color32; 10] = [
-    Color32::from_rgb(0xb9, 0x3c, 0x3c),
-    Color32::from_rgb(0xb4, 0x55, 0x09),
-    Color32::from_rgb(0x8a, 0x6d, 0x0b),
-    Color32::from_rgb(0x3f, 0x7d, 0x20),
-    Color32::from_rgb(0x0f, 0x76, 0x6e),
-    Color32::from_rgb(0x03, 0x69, 0xa1),
-    Color32::from_rgb(0x1d, 0x4e, 0xd8),
-    Color32::from_rgb(0x6d, 0x28, 0xd9),
-    Color32::from_rgb(0xa2, 0x1c, 0xaf),
-    Color32::from_rgb(0xbe, 0x18, 0x5d),
-];
+/// Colores ANSI para el relleno de los nodos, según el autor (en otro orden que los carriles,
+/// para que un autor no tenga siempre el color de la rama donde está).
+const AUTHOR_COLORS: [usize; 12] = [1, 6, 3, 5, 2, 4, 9, 14, 11, 13, 10, 12];
 
 /// El estado de la vista.
 pub(super) struct GraphView {
@@ -54,38 +69,145 @@ pub(super) struct GraphView {
     pub(super) show_tags: bool,
     /// Fila a la que la lista se desplaza en el próximo frame.
     pub(super) scroll_to: Option<usize>,
-    /// Las filas que se vieron en el último frame.
+    /// Archivos con cambios sin commitear: si hay, la primera fila es el WIP.
+    pub(super) wip: usize,
+    /// El WIP está elegido (su panel está abierto).
+    pub(super) wip_open: bool,
+    /// Los commits que se vieron en el último frame.
     visible: std::ops::Range<usize>,
     /// Ancho de la columna de refs, que se ajusta arrastrando su borde.
     refs_w: f32,
-    /// Carril del commit bajo el puntero en el frame anterior: se resalta en todas las filas.
-    hovered_lane: Option<usize>,
+    /// Ancho máximo de la columna del grafo, que se ajusta arrastrando su borde.
+    graph_w: f32,
 }
 
+/// Qué clase de ref muestra un chip.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RefKind {
+    /// La rama actual (`HEAD -> rama`).
     Head,
-    Orion,
+    /// HEAD suelto, sin rama.
+    Detached,
     Local,
+    /// Una rama remota que no tiene una local en el mismo commit.
     Remote,
     Tag,
+    Stash,
 }
 
-/// Qué es una ref (como las escribe `git log --decorate`) y el texto de su chip.
+/// Un chip de ref. Una rama local y su remota en el mismo commit van juntas, en un solo chip
+/// con una nube (como GitKraken): es lo normal tras un push y así no se duplica cada rama.
+#[derive(Clone, Debug, PartialEq)]
+struct RefLabel {
+    kind: RefKind,
+    name: String,
+    /// La remota que apunta al mismo commit que esta rama local.
+    remote: Option<String>,
+}
+
+impl RefLabel {
+    /// Sobre qué ref actúan su menú y su doble clic.
+    fn target(&self) -> Option<Target> {
+        match self.kind {
+            RefKind::Head | RefKind::Local => Some(Target::Local(self.name.clone())),
+            RefKind::Remote => Some(Target::Remote(self.name.clone())),
+            RefKind::Tag => Some(Target::Tag(self.name.clone())),
+            RefKind::Detached | RefKind::Stash => None,
+        }
+    }
+
+    /// Los nombres completos, para el tooltip.
+    fn hover(&self) -> String {
+        match &self.remote {
+            Some(remote) => format!("{}\n{remote}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// ¿Es una rama remota (como las escribe `git log --decorate`)?
 /// ponytail: el contrato solo trae el nombre, así que son remotas las de `origin/` y
 /// `upstream/`; con otros nombres de remoto, `git_graph` tendría que decir cuáles lo son.
-fn ref_kind(name: &str) -> (RefKind, &str) {
-    if let Some(tag) = name.strip_prefix("tag: ") {
-        (RefKind::Tag, tag)
-    } else if name == "HEAD" || name.starts_with("HEAD -> ") {
-        (RefKind::Head, name)
-    } else if name.starts_with("origin/") || name.starts_with("upstream/") {
-        (RefKind::Remote, name)
-    } else if name.starts_with("orion/") {
-        (RefKind::Orion, name)
-    } else {
-        (RefKind::Local, name)
+fn is_remote(name: &str) -> bool {
+    name.starts_with("origin/") || name.starts_with("upstream/")
+}
+
+/// Los chips de un commit, en orden de importancia: HEAD, ramas locales (las de los agentes
+/// al final), remotas sin local, tags y el stash.
+fn ref_labels(refs: &[String], remotes: bool, tags: bool) -> Vec<RefLabel> {
+    let (mut head, mut detached, mut stash) = (None, false, false);
+    let (mut locals, mut remote_names, mut tag_names) = (Vec::new(), Vec::new(), Vec::new());
+    for name in refs {
+        if let Some(tag) = name.strip_prefix("tag: ") {
+            tag_names.push(tag);
+        } else if let Some(branch) = name.strip_prefix("HEAD -> ") {
+            head = Some(branch);
+        } else if name == "HEAD" {
+            detached = true;
+        } else if name == "refs/stash" {
+            stash = true;
+        } else if is_remote(name) {
+            // `origin/HEAD` solo dice cuál es la rama por defecto del remoto: es ruido.
+            if !name.ends_with("/HEAD") {
+                remote_names.push(name.as_str());
+            }
+        } else {
+            locals.push(name.as_str());
+        }
     }
+    // Las ramas de los agentes, después de las de la persona.
+    locals.sort_by_key(|name| name.starts_with("orion/"));
+
+    let mut used = vec![false; remote_names.len()];
+    let mut labels = Vec::new();
+    if detached {
+        labels.push(RefLabel {
+            kind: RefKind::Detached,
+            name: "HEAD".into(),
+            remote: None,
+        });
+    }
+    let branches = head.map(|b| (RefKind::Head, b)).into_iter();
+    for (kind, name) in branches.chain(locals.into_iter().map(|b| (RefKind::Local, b))) {
+        let twin = remote_names
+            .iter()
+            .enumerate()
+            .position(|(k, r)| !used[k] && r.split_once('/').map(|(_, b)| b) == Some(name));
+        if let Some(k) = twin {
+            used[k] = true;
+        }
+        labels.push(RefLabel {
+            kind,
+            name: name.into(),
+            remote: twin.filter(|_| remotes).map(|k| remote_names[k].into()),
+        });
+    }
+    if remotes {
+        for (k, name) in remote_names.iter().enumerate() {
+            if !used[k] {
+                labels.push(RefLabel {
+                    kind: RefKind::Remote,
+                    name: (*name).into(),
+                    remote: None,
+                });
+            }
+        }
+    }
+    if tags {
+        labels.extend(tag_names.into_iter().map(|name| RefLabel {
+            kind: RefKind::Tag,
+            name: name.into(),
+            remote: None,
+        }));
+    }
+    if stash {
+        labels.push(RefLabel {
+            kind: RefKind::Stash,
+            name: "stash".into(),
+            remote: None,
+        });
+    }
+    labels
 }
 
 /// ¿El commit coincide con la búsqueda? `needle` ya viene en minúsculas.
@@ -114,6 +236,7 @@ fn next_match(commits: &[Commit], needle: &str, from: Option<usize>, back: bool)
 #[serde(default)]
 pub(super) struct Prefs {
     refs_w: f32,
+    graph_w: f32,
     show_remotes: bool,
     show_tags: bool,
     /// Las secciones abiertas del panel izquierdo.
@@ -127,6 +250,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             refs_w: REFS_W,
+            graph_w: GRAPH_W,
             show_remotes: true,
             show_tags: true,
             sections: [true, true, false, false, false],
@@ -217,8 +341,9 @@ fn initials(author: &str) -> String {
     }
 }
 
-/// Color estable por autor: FNV-1a del nombre (el hasher de `std` no promete repetir valores).
-fn author_color(author: &str) -> Color32 {
+/// Qué color ANSI le toca a un autor: FNV-1a del nombre (el hasher de `std` no promete
+/// repetir valores entre versiones).
+fn author_slot(author: &str) -> usize {
     let hash = author
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
@@ -227,95 +352,281 @@ fn author_color(author: &str) -> Color32 {
     AUTHOR_COLORS[(hash % AUTHOR_COLORS.len() as u64) as usize]
 }
 
-/// Grosor y opacidad de un carril según cuál está bajo el puntero.
-fn emphasis(lane: usize, hovered: Option<usize>) -> (f32, f32) {
-    match hovered {
-        None => (1.5, 1.0),
-        Some(h) if h == lane => (3.0, 1.0),
-        Some(_) => (1.5, 0.45),
-    }
+/// El relleno del nodo de un autor: su color del tema, llevado hacia el fondo para que el aro
+/// del carril resalte encima y las iniciales se lean.
+fn author_color(author: &str) -> Color32 {
+    let t = theme();
+    mix(t.ansi[author_slot(author)], t.bg, 0.35)
 }
 
-/// Las líneas de la fila `i`: las que entran desde la fila anterior y las que salen hacia la
-/// siguiente. Cada línea va de centro a centro y se recorta a la fila, así se ve continua
-/// aunque `show_rows` solo pinte las visibles. Las que cambian de carril son curvas.
-fn draw_lanes(painter: &egui::Painter, rect: Rect, rows: &[Row], i: usize, hovered: Option<usize>) {
-    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    let x = |lane: usize| rect.min.x + (lane as f32 + 0.5) * LANE;
-    let y = rect.center().y;
-    for (row, top) in [(i.checked_sub(1), y - ROW), (Some(i), y)] {
-        let Some(row) = row.and_then(|r| rows.get(r)) else {
-            continue;
+/// Dónde empieza y termina cada columna de la lista. Nunca se pisan: si falta ancho cede
+/// primero la columna de refs, después el grafo y, en lo más angosto, se va la fecha.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Columns {
+    refs: Rangef,
+    graph: Rangef,
+    message: Rangef,
+    date: Option<Rangef>,
+    /// Hay más carriles de los que caben: los del borde se desvanecen.
+    overflow: bool,
+}
+
+impl Columns {
+    /// `need` es el ancho que pide el grafo para verse entero; `refs_w` y `graph_w`, los
+    /// anchos que eligió la persona.
+    fn new(x: Rangef, refs_w: f32, graph_w: f32, need: f32) -> Self {
+        let width = x.span().max(0.0);
+        let date_w = if width >= 2.0 * MESSAGE_MIN + DATE_W + REFS_MIN + GRAPH_MIN {
+            DATE_W
+        } else {
+            0.0
         };
-        for &(from, to) in &row.edges {
-            // Una línea que cambia de carril lleva el color del carril lateral.
-            let lane = from.max(to);
-            let (width, alpha) = emphasis(lane, hovered);
-            let stroke = Stroke::new(width, lane_color(lane).gamma_multiply(alpha));
-            let (start, end) = (pos2(x(from), top), pos2(x(to), top + ROW));
-            if from == to {
-                painter.line_segment([start, end], stroke);
-            } else {
-                // Sale y llega en vertical, para empalmar con las rectas sin quiebres.
-                let middle = top + ROW / 2.0;
-                painter.add(CubicBezierShape::from_points_stroke(
-                    [start, pos2(start.x, middle), pos2(end.x, middle), end],
-                    false,
-                    Color32::TRANSPARENT,
-                    stroke,
-                ));
-            }
+        let room = (width - date_w - MESSAGE_MIN - GAP).max(0.0);
+        let (mut refs_w, mut graph_w) = (refs_w, need.min(graph_w).max(GRAPH_MIN));
+        let over = |refs: f32, graph: f32| refs + graph > room;
+        if over(refs_w, graph_w) {
+            refs_w = (room - graph_w).max(REFS_MIN.min(refs_w));
+        }
+        if over(refs_w, graph_w) {
+            graph_w = (room - refs_w).max(GRAPH_MIN);
+        }
+        if over(refs_w, graph_w) {
+            refs_w = (room - graph_w).max(0.0);
+        }
+        if over(refs_w, graph_w) {
+            graph_w = room;
+        }
+        let refs = Rangef::new(x.min, x.min + refs_w);
+        let graph = Rangef::new(refs.max, refs.max + graph_w);
+        let date = (date_w > 0.0).then(|| Rangef::new(x.max - date_w, x.max - 10.0));
+        let end = x.max - date_w - 8.0;
+        let start = (graph.max + GAP).min(end.max(graph.max));
+        Self {
+            refs,
+            graph,
+            message: Rangef::new(start, end.max(start)),
+            date,
+            overflow: need > graph_w + 0.5,
+        }
+    }
+
+    /// Centro del carril `lane`.
+    fn lane_x(&self, lane: usize) -> f32 {
+        self.graph.min + PAD + (lane as f32 + 0.5) * LANE
+    }
+
+    /// Opacidad de lo que se dibuja en `x`: si el grafo no cabe, se desvanece hacia el borde
+    /// en vez de cortarse de golpe.
+    fn fade(&self, x: f32) -> f32 {
+        if self.overflow {
+            ((self.graph.max - PAD - x) / (1.5 * LANE)).clamp(0.0, 1.0)
+        } else {
+            1.0
         }
     }
 }
 
-/// El nodo de un commit: las iniciales del autor, o un punto chico si es un merge.
-fn node(painter: &egui::Painter, center: egui::Pos2, commit: &Commit, color: Color32) {
-    if commit.parents.len() > 1 {
-        painter.circle_filled(center, MERGE_NODE, color);
+/// Ancho que necesita un grafo de `lanes` carriles para verse entero.
+fn graph_need(lanes: usize) -> f32 {
+    lanes.max(1) as f32 * LANE + 2.0 * PAD
+}
+
+/// Un codo: sale de `(from_x, y)` en horizontal, dobla con un cuarto de círculo y sigue en
+/// vertical por `to_x` hasta `end_y` (arriba o abajo).
+fn bend(from_x: f32, to_x: f32, y: f32, end_y: f32) -> Vec<Pos2> {
+    const STEPS: usize = 10;
+    let (s, v) = ((to_x - from_x).signum(), (end_y - y).signum());
+    let r = BEND.min((to_x - from_x).abs()).min((end_y - y).abs());
+    let center = pos2(to_x - s * r, y + v * r);
+    let mut points = Vec::with_capacity(STEPS + 3);
+    points.push(pos2(from_x, y));
+    for k in 0..=STEPS {
+        let t = k as f32 / STEPS as f32 * std::f32::consts::FRAC_PI_2;
+        points.push(center + vec2(s * r * t.sin(), -v * r * t.cos()));
+    }
+    points.push(pos2(to_x, end_y));
+    points
+}
+
+/// Una línea vertical punteada. Los trazos siguen la `y` de la pantalla, no la del tramo: así
+/// empalman entre filas, que se dibujan cada una por su lado.
+fn dashed_vline(painter: &Painter, x: f32, y: Rangef, stroke: Stroke) {
+    const DASH: f32 = 3.0;
+    const PERIOD: f32 = 6.0;
+    let mut top = y.min - y.min.rem_euclid(PERIOD);
+    while top < y.max {
+        let (a, b) = (top.max(y.min), (top + DASH).min(y.max));
+        if b > a {
+            painter.line_segment([pos2(x, a), pos2(x, b)], stroke);
+        }
+        top += PERIOD;
+    }
+}
+
+/// Un círculo punteado (el nodo del WIP, que todavía no es un commit).
+fn dashed_circle(painter: &Painter, center: Pos2, radius: f32, stroke: Stroke) {
+    const DASHES: usize = 10;
+    for k in 0..DASHES {
+        let arc = |t: f32| {
+            let angle = (k as f32 + t) / DASHES as f32 * std::f32::consts::TAU;
+            center + radius * vec2(angle.cos(), angle.sin())
+        };
+        let points = (0..=4).map(|step| arc(step as f32 / 4.0 * 0.55)).collect();
+        painter.add(PathShape::line(points, stroke));
+    }
+}
+
+/// Las líneas de una fila, cada tramo dentro de su fila: los codos van primero, para que las
+/// verticales que cruzan (ramas que siguen) queden encima de los tramos horizontales.
+fn draw_lines(painter: &Painter, cols: &Columns, row: &Row, y: Rangef) {
+    let center = y.center();
+    let node_x = cols.lane_x(row.lane);
+    // Medio punto de más en las puntas: los tramos de filas vecinas se tocan sin costura.
+    let (top, bottom) = (y.min - 0.5, y.max + 0.5);
+    let stroke = |lane: usize| {
+        let x = cols.lane_x(lane);
+        Stroke::new(LINE, lane_color(lane).gamma_multiply(cols.fade(x)))
+    };
+    for (lanes, end) in [(&row.bends_in, top), (&row.bends_out, bottom)] {
+        for &lane in lanes {
+            let points = bend(node_x, cols.lane_x(lane), center, end);
+            painter.add(PathShape::line(points, stroke(lane)));
+        }
+    }
+    for &lane in &row.through {
+        let x = cols.lane_x(lane);
+        painter.line_segment([pos2(x, top), pos2(x, bottom)], stroke(lane));
+    }
+    let own = stroke(row.lane);
+    if row.up {
+        painter.line_segment([pos2(node_x, top), pos2(node_x, center)], own);
+    }
+    if row.down {
+        painter.line_segment([pos2(node_x, center), pos2(node_x, bottom)], own);
+    }
+}
+
+/// El nodo de un commit: las iniciales del autor sobre su color, con el aro del carril; o un
+/// punto si es un merge. El elegido lleva un halo.
+fn node(painter: &Painter, center: Pos2, commit: &Commit, color: Color32, selected: bool) {
+    let merge = commit.parents.len() > 1;
+    let radius = if merge { MERGE_NODE } else { NODE };
+    if selected {
+        painter.circle_stroke(
+            center,
+            radius + 3.5,
+            Stroke::new(2.0, color.gamma_multiply(0.45)),
+        );
+    }
+    if merge {
+        painter.circle_filled(center, radius, color);
         return;
     }
-    // El borde (2 px) queda centrado en el radio: el círculo mide `NODE` en total.
-    painter.circle(
-        center,
-        NODE - 1.0,
-        author_color(&commit.author),
-        Stroke::new(2.0, color),
-    );
+    let fill = author_color(&commit.author);
+    // El aro (2 px) va por dentro del radio: el círculo mide `NODE` en total.
+    painter.circle(center, NODE - 1.0, fill, Stroke::new(2.0, color));
     painter.text(
         center,
-        egui::Align2::CENTER_CENTER,
+        Align2::CENTER_CENTER,
         initials(&commit.author),
-        medium(9.0),
-        Color32::WHITE,
+        medium(8.5),
+        readable(theme().fg, fill),
     );
 }
 
-/// Un chip de ref con el borde izquierdo en x = 0 y centrado en y = 0 (quien lo llama lo
-/// traslada). Devuelve su ancho y sus figuras.
-fn chip(painter: &egui::Painter, kind: RefKind, text: &str) -> (f32, [Shape; 2]) {
+/// Relleno, borde, texto e ícono de un chip, a partir del color de su carril.
+fn chip_style(kind: RefKind, color: Color32) -> (Color32, Color32, Color32, Icon) {
     let t = theme();
-    let (fill, border, color) = match kind {
-        RefKind::Head => (t.accent(), t.accent(), t.bg),
-        RefKind::Orion => (t.ansi[5].gamma_multiply(0.22), t.ansi[5], t.fg),
-        RefKind::Local => (t.hover(), t.muted(), t.fg),
-        RefKind::Remote => (Color32::TRANSPARENT, t.line(), t.muted()),
-        RefKind::Tag => (Color32::TRANSPARENT, t.ansi[3], t.ansi[3]),
+    let tint = |amount: f32| mix(t.bg, color, amount);
+    match kind {
+        RefKind::Head => (color, color, readable(t.bg, color), Icon::Check),
+        RefKind::Detached => (color, color, readable(t.bg, color), Icon::GitCommit),
+        RefKind::Local => (
+            tint(0.22),
+            color.gamma_multiply(0.85),
+            t.fg,
+            Icon::GitBranch,
+        ),
+        RefKind::Remote => (
+            tint(0.1),
+            color.gamma_multiply(0.5),
+            t.secondary(),
+            Icon::Cloud,
+        ),
+        RefKind::Tag => (tint(0.16), color.gamma_multiply(0.7), t.fg, Icon::Tag),
+        RefKind::Stash => (
+            tint(0.1),
+            color.gamma_multiply(0.5),
+            t.secondary(),
+            Icon::Archive,
+        ),
+    }
+}
+
+/// Lo que ocupa un chip además de su texto: márgenes, el ícono y la nube de la remota.
+fn chip_extra(label: &RefLabel) -> f32 {
+    6.0 + 16.0 + if label.remote.is_some() { 15.0 } else { 0.0 } + 7.0
+}
+
+fn chip_font() -> FontId {
+    medium(11.5)
+}
+
+/// El ancho de un chip con el texto entero.
+fn chip_width(painter: &Painter, label: &RefLabel) -> f32 {
+    let galley = painter.layout_no_wrap(label.name.clone(), chip_font(), Color32::WHITE);
+    galley.size().x + chip_extra(label)
+}
+
+/// Dibuja un chip con el borde izquierdo en `x`, centrado en `y` y de hasta `max_w` de ancho
+/// (el texto se corta con "…"). Devuelve su rectángulo.
+fn paint_chip(
+    painter: &Painter,
+    label: &RefLabel,
+    x: f32,
+    y: f32,
+    max_w: f32,
+    color: Color32,
+) -> Rect {
+    let (fill, border, text, icon) = chip_style(label.kind, color);
+    let extra = chip_extra(label);
+    let mut job = LayoutJob::simple_singleline(label.name.clone(), chip_font(), text);
+    job.wrap = TextWrapping::truncate_at_width((max_w - extra).max(0.0));
+    let galley = painter.layout_job(job);
+    let rect = Rect::from_min_size(
+        pos2(x, y - CHIP_H / 2.0),
+        vec2(galley.size().x + extra, CHIP_H),
+    );
+    // Los tags, en píldora: se distinguen de las ramas sin leer el ícono.
+    let radius = if label.kind == RefKind::Tag {
+        CHIP_H / 2.0
+    } else {
+        5.0
     };
-    let galley = painter.layout_no_wrap(text.to_string(), medium(11.0), color);
-    let size = galley.size();
-    let rect = Rect::from_min_size(pos2(0.0, -9.0), vec2(size.x + 12.0, 18.0));
-    // Las etiquetas (tags) van como píldora para distinguirlas de las ramas.
-    let radius = if kind == RefKind::Tag { 9.0 } else { 4.0 };
-    let frame = RectShape::new(
+    painter.rect(
         rect,
         radius,
         fill,
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
-    let text = Shape::galley(pos2(6.0, -size.y / 2.0), galley, color);
-    (rect.width(), [frame.into(), text])
+    paint_icon(painter, icon, pos2(x + 12.0, y), text, 12.0);
+    let text_x = x + 6.0 + 16.0;
+    painter.galley(pos2(text_x, y - galley.size().y / 2.0), galley, text);
+    if label.remote.is_some() {
+        let cloud = pos2(rect.max.x - 7.0 - 6.0, y);
+        paint_icon(painter, Icon::Cloud, cloud, text.gamma_multiply(0.7), 12.0);
+    }
+    rect
+}
+
+/// Lo que pasó en la lista durante el frame.
+#[derive(Default)]
+pub(super) struct ListClicks {
+    /// Se pulsó «Cargar más».
+    pub(super) more: bool,
+    /// Se pulsó la fila del WIP.
+    pub(super) wip: bool,
 }
 
 impl GraphView {
@@ -327,9 +638,11 @@ impl GraphView {
             show_remotes: true,
             show_tags: true,
             scroll_to: None,
+            wip: 0,
+            wip_open: false,
             visible: 0..0,
             refs_w: REFS_W,
-            hovered_lane: None,
+            graph_w: GRAPH_W,
         }
     }
 
@@ -341,14 +654,21 @@ impl GraphView {
         self.graph = graph;
     }
 
+    /// Filas de la lista antes del primer commit: la del WIP, si hay cambios.
+    fn offset(&self) -> usize {
+        usize::from(self.wip > 0)
+    }
+
     /// La barra de arriba; `busy` = se está recargando. Devuelve true si se pidió refrescar.
     fn toolbar(&mut self, ui: &mut egui::Ui, busy: bool) -> bool {
         ui.horizontal(|ui| {
+            // La búsqueda cede ancho antes que los botones: en una ventana angosta no se pisan.
+            let width = (ui.available_width() - 300.0).clamp(140.0, 320.0);
             let search = search_field(
                 ui,
                 &mut self.filter,
                 "Buscar por asunto, autor, hash o ref…",
-                280.0,
+                width,
             );
             // Enter salta a la siguiente coincidencia; con Shift, a la anterior.
             let (enter, back) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift));
@@ -372,69 +692,73 @@ impl GraphView {
         .inner
     }
 
-    /// La fila de encabezado de columnas y el borde arrastrable de la columna de refs.
-    fn header(&mut self, ui: &mut egui::Ui) {
+    /// La fila de encabezado de columnas, con los bordes arrastrables de las columnas de refs
+    /// y del grafo (doble clic en el del grafo: el ancho justo para todos los carriles).
+    fn header(&mut self, ui: &mut egui::Ui, cols: &Columns) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER), Sense::hover());
-        let graph_x = rect.min.x + self.refs_w;
-        let graph_w = self.graph.lanes as f32 * LANE;
-        let message_x = graph_x + graph_w + 8.0;
-        let right = rect.max.x - 8.0;
-        let font = FontId::proportional(10.5);
-        let muted = theme().muted();
-        let column = |from: f32, to: f32| {
-            Rect::from_min_max(pos2(from, rect.min.y), pos2(to.max(from), rect.max.y))
-        };
+        let t = theme();
+        let font = medium(10.5);
+        let column = |x: Rangef| Rect::from_x_y_ranges(x, rect.y_range());
+        let refs = Rangef::new(cols.refs.min + 8.0, cols.refs.max - 6.0);
         label(
             ui.painter(),
-            column(rect.min.x + 8.0, graph_x - 6.0),
+            column(refs),
             "RAMA / TAG",
             font.clone(),
-            muted,
+            t.muted(),
         );
+        let graph = Rangef::new(cols.graph.min + PAD, cols.graph.max);
         label(
             ui.painter(),
-            column(graph_x, graph_x + graph_w),
+            column(graph),
             "GRAFO",
             font.clone(),
-            muted,
+            t.muted(),
         );
         label(
             ui.painter(),
-            column(message_x, right - DATE_W - 8.0),
+            column(cols.message),
             "MENSAJE",
             font.clone(),
-            muted,
+            t.muted(),
         );
-        label(
-            ui.painter(),
-            column(right - DATE_W, right),
-            "FECHA",
-            font,
-            muted,
-        );
-        let line = theme().line().gamma_multiply(0.6);
+        if let Some(date) = cols.date {
+            ui.painter().text(
+                pos2(date.max, rect.center().y),
+                Align2::RIGHT_CENTER,
+                "FECHA",
+                font,
+                t.muted(),
+            );
+        }
         ui.painter()
-            .hline(rect.x_range(), rect.max.y, Stroke::new(1.0, line));
+            .hline(rect.x_range(), rect.max.y - 0.5, Stroke::new(1.0, t.line()));
 
-        let handle = Rect::from_center_size(pos2(graph_x, rect.center().y), vec2(7.0, HEADER));
-        let drag = ui.interact(
-            handle,
-            ui.make_persistent_id("grafo-refs-borde"),
-            Sense::drag(),
-        );
-        if drag.hovered() || drag.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        let need = graph_need(self.graph.lanes);
+        for (k, x) in [cols.refs.max, cols.graph.max].into_iter().enumerate() {
+            let handle = Rect::from_center_size(pos2(x, rect.center().y), vec2(9.0, HEADER));
+            let id = ui.make_persistent_id(("grafo-borde", k));
+            let drag = ui.interact(handle, id, Sense::click_and_drag());
+            let active = drag.hovered() || drag.dragged();
+            if active {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            let delta = drag.drag_delta().x;
+            if k == 0 && drag.dragged() {
+                self.refs_w = (cols.refs.span() + delta).clamp(REFS_MIN, REFS_MAX);
+            } else if k == 1 && drag.double_clicked() {
+                self.graph_w = need.clamp(GRAPH_MIN, GRAPH_MAX);
+            } else if k == 1 && drag.dragged() {
+                self.graph_w = (cols.graph.span() + delta).clamp(GRAPH_MIN, GRAPH_MAX);
+            }
+            let (color, inset) = if active {
+                (t.accent(), 3.0)
+            } else {
+                (t.line(), 6.0)
+            };
+            let y = Rangef::new(rect.min.y + inset, rect.max.y - inset);
+            ui.painter().vline(x, y, Stroke::new(1.0, color));
         }
-        if drag.dragged() {
-            self.refs_w = (self.refs_w + drag.drag_delta().x).clamp(REFS_MIN, REFS_MAX);
-        }
-        let color = if drag.hovered() || drag.dragged() {
-            theme().accent()
-        } else {
-            theme().line()
-        };
-        ui.painter()
-            .vline(graph_x, rect.y_range(), Stroke::new(1.0, color));
     }
 
     /// Elige la fila `i` y, si no está a la vista, desplaza la lista hasta ella.
@@ -475,60 +799,101 @@ impl GraphView {
         }
     }
 
-    /// La lista de commits. Con `more`, al final va «Cargar más»; devuelve true si se pulsó.
-    fn list(&mut self, ui: &mut egui::Ui, more: bool, actions: &mut Actions) -> bool {
+    /// La lista de commits, con la fila del WIP arriba si hay cambios y, con `more`, «Cargar
+    /// más» al final.
+    fn list(&mut self, ui: &mut egui::Ui, more: bool, actions: &mut Actions) -> ListClicks {
+        let mut clicks = ListClicks::default();
         if self.graph.commits.is_empty() {
             ui.weak("No hay commits que mostrar.");
-            return false;
+            return clicks;
         }
         // Filtrar atenúa las filas que no coinciden en vez de ocultarlas: el grafo sigue
         // entero y no hay que recalcular carriles.
-        // ponytail: en repos grandes hay que desplazarse hasta las coincidencias; si molesta,
-        // agregar "siguiente coincidencia".
         let needle = self.filter.trim().to_lowercase();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        // Sin espacio entre filas, para que las líneas no se corten.
-        ui.spacing_mut().item_spacing.y = 0.0;
-        self.header(ui);
-        // Las filas se pintan con el carril del frame anterior y anotan el de este.
-        let hovered = self.hovered_lane.take();
-        let mut area = egui::ScrollArea::vertical().auto_shrink(false);
-        if let Some(i) = self.scroll_to.take() {
-            // La fila queda a media altura (o arriba del todo, si es de las primeras).
-            let offset = i as f32 * ROW - (ui.available_height() - ROW) / 2.0;
-            area = area.vertical_scroll_offset(offset.max(0.0));
-        }
-        let count = self.graph.commits.len();
-        let mut load_more = false;
-        area.show_rows(ui, ROW, count + usize::from(more), |ui, visible| {
-            self.visible = visible.clone();
-            for i in visible {
-                if i == count {
-                    let size = vec2(ui.available_width(), ROW);
-                    let layout = egui::Layout::top_down(egui::Align::Center);
-                    ui.allocate_ui_with_layout(size, layout, |ui| {
-                        load_more = icon_text_button(ui, Icon::Plus, "Cargar más", true).clicked();
-                    });
-                } else {
-                    self.row(ui, i, &needle, now, hovered, actions);
-                }
+        ui.scope(|ui| {
+            // Un ScrollArea vertical no recorta a los lados: sin esto, un grafo ancho se
+            // dibujaría encima de los paneles.
+            let area = ui.available_rect_before_wrap();
+            ui.set_clip_rect(area.intersect(ui.clip_rect()));
+            // Sin espacio entre filas, para que las líneas no se corten.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let need = graph_need(self.graph.lanes);
+            let cols = Columns::new(area.x_range(), self.refs_w, self.graph_w, need);
+            self.header(ui, &cols);
+            let offset = self.offset();
+            let mut scroll = egui::ScrollArea::vertical().auto_shrink(false);
+            if let Some(i) = self.scroll_to.take() {
+                // La fila queda a media altura (o arriba del todo, si es de las primeras).
+                let y = (i + offset) as f32 * ROW - (ui.available_height() - ROW) / 2.0;
+                scroll = scroll.vertical_scroll_offset(y.max(0.0));
             }
+            let count = self.graph.commits.len();
+            let total = offset + count + usize::from(more);
+            scroll.show_rows(ui, ROW, total, |ui, visible| {
+                self.visible = visible.start.saturating_sub(offset)..visible.end - offset;
+                for index in visible {
+                    match index.checked_sub(offset) {
+                        None => clicks.wip = self.wip_row(ui, &cols),
+                        Some(i) if i == count => {
+                            let size = vec2(ui.available_width(), ROW);
+                            let layout = egui::Layout::top_down(egui::Align::Center);
+                            ui.allocate_ui_with_layout(size, layout, |ui| {
+                                clicks.more =
+                                    icon_text_button(ui, Icon::Plus, "Cargar más", true).clicked();
+                            });
+                        }
+                        Some(i) => self.row(ui, i, &cols, &needle, now, actions),
+                    }
+                }
+            });
         });
-        if self.hovered_lane != hovered {
-            ui.ctx().request_repaint();
+        clicks
+    }
+
+    /// La fila del WIP: un nodo punteado en el carril de HEAD (el 0), unido a HEAD por una
+    /// línea punteada. Devuelve true si se pulsó.
+    fn wip_row(&mut self, ui: &mut egui::Ui, cols: &Columns) -> bool {
+        let (rect, response) = selectable_row(ui, ROW, self.wip_open);
+        let y = rect.center().y;
+        let x = cols.lane_x(0);
+        let graph = Rect::from_x_y_ranges(cols.graph, rect.y_range());
+        let painter = ui.painter().with_clip_rect(graph.intersect(ui.clip_rect()));
+        let color = lane_color(0).gamma_multiply(cols.fade(x));
+        if self.graph.head.is_some() {
+            let stroke = Stroke::new(LINE, color);
+            dashed_vline(&painter, x, Rangef::new(y + NODE, rect.max.y + 0.5), stroke);
         }
-        load_more
+        let fill = mix(theme().bg, lane_color(0), 0.12);
+        painter.circle_filled(pos2(x, y), NODE - 1.0, fill);
+        dashed_circle(&painter, pos2(x, y), NODE - 1.0, Stroke::new(1.5, color));
+        let n = self.wip;
+        let text = format!(
+            "// WIP · {n} {}",
+            if n == 1 { "archivo" } else { "archivos" }
+        );
+        let message = Rect::from_x_y_ranges(cols.message, rect.y_range());
+        label(
+            ui.painter(),
+            message,
+            text,
+            FontId::monospace(12.5),
+            theme().secondary(),
+        );
+        response
+            .on_hover_text("Cambios sin commitear: clic para prepararlos y commitear")
+            .clicked()
     }
 
     fn row(
         &mut self,
         ui: &mut egui::Ui,
         i: usize,
+        cols: &Columns,
         needle: &str,
         now: i64,
-        hovered: Option<usize>,
         actions: &mut Actions,
     ) {
         let selected = self.selected == Some(i);
@@ -537,11 +902,7 @@ impl GraphView {
             self.selected = Some(i);
         }
         response.context_menu(|ui| actions.commit_menu(ui, &self.graph.commits[i].id));
-        let lane = self.graph.rows[i].lane;
-        if response.hovered() {
-            self.hovered_lane = Some(lane);
-        }
-        let commit = &self.graph.commits[i];
+        let (commit, row) = (&self.graph.commits[i], &self.graph.rows[i]);
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, true, selected, &commit.subject)
         });
@@ -551,103 +912,206 @@ impl GraphView {
         } else {
             0.3
         };
-        let graph_x = rect.min.x + self.refs_w;
-        let graph_w = self.graph.lanes as f32 * LANE;
-        let lanes = Rect::from_min_size(pos2(graph_x, rect.min.y), vec2(graph_w, ROW));
-        draw_lanes(ui.painter(), lanes, &self.graph.rows, i, hovered);
-
+        let clip = ui.clip_rect();
+        let y = rect.center().y;
+        let column = |x: Rangef| Rect::from_x_y_ranges(x, rect.y_range());
         let mut painter = ui.painter().clone();
         painter.multiply_opacity(opacity);
-        let (y, right) = (rect.center().y, rect.max.x - 8.0);
-        let column = |from: f32, to: f32| {
-            Rect::from_min_max(pos2(from, rect.min.y), pos2(to.max(from), rect.max.y))
+        // Las líneas van sin atenuar: el grafo se sigue leyendo entero al filtrar.
+        let lines = ui
+            .painter()
+            .with_clip_rect(column(cols.graph).intersect(clip));
+        let mut graph = lines.clone();
+        graph.multiply_opacity(opacity);
+
+        let node_x = cols.lane_x(row.lane);
+        let fade = cols.fade(node_x);
+        let color = lane_color(row.lane).gamma_multiply(fade);
+
+        // La banda: del nodo al final del grafo, más marcada en la fila elegida o bajo el puntero.
+        let strength = if selected {
+            0.24
+        } else if response.hovered() {
+            0.14
+        } else {
+            0.07
         };
-        let center = pos2(graph_x + (lane as f32 + 0.5) * LANE, y);
-        let color = lane_color(lane).gamma_multiply(emphasis(lane, hovered).1);
-
-        // Chips: alineados a la derecha de su columna; si no caben, se recortan los últimos.
-        let chips: Vec<_> = commit
-            .refs
-            .iter()
-            .map(|name| ref_kind(name))
-            .filter(|&(kind, _)| {
-                (kind != RefKind::Remote || self.show_remotes)
-                    && (kind != RefKind::Tag || self.show_tags)
-            })
-            .map(|(kind, text)| (kind, text, chip(&painter, kind, text)))
-            .collect();
-        if !chips.is_empty() {
-            let (left, end) = (rect.min.x + 4.0, graph_x - 4.0);
-            let total: f32 = chips
-                .iter()
-                .map(|(_, _, (width, _))| width + 4.0)
-                .sum::<f32>()
-                - 4.0;
-            // La línea va antes que el nodo, que la tapa en la punta.
-            painter.line_segment([pos2(end, y), center], Stroke::new(1.0, color));
-            let clipped = painter.with_clip_rect(column(left, end).intersect(painter.clip_rect()));
-            let mut x = (end - total).max(left);
-            for (k, (kind, text, (width, mut shapes))) in chips.into_iter().enumerate() {
-                for shape in &mut shapes {
-                    shape.translate(vec2(x, y));
-                }
-                clipped.extend(shapes);
-                // Cada chip responde al clic derecho (y el de una rama local, al doble clic).
-                let area = Rect::from_min_size(pos2(x, y - 9.0), vec2(width, 18.0))
-                    .intersect(column(left, end));
-                let target = match kind {
-                    RefKind::Head => text
-                        .strip_prefix("HEAD -> ")
-                        .map(|b| Target::Local(b.into())),
-                    RefKind::Orion | RefKind::Local => Some(Target::Local(text.into())),
-                    RefKind::Remote => Some(Target::Remote(text.into())),
-                    RefKind::Tag => Some(Target::Tag(text.into())),
-                };
-                if let Some(target) = target.filter(|_| area.is_positive()) {
-                    let chip =
-                        ui.interact(area, ui.make_persistent_id(("chip", i, k)), Sense::click());
-                    if chip.clicked() {
-                        self.selected = Some(i);
-                    }
-                    if let Target::Local(branch) = &target
-                        && chip.double_clicked()
-                    {
-                        actions.checkout(ui.ctx(), branch);
-                    }
-                    chip.context_menu(|ui| actions.ref_menu(ui, &target));
-                }
-                x += width + 4.0;
-            }
+        let band = Rect::from_min_max(
+            pos2(node_x.min(cols.graph.max), rect.min.y + 3.0),
+            pos2(cols.graph.max, rect.max.y - 3.0),
+        );
+        if band.width() > 0.0 {
+            graph.rect_filled(band, 0.0, color.gamma_multiply(strength));
+            let mark = Rect::from_min_max(pos2(band.max.x - 2.5, band.min.y), band.max);
+            let mark_alpha = if selected { 1.0 } else { 0.5 };
+            graph.rect_filled(mark, 0.0, color.gamma_multiply(mark_alpha));
         }
-        node(&painter, center, commit, color);
 
-        // Sin columna de autor: el asunto tiene más espacio. El nombre completo va en el
-        // tooltip del nodo, que es donde están sus iniciales.
-        let text_end = right - DATE_W - 8.0;
-        let x = lanes.max.x + 8.0;
+        // Los chips, alineados a la izquierda de su columna; los que no caben van en "+N".
+        let labels = ref_labels(&commit.refs, self.show_remotes, self.show_tags);
+        let refs = Rangef::new(cols.refs.min + 8.0, cols.refs.max - 6.0);
+        let chips = painter.with_clip_rect(column(cols.refs).intersect(clip));
+        let mut x = refs.min;
+        let mut shown = 0;
+        for (k, label) in labels.iter().enumerate() {
+            let badge = if k + 1 < labels.len() {
+                BADGE_W + 4.0
+            } else {
+                0.0
+            };
+            let mut room = refs.max - x - badge;
+            // Con la columna muy angosta, el primero se queda con todo el ancho (sin "+N"): un
+            // chip recortado dice más que un contador solo. Su tooltip lista todas las refs.
+            let squeezed = k == 0 && room < 48.0;
+            if squeezed {
+                room = refs.max - x;
+            }
+            // El primero va siempre (recortado si hace falta); los demás, solo si caben enteros.
+            if room < 36.0 || (k > 0 && (room < 48.0 || chip_width(&chips, label) > room)) {
+                break;
+            }
+            let chip = paint_chip(&chips, label, x, y, room, color);
+            let response = ui.interact(
+                chip.intersect(column(cols.refs)),
+                ui.make_persistent_id(("chip", i, k)),
+                Sense::click(),
+            );
+            if response.clicked() {
+                self.selected = Some(i);
+            }
+            if let Some(Target::Local(branch)) = label.target()
+                && response.double_clicked()
+            {
+                actions.checkout(ui.ctx(), &branch);
+            }
+            let hover = if squeezed {
+                let all: Vec<String> = labels.iter().map(RefLabel::hover).collect();
+                all.join("\n")
+            } else {
+                label.hover()
+            };
+            response
+                .on_hover_text(hover)
+                .context_menu(|ui| ref_menu(ui, label, actions));
+            x = chip.max.x + 4.0;
+            shown += 1;
+        }
+        let hidden = &labels[shown..];
+        if !hidden.is_empty() && refs.max - x >= BADGE_W {
+            let badge = Rect::from_min_size(pos2(x, y - CHIP_H / 2.0), vec2(BADGE_W, CHIP_H));
+            let t = theme();
+            let fill = mix(t.bg, t.fg, 0.08);
+            chips.rect(
+                badge,
+                5.0,
+                fill,
+                Stroke::new(1.0, t.line()),
+                StrokeKind::Inside,
+            );
+            chips.text(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                format!("+{}", hidden.len()),
+                medium(11.0),
+                t.secondary(),
+            );
+            let response = ui.interact(
+                badge,
+                ui.make_persistent_id(("chips-mas", i)),
+                Sense::click(),
+            );
+            let names: Vec<String> = hidden.iter().map(RefLabel::hover).collect();
+            let response = response.on_hover_text(names.join("\n"));
+            egui::Popup::menu(&response).show(|ui| {
+                for label in hidden {
+                    ui.menu_button(&label.name, |ui| ref_menu(ui, label, actions));
+                }
+            });
+            x = badge.max.x + 4.0;
+        }
+        // La línea que une los chips con su nodo, por debajo de los carriles que cruza.
+        if shown > 0 {
+            let stroke = Stroke::new(1.5, color.gamma_multiply(0.75));
+            let from = (x - 4.0).max(cols.refs.min);
+            let to = node_x.min(cols.graph.max);
+            let link = painter.with_clip_rect(
+                Rect::from_x_y_ranges(Rangef::new(from, to), rect.y_range()).intersect(clip),
+            );
+            link.line_segment([pos2(from, y), pos2(to, y)], stroke);
+        }
+
+        draw_lines(&lines, cols, row, rect.y_range());
+        // La línea punteada del WIP baja por el carril 0 hasta HEAD, que es la punta del tronco.
+        if self.wip > 0
+            && let Some(head) = self.graph.head.filter(|&head| i <= head)
+        {
+            let x = cols.lane_x(0);
+            let end = if i == head {
+                y - NODE
+            } else {
+                rect.max.y + 0.5
+            };
+            let stroke = Stroke::new(LINE, lane_color(0).gamma_multiply(cols.fade(x)));
+            dashed_vline(&lines, x, Rangef::new(rect.min.y - 0.5, end), stroke);
+        }
+        let center = pos2(node_x, y);
+        node(&graph, center, commit, color, selected);
+
+        // El mensaje (el de un merge, más apagado: dice poco) y la fecha.
+        let t = theme();
+        let subject = if commit.parents.len() > 1 {
+            t.secondary()
+        } else {
+            t.fg
+        };
         let font = FontId::proportional(13.0);
-        let small = FontId::proportional(12.0);
         label(
             &painter,
-            column(x, text_end),
+            column(cols.message),
             &commit.subject,
             font,
-            theme().fg,
+            subject,
         );
-        label(
-            &painter,
-            column(right - DATE_W, right),
-            ago(now, commit.time),
-            small,
-            theme().muted(),
-        );
+        if let Some(date) = cols.date {
+            painter.with_clip_rect(column(date).intersect(clip)).text(
+                pos2(date.max, y),
+                Align2::RIGHT_CENTER,
+                ago(now, commit.time),
+                FontId::proportional(12.0),
+                t.muted(),
+            );
+        }
 
+        // Sobre el nodo: autor, hash corto y fecha.
         let over_node = ui.input(|i| i.pointer.hover_pos()).is_some_and(|pos| {
             Rect::from_center_size(center, vec2(NODE * 2.0, NODE * 2.0)).contains(pos)
         });
         if response.hovered() && over_node {
-            let _ = response.on_hover_text(&commit.author);
+            let text = format!(
+                "{}\n{} · {}",
+                commit.author,
+                &commit.id[..commit.id.len().min(8)],
+                date_utc(commit.time)
+            );
+            let _ = response.on_hover_text(text);
         }
+    }
+}
+
+/// El menú de un chip: el de su ref y, si la rama tiene remota en el mismo commit, el de
+/// la remota en un submenú.
+fn ref_menu(ui: &mut egui::Ui, label: &RefLabel, actions: &mut Actions) {
+    match label.target() {
+        Some(target) => actions.ref_menu(ui, &target),
+        None => {
+            ui.weak(&label.name);
+        }
+    }
+    if let Some(remote) = &label.remote {
+        ui.separator();
+        ui.menu_button(remote, |ui| {
+            actions.ref_menu(ui, &Target::Remote(remote.clone()));
+        });
     }
 }
 
@@ -798,6 +1262,7 @@ impl GraphTab {
                         None => {
                             let mut view = GraphView::new(loaded.graph);
                             view.refs_w = self.prefs.refs_w.clamp(REFS_MIN, REFS_MAX);
+                            view.graph_w = self.prefs.graph_w.clamp(GRAPH_MIN, GRAPH_MAX);
                             view.show_remotes = self.prefs.show_remotes;
                             view.show_tags = self.prefs.show_tags;
                             self.view = Some(view);
@@ -890,15 +1355,20 @@ impl GraphTab {
         self.panels.right(ui, view, &mut self.actions);
         self.actions.conflict_band(ui);
         self.panels.header(ui, view);
-        let more = view.list(
+        let clicks = view.list(
             ui,
             view.graph.commits.len() >= self.limit,
             &mut self.actions,
         );
+        if clicks.wip {
+            self.panels.open_wip(view);
+        }
+        let more = clicks.more;
         self.actions.dialogs(ui.ctx());
         // Al soltar el mouse, no a cada píxel mientras se arrastra un borde.
         let now = Prefs {
             refs_w: view.refs_w,
+            graph_w: view.graph_w,
             show_remotes: view.show_remotes,
             show_tags: view.show_tags,
             sections: self.panels.sections,
@@ -926,6 +1396,7 @@ impl GraphTab {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use eframe::egui::Shape;
 
     /// Datos de ejemplo: `main` con una rama lateral que se fusiona.
     pub(in crate::app) fn sample() -> Graph {
@@ -933,80 +1404,49 @@ pub(super) mod tests {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let id = |n: usize| format!("{:08x}", 0x9e37_79b9_u32.wrapping_mul(n as u32 + 1)).repeat(5);
-        // (padres, refs, horas de antigüedad, asunto, carril, líneas)
-        type Entry<'a> = (
-            &'a [usize],
-            &'a [&'a str],
-            i64,
-            &'a str,
-            usize,
-            &'a [(usize, usize)],
-        );
+        // (padres, refs, horas de antigüedad, asunto, autor)
+        type Entry<'a> = (&'a [usize], &'a [&'a str], i64, &'a str, &'a str);
         let entries: [Entry; 8] = [
             (
                 &[1],
                 &["HEAD -> main"],
                 0,
                 "docs: explica la pestaña Grafo",
-                0,
-                &[(0, 0)],
+                "Ana Pérez",
             ),
             (
                 &[2, 3],
                 &["origin/main", "origin/HEAD"],
                 3,
                 "Merge branch 'orion/tarea-1'",
-                0,
-                &[(0, 0), (0, 1)],
+                "Ana Pérez",
             ),
-            (
-                &[5],
-                &[],
-                5,
-                "fix: el panel no pierde el foco",
-                0,
-                &[(0, 0), (1, 1)],
-            ),
+            (&[5], &[], 5, "fix: el panel no pierde el foco", "Ana Pérez"),
             (
                 &[4],
                 &["orion/tarea-1", "origin/orion/tarea-1"],
                 8,
                 "feat: filtro por autor",
-                1,
-                &[(0, 0), (1, 1)],
+                "Claude",
             ),
-            (
-                &[5],
-                &[],
-                26,
-                "feat: lista de commits",
-                1,
-                &[(0, 0), (1, 0)],
-            ),
-            (&[6], &["tag: v0.1"], 50, "release: v0.1", 0, &[(0, 0)]),
-            (&[7], &[], 24 * 40, "feat: lee el log de git", 0, &[(0, 0)]),
-            (&[], &[], 24 * 400, "Commit inicial", 0, &[]),
+            (&[5], &[], 26, "feat: lista de commits", "Claude"),
+            (&[6], &["tag: v0.1"], 50, "release: v0.1", "Ana Pérez"),
+            (&[7], &[], 24 * 40, "feat: lee el log de git", "Ana Pérez"),
+            (&[], &[], 24 * 400, "Commit inicial", "Ana Pérez"),
         ];
-        let mut graph = Graph {
-            commits: Vec::new(),
-            rows: Vec::new(),
-            lanes: 2,
-        };
-        for (n, (parents, refs, hours, subject, lane, edges)) in entries.into_iter().enumerate() {
-            graph.commits.push(Commit {
+        let commits = entries
+            .into_iter()
+            .enumerate()
+            .map(|(n, (parents, refs, hours, subject, author))| Commit {
                 id: id(n),
                 parents: parents.iter().map(|&p| id(p)).collect(),
                 refs: refs.iter().map(|r| r.to_string()).collect(),
-                author: if lane == 0 { "Ana Pérez" } else { "Claude" }.into(),
+                author: author.into(),
                 time: now - hours * 3600,
                 subject: subject.into(),
-            });
-            graph.rows.push(Row {
-                lane,
-                edges: edges.to_vec(),
-            });
-        }
-        graph
+            })
+            .collect();
+        git_graph::build(commits)
     }
 
     #[test]
@@ -1030,17 +1470,104 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn search_and_ref_kinds() {
+    fn search_finds_subject_author_hash_and_refs() {
         let commit = &sample().commits[3];
         for needle in ["filtro", "claude", &commit.id[..7], "orion/tarea"] {
             assert!(matches(commit, needle), "{needle}");
         }
         assert!(!matches(commit, "nada"));
-        assert_eq!(ref_kind("HEAD -> main").0, RefKind::Head);
-        assert_eq!(ref_kind("orion/tarea-1").0, RefKind::Orion);
-        assert_eq!(ref_kind("origin/orion/tarea-1").0, RefKind::Remote);
-        assert_eq!(ref_kind("feature/x").0, RefKind::Local);
-        assert_eq!(ref_kind("tag: v0.1"), (RefKind::Tag, "v0.1"));
+    }
+
+    #[test]
+    fn ref_labels_join_a_branch_with_its_remote() {
+        let refs: Vec<String> = [
+            "HEAD -> main",
+            "origin/main",
+            "origin/HEAD",
+            "orion/tarea-1",
+            "feature/x",
+            "origin/solo-remota",
+            "tag: v0.1",
+            "refs/stash",
+        ]
+        .map(String::from)
+        .to_vec();
+        let labels = ref_labels(&refs, true, true);
+        let shown: Vec<(RefKind, &str, Option<&str>)> = labels
+            .iter()
+            .map(|l| (l.kind, l.name.as_str(), l.remote.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                (RefKind::Head, "main", Some("origin/main")),
+                (RefKind::Local, "feature/x", None),
+                (RefKind::Local, "orion/tarea-1", None),
+                (RefKind::Remote, "origin/solo-remota", None),
+                (RefKind::Tag, "v0.1", None),
+                (RefKind::Stash, "stash", None),
+            ]
+        );
+        assert_eq!(labels[0].target(), Some(Target::Local("main".into())));
+
+        // Sin remotas ni tags: la nube y los chips sueltos desaparecen.
+        let labels = ref_labels(&refs, false, false);
+        assert!(labels.iter().all(|l| l.remote.is_none()));
+        assert!((labels.iter()).all(|l| !matches!(l.kind, RefKind::Remote | RefKind::Tag)));
+        assert_eq!(
+            ref_labels(&["HEAD".into()], true, true)[0].kind,
+            RefKind::Detached
+        );
+    }
+
+    #[test]
+    fn columns_never_overlap() {
+        for width in (0..2400).step_by(7) {
+            for (refs_w, graph_w, lanes) in [(170.0, 260.0, 3), (420.0, 900.0, 40), (60.0, 30.0, 1)]
+            {
+                let x = Rangef::new(100.0, 100.0 + width as f32);
+                let cols = Columns::new(x, refs_w, graph_w, graph_need(lanes));
+                let ranges = [
+                    Some(cols.refs),
+                    Some(cols.graph),
+                    Some(cols.message),
+                    cols.date,
+                ];
+                let mut last = x.min;
+                for range in ranges.into_iter().flatten() {
+                    assert!(range.min >= last - 0.01, "{width}: {cols:?}");
+                    assert!(range.max >= range.min, "{width}: {cols:?}");
+                    assert!(range.max <= x.max + 0.01, "{width}: {cols:?}");
+                    last = range.max;
+                }
+            }
+        }
+        // Con ancho de sobra, cada columna tiene lo que pidió y el mensaje se lleva el resto.
+        let x = Rangef::new(0.0, 1400.0);
+        let cols = Columns::new(x, 170.0, 260.0, graph_need(3));
+        assert_eq!(cols.refs.span(), 170.0);
+        assert_eq!(cols.graph.span(), graph_need(3));
+        assert!(!cols.overflow && cols.date.is_some());
+        assert!(cols.message.span() > 800.0);
+        // Muchos carriles: el grafo se queda en su ancho y los del borde se desvanecen.
+        let cols = Columns::new(x, 170.0, 260.0, graph_need(30));
+        assert_eq!(cols.graph.span(), 260.0);
+        assert!(cols.overflow);
+        assert_eq!(cols.fade(cols.lane_x(0)), 1.0);
+        assert_eq!(cols.fade(cols.graph.max), 0.0);
+    }
+
+    #[test]
+    fn bends_are_smooth_quarter_circles() {
+        let points = bend(0.0, 44.0, 10.0, 25.0);
+        assert_eq!(points.first(), Some(&pos2(0.0, 10.0)));
+        assert_eq!(points.last(), Some(&pos2(44.0, 25.0)));
+        // Sale en horizontal y llega en vertical, sin saltos entre puntos.
+        assert_eq!(points[1].y, 10.0);
+        assert!((points[points.len() - 2].x - 44.0).abs() < 0.01);
+        for pair in points[1..points.len() - 1].windows(2) {
+            assert!(pair[0].distance(pair[1]) < 2.0, "{pair:?}");
+        }
     }
 
     /// Cuánto tardan la carga completa y la huella (mediana de 7), sobre este repo o `ORION_REPO`.
@@ -1101,12 +1628,17 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn author_colors_are_stable() {
+    fn author_colors_are_stable_and_come_from_the_theme() {
         assert_eq!(author_color("Ana Pérez"), author_color("Ana Pérez"));
         // Valor fijo (FNV-1a("a") = 0xaf63dc4c8601ec8c): si cambia el hash, los autores
         // cambian de color entre versiones.
         let index = (0xaf63_dc4c_8601_ec8c_u64 % AUTHOR_COLORS.len() as u64) as usize;
-        assert_eq!(author_color("a"), AUTHOR_COLORS[index]);
+        assert_eq!(author_slot("a"), AUTHOR_COLORS[index]);
+        let t = theme();
+        assert_eq!(
+            author_color("a"),
+            mix(t.ansi[AUTHOR_COLORS[index]], t.bg, 0.35)
+        );
     }
 
     #[test]
@@ -1114,23 +1646,43 @@ pub(super) mod tests {
         let mut view = GraphView::new(sample());
         view.selected = Some(1);
         view.filter = "merge".into();
-        view.hovered_lane = Some(1);
-        let (mut refresh, mut more) = (true, true);
+        view.wip = 2;
+        let (mut refresh, mut clicks) = (true, ListClicks::default());
         let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
             refresh = view.toolbar(ui, false);
-            more = view.list(ui, true, &mut Actions::new(PathBuf::from(".")));
+            clicks = view.list(ui, true, &mut Actions::new(PathBuf::from(".")));
         });
-        assert!(!refresh && !more);
-        // Los cambios de carril salen como curvas.
+        assert!(!refresh && !clicks.more && !clicks.wip);
+        // Los cambios de carril salen como codos redondeados.
         assert!(
             output
                 .shapes
                 .iter()
-                .any(|s| matches!(s.shape, Shape::CubicBezier(_)))
+                .any(|s| matches!(&s.shape, Shape::Path(path) if path.points.len() > 4))
         );
-        // Sin puntero no queda ningún carril resaltado.
-        assert_eq!(view.hovered_lane, None);
+        let texts = texts(&output);
+        // La fila del WIP va primero, y la rama con su remota es un solo chip.
+        assert!(
+            texts.iter().any(|t| t == "// WIP · 2 archivos"),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == "orion/tarea-1"), "{texts:?}");
+        assert!(
+            !texts.iter().any(|t| t == "origin/orion/tarea-1"),
+            "{texts:?}"
+        );
         output.textures_delta.clear();
+    }
+
+    fn texts(output: &egui::FullOutput) -> Vec<String> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -1139,14 +1691,7 @@ pub(super) mod tests {
         let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
             view.list(ui, false, &mut Actions::new(PathBuf::from(".")));
         });
-        let texts: Vec<String> = output
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                Shape::Text(text) => Some(text.galley.text().to_string()),
-                _ => None,
-            })
-            .collect();
+        let texts = texts(&output);
         for expected in ["RAMA / TAG", "GRAFO", "MENSAJE", "FECHA"] {
             assert!(texts.iter().any(|t| t == expected), "{expected}: {texts:?}");
         }
