@@ -25,6 +25,7 @@ macro_rules! keys {
 
 mod agentbar;
 mod chrome;
+mod file_graph;
 mod graph;
 mod graph_actions;
 mod graph_panels;
