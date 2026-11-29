@@ -96,7 +96,7 @@ pub(crate) static PROVIDERS: &[Provider] = &[
     Provider {
         name: "Qwen Code",
         binary: "qwen",
-        logo: Logo::Generic,
+        logo: Logo::Qwen,
         command: "qwen",
         about: "Qwen · github.com/QwenLM/qwen-code",
         executor: Some("qwen --prompt-interactive {prompt}"),
@@ -106,7 +106,7 @@ pub(crate) static PROVIDERS: &[Provider] = &[
     Provider {
         name: "Copilot",
         binary: "copilot",
-        logo: Logo::Generic,
+        logo: Logo::Copilot,
         command: "copilot",
         about: "GitHub · github.com/github/copilot-cli",
         executor: Some("copilot -i {prompt}"),
@@ -116,7 +116,7 @@ pub(crate) static PROVIDERS: &[Provider] = &[
     Provider {
         name: "Cursor Agent",
         binary: "cursor-agent",
-        logo: Logo::Generic,
+        logo: Logo::Cursor,
         command: "cursor-agent",
         about: "Cursor · cursor.com/docs/cli",
         executor: Some("cursor-agent {prompt}"),
@@ -126,7 +126,7 @@ pub(crate) static PROVIDERS: &[Provider] = &[
     Provider {
         name: "Goose",
         binary: "goose",
-        logo: Logo::Generic,
+        logo: Logo::Goose,
         command: "goose session",
         about: "open source · github.com/aaif-goose/goose",
         executor: Some("goose run --interactive --text {prompt}"),
@@ -134,31 +134,9 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         install: "https://github.com/aaif-goose/goose#install",
     },
     Provider {
-        name: "Crush",
-        binary: "crush",
-        logo: Logo::Generic,
-        command: "crush",
-        about: "Charm · github.com/charmbracelet/crush",
-        // crush run es no interactivo; --prompt cambia el prompt de sistema.
-        executor: None,
-        use_for: "programar con los modelos y herramientas configurados en Crush",
-        install: "https://github.com/charmbracelet/crush#installation",
-    },
-    Provider {
-        name: "Amp",
-        binary: "amp",
-        logo: Logo::Generic,
-        command: "amp",
-        about: "Amp · ampcode.com",
-        // El prompt inicial documentado usa stdin; no hay un argumento verificado.
-        executor: None,
-        use_for: "programar, explorar código y refactorizar con Amp",
-        install: "https://ampcode.com/docs/cli",
-    },
-    Provider {
         name: "Kimi CLI",
         binary: "kimi",
-        logo: Logo::Generic,
+        logo: Logo::Kimi,
         command: "kimi",
         about: "Moonshot AI · moonshotai.github.io/kimi-cli",
         // --prompt sale después de procesar la consulta.
@@ -169,7 +147,7 @@ pub(crate) static PROVIDERS: &[Provider] = &[
     Provider {
         name: "Ollama",
         binary: "ollama",
-        logo: Logo::Generic,
+        logo: Logo::Ollama,
         // Selector interactivo de integraciones; no fija ni descarga un modelo.
         command: "ollama launch",
         about: "modelos locales e integraciones · ollama.com",
@@ -402,7 +380,14 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     if out.status.success() {
         Ok(text(&out.stdout))
     } else {
-        Err(text(&out.stderr))
+        // Algunos errores llegan por la salida normal: un `merge` que choca cuenta el conflicto
+        // ahí y deja la de errores vacía.
+        let err = text(&out.stderr);
+        Err(if err.is_empty() {
+            text(&out.stdout)
+        } else {
+            err
+        })
     }
 }
 
@@ -457,6 +442,14 @@ pub(crate) fn create_worktree(
         return Ok(path);
     }
     unreachable!()
+}
+
+/// La rama del worktree que `create_worktree` creó en `path`: la carpeta y la rama se nombran
+/// juntas (`…/worktrees/agente-1` ↔ `orion/agente-1`), así que se deduce sin preguntarle a git.
+/// None si la ruta no tiene nombre de carpeta.
+pub(crate) fn worktree_branch(path: &Path) -> Option<String> {
+    let folder = path.file_name()?.to_str()?;
+    Some(format!("orion/{folder}"))
 }
 
 /// Copia al worktree lo que liste `<root>/.worktreeinclude`: una ruta relativa por línea (archivo o carpeta).
@@ -898,6 +891,11 @@ mod tests {
         assert_eq!(
             git(&second, &["branch", "--show-current"]).unwrap(),
             "orion/mi-agente-2"
+        );
+        // La rama se deduce de la carpeta: la banda del agente no vuelve a llamar a git.
+        assert_eq!(
+            worktree_branch(&second).as_deref(),
+            Some("orion/mi-agente-2")
         );
         // Fuera de un repo, un error claro en vez de un worktree a medias.
         assert!(create_worktree(&std::env::temp_dir(), "x", None).is_err());

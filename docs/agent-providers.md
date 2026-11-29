@@ -32,8 +32,6 @@ no ejecutan consultas reales a estos servicios.
 | Cursor Agent | `cursor-agent {prompt}` | [Sesión interactiva con prompt inicial](https://cursor.com/docs/cli/overview), [instalación](https://cursor.com/docs/cli/installation) |
 | Goose | `goose run --interactive --text {prompt}` | [Tareas y continuación interactiva](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/running-tasks.md) |
 | Aider | Sin ejecutor: `--message` termina después de responder | [Opciones](https://aider.chat/docs/config/options.html) |
-| Crush | Sin ejecutor: no se verificó una entrada inicial interactiva; `run` es no interactivo | [Comando raíz](https://github.com/charmbracelet/crush/blob/main/internal/cmd/root.go) |
-| Amp | Sin ejecutor: la entrada inicial documentada usa stdin; no se verificó un argumento equivalente | [CLI](https://ampcode.com/docs/cli) |
 | Kimi CLI | Sin ejecutor: `--prompt` termina después de responder | [Referencia CLI](https://moonshotai.github.io/kimi-cli/en/reference/kimi-command.html) |
 | Ollama | Sin ejecutor: `ollama launch` abre el selector de integraciones | [Referencia CLI](https://docs.ollama.com/cli) |
 

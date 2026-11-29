@@ -4,7 +4,7 @@
 use crate::colors::theme;
 use crate::fonts::medium_family;
 use crate::logo::Logo;
-use eframe::egui::text::{LayoutJob, TextWrapping};
+use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{self, Color32, FontId, Painter, Pos2, Rect, Sense, TextureHandle, pos2, vec2};
 
 /// Corner radius of rows and buttons.
@@ -449,9 +449,136 @@ pub(super) fn label(
     width
 }
 
+/// Cuánto brilla un punto del texto cuando el destello va por `head`: 1 justo en la cabeza y 0
+/// a partir de `width` de distancia. `x` y `head` van de 0 (primera letra) a 1 (última).
+fn glow_at(x: f32, head: f32, width: f32) -> f32 {
+    let distance = ((x - head) / width).abs();
+    if distance >= 1.0 {
+        0.0
+    } else {
+        // Al cuadrado: el brillo cae rápido y la banda se ve como un reflejo, no como un degradado.
+        (1.0 - distance) * (1.0 - distance)
+    }
+}
+
+/// Dónde va el destello en este instante: entra por la izquierda en 0, sale por la derecha en 1
+/// y vuelve a empezar cada `secs`.
+pub(super) fn sweep(time: f64, secs: f32) -> f32 {
+    (time / f64::from(secs.max(0.001))).rem_euclid(1.0) as f32
+}
+
+/// Ancho de la banda de luz, en partes del texto.
+const BAND: f32 = 0.22;
+
+/// Lo mismo que `label`, pero con un destello que recorre el texto: así se ve, sin leerlo, que
+/// eso sigue en marcha. `phase` sale de `sweep`, y cada letra se pinta entre `color` y `glow`
+/// según lo cerca que le pase el destello. Devuelve el ancho que usó.
+/// ponytail: una sección de texto por letra, así que es para una línea (un título, un resumen),
+/// no para párrafos; para texto largo haría falta un shader.
+pub(super) fn shimmer(
+    painter: &Painter,
+    rect: Rect,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    glow: Color32,
+    phase: f32,
+) -> f32 {
+    let mut job = shimmer_job(text, font, color, glow, phase);
+    job.wrap = TextWrapping::truncate_at_width(rect.width().max(0.0));
+    let galley = painter.layout_job(job);
+    let width = galley.size().x;
+    let pos = pos2(rect.min.x, rect.center().y - galley.size().y / 2.0);
+    painter.galley(pos, galley, color);
+    width
+}
+
+/// El destello de `shimmer` como texto de egui, para cuando el hueco lo reparte el layout
+/// (una tarjeta del orquestador) y no hay un rect de antemano.
+pub(super) fn shimmer_job(
+    text: &str,
+    font: FontId,
+    color: Color32,
+    glow: Color32,
+    phase: f32,
+) -> LayoutJob {
+    // El destello entra antes de la primera letra y sale después de la última: no aparece de golpe.
+    let head = phase * (1.0 + 2.0 * BAND) - BAND;
+    let letters: Vec<char> = text.chars().collect();
+    let last = letters.len().saturating_sub(1).max(1) as f32;
+    let mut job = LayoutJob::default();
+    for (i, letter) in letters.iter().enumerate() {
+        let lit = glow_at(i as f32 / last, head, BAND);
+        job.append(
+            &letter.to_string(),
+            0.0,
+            TextFormat {
+                font_id: font.clone(),
+                color: color.lerp_to_gamma(glow, lit),
+                ..Default::default()
+            },
+        );
+    }
+    job
+}
+
+/// Cuánto lleva algo corriendo, en la unidad más grande: "12 s", "3 min", "1 h 5 min".
+pub(super) fn elapsed(d: std::time::Duration) -> String {
+    let secs = d.as_secs();
+    match (secs / 3600, secs / 60 % 60) {
+        (0, 0) => format!("{secs} s"),
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_glow_peaks_where_the_sweep_is_and_dies_away() {
+        assert_eq!(glow_at(0.5, 0.5, 0.2), 1.0); // justo debajo
+        assert_eq!(glow_at(0.0, 0.5, 0.2), 0.0); // fuera de la banda
+        assert!(glow_at(0.55, 0.5, 0.2) > glow_at(0.6, 0.5, 0.2)); // cae con la distancia
+    }
+
+    #[test]
+    fn the_sweep_goes_round_once_per_turn() {
+        assert_eq!(sweep(0.0, 2.0), 0.0);
+        assert_eq!(sweep(1.0, 2.0), 0.5);
+        assert_eq!(sweep(2.0, 2.0), 0.0); // vuelve a empezar
+        assert_eq!(sweep(4.5, 2.0), 0.25);
+    }
+
+    #[test]
+    fn the_shimmer_lights_part_of_the_line_and_moves() {
+        let job = |phase| {
+            let font = FontId::proportional(12.0);
+            let job = shimmer_job("abcdefghij", font, Color32::BLACK, Color32::WHITE, phase);
+            let colors: Vec<Color32> = job.sections.iter().map(|s| s.format.color).collect();
+            colors
+        };
+        let lit = job(0.5);
+        // Una sección por letra, salvo que egui junte las vecinas del mismo color.
+        assert!((2..=10).contains(&lit.len()), "{} secciones", lit.len());
+        assert!(
+            lit.iter().any(|&c| c != Color32::BLACK),
+            "algo tiene que brillar"
+        );
+        assert!(lit.contains(&Color32::BLACK), "y algo que no");
+        assert_ne!(lit, job(0.1), "el destello se mueve con la fase");
+    }
+
+    #[test]
+    fn elapsed_time_reads_in_the_biggest_units() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(elapsed(secs(9)), "9 s");
+        assert_eq!(elapsed(secs(90)), "1 min");
+        assert_eq!(elapsed(secs(3600)), "1 h");
+        assert_eq!(elapsed(secs(3900)), "1 h 5 min");
+    }
 
     #[test]
     fn subtracting_a_hole_leaves_the_rest() {

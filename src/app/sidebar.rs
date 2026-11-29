@@ -1,10 +1,10 @@
 //! The tab sidebar: the "new tab" button, one row per tab (grouped by repo), the saved projects
 //! and the version at the bottom. Its right edge can be dragged to make it wider or narrower.
 
+use super::agentbar;
 use super::chrome::{
-    Icon, LOGO_SPACE, RADIUS, draw_icon, draw_logo, icon_button, label, logo_image, medium,
+    self, Icon, LOGO_SPACE, RADIUS, draw_icon, draw_logo, icon_button, label, logo_image, medium,
 };
-use super::session::AgentStatus;
 use super::{
     Action, Content, MAC, Orion, Tab, default_shell, folder_name, plain_title, render, tab_label,
 };
@@ -17,31 +17,68 @@ use std::path::{Path, PathBuf};
 
 /// A tab row has two lines: the name and a detail.
 const TAB_ROW: f32 = 42.0;
+/// La fila de un agente tiene tres: quién es, qué se le pidió y cómo va.
+const TASK_ROW: f32 = TAB_ROW + LINE;
 /// The first line of a tab row is centered this far from its top.
 const TITLE_Y: f32 = 13.0;
 const DETAIL_Y: f32 = 29.0;
+/// Lo que baja cada línea de la anterior.
+const LINE: f32 = 16.0;
 /// Rows with a single line (saved projects, group names, the version).
 const ROW: f32 = 26.0;
 /// Where the text of a row starts, after its dot.
 const TEXT_X: f32 = 26.0;
+/// Una vuelta del destello de la fila de un agente que trabaja (la misma que la banda).
+const SWEEP: f32 = 1.6;
 
-/// The second line of a tab row: how its agent is doing or, without one, the last command
-/// (the name of the shell if nothing ran yet). A Grafo tab says how its load went.
-fn tab_detail(tab: &Tab) -> String {
-    let session = match (&tab.content, tab.focused()) {
-        (Content::Graph(graph), _) => return graph.detail(),
-        (_, Some(session)) => session,
-        (_, None) => return String::new(),
+/// La rama de un worktree sin el `orion/` de adelante: en la barra lateral, angosta, lo que
+/// importa es el nombre de la tarea.
+fn short_branch(branch: &str) -> &str {
+    branch.strip_prefix("orion/").unwrap_or(branch)
+}
+
+/// La última línea de una fila: cómo va su agente o, sin agente, el último comando (el nombre
+/// de la shell si todavía no corrió nada). Una pestaña Grafo dice cómo le fue a su carga.
+struct Detail {
+    /// El estado, con el color que le toca.
+    state: String,
+    color: Color32,
+    /// La rama de su worktree, si lo es: es lo que la separa de la terminal del repo.
+    branch: Option<String>,
+    /// Su agente está trabajando: un destello recorre lo que se le pidió.
+    working: bool,
+}
+
+fn tab_detail(tab: &Tab) -> Detail {
+    let quiet = |state: String| Detail {
+        state,
+        color: theme().muted(),
+        branch: None,
+        working: false,
     };
-    match tab.agent_status() {
-        Some(AgentStatus::Running) => "En ejecución".into(),
-        Some(AgentStatus::Done(Some(code))) if code != 0 => format!("Falló (código {code})"),
-        Some(AgentStatus::Done(_)) => "Terminó".into(),
-        // `Starting` says little: shells without blocks (cmd, WSL) never leave it.
-        Some(AgentStatus::Starting) | None => session
-            .last_command()
-            .unwrap_or(SHELLS[session.kind].name)
-            .to_string(),
+    let session = match (&tab.content, tab.focused()) {
+        (Content::Graph(graph), _) => return quiet(graph.detail()),
+        (_, Some(session)) => session,
+        (_, None) => return quiet(String::new()),
+    };
+    // Un agente corre como un solo comando hasta que escribes `/exit`: las marcas de la shell
+    // no dicen si está trabajando, si te pide algo o si ya contestó (`Tab::agent_activity`).
+    let activity = tab.agent_activity();
+    let (state, color) = match tab.shown_status() {
+        Some(status) => agentbar::status_label(status, activity),
+        None => (
+            session
+                .last_command()
+                .unwrap_or(SHELLS[session.kind].name)
+                .to_string(),
+            theme().muted(),
+        ),
+    };
+    Detail {
+        state,
+        color,
+        branch: tab.branch.as_deref().map(|b| short_branch(b).to_string()),
+        working: activity == Some(agentbar::Activity::Working),
     }
 }
 
@@ -135,6 +172,15 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<He
 }
 
 impl Orion {
+    /// Cuántos agentes de ese repo están trabajando ahora (los que ya contestaron no cuentan:
+    /// lo que el título del grupo dice es cuánto hay en marcha).
+    fn working_in(&self, repo: Option<&Path>) -> usize {
+        (self.tabs.iter())
+            .filter(|tab| tab.repo.as_deref() == repo)
+            .filter(|tab| tab.agent_activity() == Some(agentbar::Activity::Working))
+            .count()
+    }
+
     pub(super) fn tab_sidebar(&self, ui: &mut egui::Ui) -> Option<Action> {
         // Hidden: the panel is not drawn and the terminal uses the full width.
         if self.sidebar_hidden {
@@ -295,17 +341,32 @@ impl Orion {
     fn tab_rows(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         let has_repos = self.tabs.iter().any(|t| t.repo.is_some());
         let mut shown: Option<Option<&PathBuf>> = None;
+        // Si ya se puso el rótulo de las ramas de este repo (`tab_order` las deja al final).
+        let mut branches = false;
         for (place, i) in self.tab_order().into_iter().enumerate() {
             let tab = &self.tabs[i];
             if has_repos && shown != Some(tab.repo.as_ref()) {
                 let name = tab.repo.as_deref().map_or("Terminales".into(), folder_name);
-                if let Some(buttons) = group_header(ui, &name, tab.repo.as_deref()) {
+                // En el título del grupo, cuántos agentes de ese repo están trabajando ahora.
+                let working = self.working_in(tab.repo.as_deref());
+                let title = match working {
+                    0 => name.clone(),
+                    1 => format!("{name}  ·  1 trabajando"),
+                    n => format!("{name}  ·  {n} trabajando"),
+                };
+                if let Some(buttons) = group_header(ui, &title, tab.repo.as_deref()) {
                     self.repo_menu(&buttons.plus, i, &name, action);
                     if buttons.graph.clicked() {
                         *action = Some(Action::Graph(i));
                     }
                 }
-                shown = Some(tab.repo.as_ref());
+                (shown, branches) = (Some(tab.repo.as_ref()), false);
+            }
+            // Dentro de un repo, sus ramas van bajo su propio rótulo: arriba queda la terminal
+            // del repo (la «padre»), abajo los agentes, cada uno en la suya.
+            if tab.worktree.is_some() && !branches {
+                branches = true;
+                group_header(ui, "Ramas de agentes", None);
             }
             self.tab_row(ui, i, place, action);
         }
@@ -352,7 +413,10 @@ impl Orion {
         let tab = &self.tabs[i];
         // With splits, the row shows the focused pane (a Grafo tab has none).
         let session = tab.focused();
-        let size = vec2(ui.available_width(), TAB_ROW);
+        // Lo que se le pidió al agente va en su propia línea: en la del nombre no se lee.
+        let task = tab.task_line();
+        let height = if task.is_some() { TASK_ROW } else { TAB_ROW };
+        let size = vec2(ui.available_width(), height);
         let (rect, row) = ui.allocate_exact_size(size, Sense::click());
         let close_rect = side_button(rect, TITLE_Y);
         let hovered = row.hovered() || ui.rect_contains_pointer(close_rect);
@@ -422,11 +486,45 @@ impl Orion {
             title_line.min.x += LOGO_SPACE;
             title = plain_title(&title).to_string();
         }
-        let title = tab_label(tab.agent.as_deref(), &title);
+        // Una pestaña de agente dice arriba solo quién trabaja (el agente, o su modelo en las de
+        // un plan): la carpeta ya está en su grupo y la tarea, en su propia línea.
+        let title = match tab.who() {
+            Some(who) => who,
+            None => tab_label(tab.agent.as_deref(), &title),
+        };
         label(painter, title_line, title, font, color);
-        let detail = line(DETAIL_Y, rect.max.x - 10.0);
+
+        let detail = tab_detail(tab);
+        let mut y = DETAIL_Y;
+        if let Some(task) = &task {
+            let at = line(y, rect.max.x - 10.0);
+            let font = FontId::proportional(12.0);
+            if detail.working {
+                // El mismo destello que la banda del panel: mientras se mueve, el agente sigue.
+                let phase = chrome::sweep(ui.input(|i| i.time), SWEEP);
+                let (color, glow) = (theme().secondary(), theme().fg);
+                chrome::shimmer(painter, at, task, font, color, glow, phase);
+                ui.ctx().request_repaint_after(agentbar::FRAME);
+            } else {
+                label(painter, at, task, font, theme().secondary());
+            }
+            y += LINE;
+        }
+        // Abajo el estado, con su color, y después la rama.
         let font = FontId::proportional(11.5);
-        label(painter, detail, tab_detail(tab), font, theme().muted());
+        let at = line(y, rect.max.x - 10.0);
+        let used = label(painter, at, &detail.state, font.clone(), detail.color);
+        if let Some(branch) = &detail.branch {
+            let rest = Rect::from_x_y_ranges(at.min.x + used + 6.0..=at.max.x, at.y_range());
+            label(painter, rest, format!("· {branch}"), font, theme().muted());
+        }
+        // Una pestaña de worktree lleva una barra del acento al costado: se ve de un vistazo
+        // cuáles filas son ramas de agentes y cuál es la terminal del repo.
+        if tab.worktree.is_some() {
+            let bar =
+                Rect::from_min_size(rect.min + vec2(0.0, 5.0), vec2(2.5, rect.height() - 10.0));
+            ui.painter().rect_filled(bar, 1.25, theme().accent());
+        }
 
         if hovered {
             let close = icon_button(ui, close_rect, row.id.with("cerrar"), Icon::Close);
@@ -566,6 +664,15 @@ impl Orion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_branch_shows_without_its_orion_prefix() {
+        assert_eq!(
+            short_branch("orion/arreglar-el-test-1"),
+            "arreglar-el-test-1"
+        );
+        assert_eq!(short_branch("main"), "main");
+    }
 
     #[test]
     fn only_the_first_nine_tabs_have_a_shortcut() {

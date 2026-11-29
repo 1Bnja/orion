@@ -23,6 +23,7 @@ macro_rules! keys {
     };
 }
 
+mod agentbar;
 mod chrome;
 mod graph;
 mod graph_actions;
@@ -86,6 +87,18 @@ struct Tab {
     agent_command: Option<String>,
     /// La carpeta del worktree si la pestaña nació en uno (para no limpiarlo mientras se usa).
     worktree: Option<PathBuf>,
+    /// La rama de ese worktree, anotada al crearlo: la banda y la barra lateral la muestran sin
+    /// volver a preguntarle a git en cada frame.
+    branch: Option<String>,
+    /// El resumen de lo que se le pidió al agente (el título de su subtarea del plan).
+    task: Option<String>,
+    /// El modelo con que corre, en limpio ("Opus 5.5"); solo lo traen los del orquestador.
+    model: Option<String>,
+    /// Desde cuándo trabaja su agente.
+    started: Option<Instant>,
+    /// Lo último que el agente puso de título a su terminal («Responder al mensaje de…»): se
+    /// guarda para seguir mostrándolo cuando cierre y la shell vuelva a titular con la carpeta.
+    titled: Option<String>,
     /// El `id` del panel donde Orion escribió el agente (con splits el foco cambia); su
     /// `Session::agent` dice cómo va. None = pestaña que no es de agente.
     agent_run: Option<u64>,
@@ -117,6 +130,11 @@ impl Tab {
             agent: None,
             agent_command: None,
             worktree: None,
+            branch: None,
+            task: None,
+            model: None,
+            started: None,
+            titled: None,
             agent_run: None,
             agent_notified: false,
             repo_cwd: None,
@@ -160,7 +178,11 @@ impl Tab {
 
     /// El logo del agente de esta pestaña (ver `agent_logo`).
     fn logo(&self) -> Option<Logo> {
-        let session = self.focused()?;
+        self.pane_logo(self.focused()?)
+    }
+
+    /// El logo que le toca a un panel suyo (ver `agent_logo`).
+    fn pane_logo(&self, session: &Session) -> Option<Logo> {
         let running = matches!(session.activity(), Some(Status::Running(_)))
             .then(|| session.last_command())
             .flatten();
@@ -173,6 +195,177 @@ impl Tab {
         let pane = self.agent_run?;
         Some(self.panes()?.get(pane)?.agent?.status)
     }
+
+    /// Quién trabaja en la pestaña, para la primera línea de su fila y de su banda. Las
+    /// pestañas de un plan se llaman como su subtarea, que ya se muestra aparte: ahí el que
+    /// trabaja es el modelo.
+    fn who(&self) -> Option<String> {
+        let agent = self.agent.clone();
+        let named_after_task = agent
+            .as_deref()
+            .is_some_and(|a| self.task.as_deref() == Some(a));
+        if named_after_task {
+            self.model.clone().or(agent)
+        } else {
+            agent
+        }
+    }
+
+    /// Lo que se le pidió al agente, en palabras: el título de su subtarea del plan o, si lo
+    /// abriste a mano, lo último que el agente puso de título a su terminal.
+    fn task_line(&self) -> Option<String> {
+        self.task.clone().or_else(|| self.titled.clone())
+    }
+
+    /// Anota el título del agente si dice en qué anda (ver `says_what_it_does`).
+    fn remember_title(&mut self) {
+        // Solo mientras el agente corre: antes y después, el título es el de la shell.
+        if self.agent_activity().is_none() {
+            return;
+        }
+        let Some(session) = self.focused() else {
+            return;
+        };
+        let (raw, cwd) = (session.title(), session.cwd.clone());
+        let title = without_folder(plain_title(&raw), cwd.as_deref()).to_string();
+        if says_what_it_does(&title, self.agent.as_deref(), cwd.as_deref()) {
+            self.titled = Some(title);
+        }
+    }
+
+    /// Qué está haciendo el agente de la pestaña, si sigue abierto (ver `agentbar::Activity`).
+    /// None si la pestaña no es de agente o el suyo ya terminó.
+    /// Primero se mira si te pide algo: un diálogo de permiso queda en pantalla aunque el
+    /// programa se siga redibujando.
+    fn agent_activity(&self) -> Option<agentbar::Activity> {
+        let session = self.panes()?.get(self.agent_run?)?;
+        let live = matches!(
+            self.shown_status()?,
+            AgentStatus::Starting | AgentStatus::Running
+        );
+        if !live {
+            return None;
+        }
+        Some(if session.asks_for_action() {
+            agentbar::Activity::Asking
+        } else if session.busy() {
+            agentbar::Activity::Working
+        } else {
+            agentbar::Activity::Answered
+        })
+    }
+
+    /// Cómo va el agente, tal como se muestra. Mientras corre es lo que dicen las marcas; una
+    /// vez que terminó, manda el último comando de su panel: si lo volviste a lanzar a mano (u
+    /// otro programa), se ve en marcha, y no «Falló» por cómo salió el primero. El orquestador
+    /// sigue mirando `agent_status`, que ya no cambia después de terminar.
+    fn shown_status(&self) -> Option<AgentStatus> {
+        let session = self.panes()?.get(self.agent_run?)?;
+        let status = session.agent?.status;
+        if !matches!(status, AgentStatus::Done(_)) {
+            return Some(status);
+        }
+        Some(match session.activity() {
+            Some(Status::Running(_)) => AgentStatus::Running,
+            Some(Status::Done(code, _)) => AgentStatus::Done(code),
+            _ => status,
+        })
+    }
+
+    /// La banda que va arriba del panel `pane`: de dónde salió (la carpeta del repo o la rama de
+    /// su worktree) y, si el agente corre ahí, con qué modelo, qué se le pidió y cómo va.
+    /// `project` es si en su repo hay algún agente abierto. Una pestaña de agente siempre la
+    /// lleva; una terminal, solo si es la del repo donde trabajan los agentes (la «padre»), que
+    /// hay que poder distinguir de sus ramas. En las demás, la franja solo le quitaría filas.
+    fn band(&self, pane: u64, project: bool) -> Option<agentbar::Band> {
+        if self.agent.is_none() && !(project && self.repo.is_some()) {
+            return None;
+        }
+        let session = self.panes()?.get(pane)?;
+        let folder = self.repo.as_deref().or(session.cwd.as_deref());
+        let place = match (&self.worktree, &self.branch) {
+            (Some(_), Some(branch)) => agentbar::Place::Worktree(branch.clone()),
+            (Some(path), None) => agentbar::Place::Worktree(folder_name(path)),
+            (None, _) => agentbar::Place::Parent(folder.map(folder_name).unwrap_or_default()),
+        };
+        // El agente corre en un solo panel: los demás son terminales en la misma carpeta.
+        let mine = self.agent_run == Some(pane);
+        let status = mine.then(|| self.shown_status()).flatten();
+        let working = matches!(status, Some(AgentStatus::Starting | AgentStatus::Running));
+        let who = mine.then(|| self.who()).flatten();
+        Some(agentbar::Band {
+            place,
+            logo: mine.then(|| self.pane_logo(session)).flatten(),
+            // El modelo, salvo que ya sea el nombre que se muestra (ver `who`).
+            model: (self.model.clone()).filter(|model| mine && Some(model) != who.as_ref()),
+            summary: mine.then(|| self.task_line()).flatten(),
+            agent: who,
+            status,
+            activity: mine.then(|| self.agent_activity()).flatten(),
+            since: working.then(|| self.started.map(|t| t.elapsed())).flatten(),
+        })
+    }
+}
+
+/// Los títulos que pone una shell sola, sin nada corriendo: no son la tarea de nadie.
+const SHELL_NAMES: [&str; 9] = [
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "nu",
+    "pwsh",
+    "powershell",
+    "cmd",
+    "wsl",
+];
+
+/// Si el título que puso un programa cuenta en qué anda. Los agentes ponen ahí lo que están
+/// haciendo («Responder al mensaje de…»); una shell pone la carpeta, y el agente, su nombre:
+/// eso ya se ve en la fila, así que no es noticia.
+fn says_what_it_does(title: &str, agent: Option<&str>, cwd: Option<&std::path::Path>) -> bool {
+    let title = title.trim();
+    let path = title.starts_with('~') || title.contains(std::path::MAIN_SEPARATOR);
+    if title.is_empty() || path {
+        return false;
+    }
+    // El nombre de una shell es lo que queda de título cuando no corre nada.
+    let lower = title.to_lowercase();
+    if SHELL_NAMES.contains(&lower.trim_end_matches(".exe")) {
+        return false;
+    }
+    // Que lo nombre alcanza: varios lo escriben con un símbolo que gira delante («◐ Codex»).
+    let names_agent = agent.is_some_and(|a| lower.contains(&a.to_lowercase()));
+    let is_folder = (cwd.map(folder_name)).is_some_and(|folder| folder.eq_ignore_ascii_case(title));
+    !names_agent && !is_folder
+}
+
+/// El título de un agente sin la carpeta que algunos le pegan detrás («Saluda al usuario |
+/// josedh»): en la fila la carpeta ya está en el nombre de su grupo.
+fn without_folder<'a>(title: &'a str, cwd: Option<&std::path::Path>) -> &'a str {
+    let Some(folder) = cwd.map(folder_name) else {
+        return title;
+    };
+    match title.rsplit_once('|') {
+        Some((task, tail)) if tail.trim().eq_ignore_ascii_case(&folder) => task.trim(),
+        _ => title,
+    }
+}
+
+/// Si una fila de una terminal dice algo: no solo blancos ni dibujo de cajas.
+fn meaningful_row(row: &str) -> bool {
+    row.chars()
+        .any(|c| !c.is_whitespace() && !('\u{2500}'..='\u{257F}').contains(&c))
+}
+
+/// La última fila con texto de una terminal: lo que su agente muestra ahora mismo.
+fn last_row(session: &Session) -> Option<String> {
+    let rows = crate::grid::visible_rows(&session.term);
+    rows.iter().rev().find_map(|row| {
+        let cells = row.iter().filter(|c| !crate::grid::is_spacer(c));
+        let text: String = cells.map(|c| c.c).collect();
+        meaningful_row(&text).then(|| text.trim_end().to_string())
+    })
 }
 
 pub(crate) struct Orion {
@@ -366,7 +559,7 @@ impl AgentChoice {
 
 /// El orden en que la barra lateral muestra las pestañas, dado el repo de cada una: los repos en el
 /// orden en que aparecen y, al final, las terminales sueltas. Dentro de un grupo, el orden de apertura.
-fn grouped_order(repos: &[Option<&PathBuf>]) -> Vec<usize> {
+fn grouped_order(repos: &[Option<&PathBuf>], worktrees: &[bool]) -> Vec<usize> {
     let mut firsts: Vec<&PathBuf> = Vec::new();
     for r in repos.iter().flatten() {
         if !firsts.contains(r) {
@@ -374,10 +567,12 @@ fn grouped_order(repos: &[Option<&PathBuf>]) -> Vec<usize> {
         }
     }
     let mut order: Vec<usize> = (0..repos.len()).collect();
+    // Estable: dentro de un repo se conserva el orden en que se abrieron.
     order.sort_by_key(|&i| {
-        repos[i]
+        let group = repos[i]
             .and_then(|r| firsts.iter().position(|x| *x == r))
-            .unwrap_or(usize::MAX)
+            .unwrap_or(usize::MAX);
+        (group, u8::from(worktrees.get(i).copied().unwrap_or(false)))
     });
     order
 }
@@ -402,7 +597,10 @@ fn agent_logo(running: Option<&str>, launched: Option<&str>, title: &str) -> Opt
 /// El título sin el símbolo de estado que algunos agentes ponen delante (el "✳" de Claude Code
 /// o un indicador giratorio): junto al logo sería un segundo ícono.
 fn plain_title(title: &str) -> &str {
-    let glyph = |c: char| "✳✢✶✻✽∗·✦◇\u{fe0f}".contains(c) || ('\u{2800}'..='\u{28ff}').contains(&c);
+    let glyph = |c: char| {
+        // Los símbolos que ponen delante, incluidos los que giran (Claude Code, Codex).
+        "✳✢✶✻✽∗·✦◇◐◓◑◒◴◷◶◵◰◳◲◱\u{fe0f}".contains(c) || ('\u{2800}'..='\u{28ff}').contains(&c)
+    };
     let rest = title.trim_start_matches(glyph).trim_start();
     if rest.is_empty() { title } else { rest }
 }
@@ -416,16 +614,21 @@ fn tab_label(agent: Option<&str>, title: &str) -> String {
     }
 }
 
-/// La carpeta en que hay que volver a buscar el repo de una pestaña, si hace falta: solo las
-/// terminales sin worktree ni agente siguen su cwd, y solo cuando cambió desde la última vez
-/// (`checked`), para no llamar a git cada frame.
+/// La carpeta en que hay que volver a buscar el repo de una pestaña, si hace falta: las
+/// terminales sueltas siguen su cwd, y solo cuando cambió desde la última vez (`checked`), para
+/// no llamar a git cada frame. Un worktree tiene repo fijo (el suyo no es el repo, es su rama),
+/// y un agente también, salvo que todavía no tenga ninguno (`known`): se abrió desde una pestaña
+/// que aún no decía en qué carpeta estaba, y sin esto quedaría fuera del grupo de su repo para
+/// siempre.
 fn repo_to_check<'a>(
     worktree: bool,
     agent: bool,
+    known: bool,
     cwd: Option<&'a std::path::Path>,
     checked: Option<&std::path::Path>,
 ) -> Option<&'a std::path::Path> {
-    cwd.filter(|&c| !worktree && !agent && checked != Some(c))
+    let fixed = worktree || (agent && known);
+    cwd.filter(|&c| !fixed && checked != Some(c))
 }
 
 /// Una ruta en una forma que sirva para compararla (git usa `/`, Windows `\`, y no distingue mayúsculas).
@@ -502,7 +705,8 @@ impl Orion {
     /// Los índices de `tabs` en el orden en que los muestra la barra lateral (y en que se navega).
     fn tab_order(&self) -> Vec<usize> {
         let repos: Vec<Option<&PathBuf>> = self.tabs.iter().map(|t| t.repo.as_ref()).collect();
-        grouped_order(&repos)
+        let worktrees: Vec<bool> = self.tabs.iter().map(|t| t.worktree.is_some()).collect();
+        grouped_order(&repos, &worktrees)
     }
 
     /// La pestaña `by` lugares después de la activa, en el orden de la barra (con vuelta).
@@ -664,6 +868,11 @@ impl Orion {
         tab.agent = agent.then(|| name.to_string());
         tab.agent_command = agent.then_some(command);
         tab.worktree = if worktree { dir.clone() } else { None };
+        tab.branch = tab
+            .worktree
+            .as_deref()
+            .and_then(crate::agents::worktree_branch);
+        tab.started = agent.then(Instant::now);
         tab.agent_run = agent.then_some(tab.focus);
         true
     }
@@ -1269,6 +1478,25 @@ impl Orion {
             || self.orchestrate.open
             || self.project.open
             || self.review.is_some());
+        // Las bandas se arman antes de tomar la pestaña para dibujar: necesitan leerla entera
+        // (su repo, su rama, su agente) y adentro del bucle solo queda prestado un panel.
+        let (bands, worktree) = {
+            let tab = &self.tabs[self.active];
+            // Si en este repo hay agentes: solo entonces la terminal del repo lleva banda, para
+            // que se vea cuál es la «padre» y cuáles son las ramas.
+            let project = tab.repo.as_deref().is_some_and(|repo| {
+                (self.tabs.iter()).any(|t| t.repo.as_deref() == Some(repo) && t.agent.is_some())
+            });
+            let ids: Vec<u64> = tab
+                .panes()
+                .map(|panes| panes.leaves().iter().map(|s| s.id).collect())
+                .unwrap_or_default();
+            let bands: Vec<(u64, agentbar::Band)> = ids
+                .into_iter()
+                .filter_map(|id| Some((id, tab.band(id, project)?)))
+                .collect();
+            (bands, tab.worktree.is_some())
+        };
         let tab = &mut self.tabs[self.active];
         tab.rects.clear();
         let panes = match &mut tab.content {
@@ -1314,10 +1542,18 @@ impl Orion {
             let Some(session) = panes.get_mut(id) else {
                 continue;
             };
+            // Arriba, la banda del agente; la terminal se queda con el resto del panel.
+            let band = bands.iter().find(|(pane, _)| *pane == id).map(|(_, b)| b);
+            let head = band.map_or(0.0, |band| band.height(rect.height()));
+            let terminal = rect.with_min_y(rect.min.y + head);
             // Cada panel dibuja en su pedazo; id_salt separa los ids de egui de un panel y otro.
-            let mut pane_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(id));
+            let mut pane_ui = ui.new_child(egui::UiBuilder::new().max_rect(terminal).id_salt(id));
             let active = id == tab.focus;
             open_menu |= session.draw(&mut pane_ui, &self.settings.font, menu_open, active);
+            if let Some(band) = band.filter(|_| head > 0.0) {
+                let strip = rect.with_max_y(rect.min.y + head);
+                agentbar::draw(ui, strip, band, PANE_RADIUS, id);
+            }
             if several && !active {
                 // Los paneles sin foco, un poco más oscuros: se ve dónde vas a escribir.
                 let dim = egui::Color32::from_black_alpha(if theme().is_light() { 16 } else { 60 });
@@ -1325,10 +1561,14 @@ impl Orion {
             }
             // A thin border. It takes the accent on the pane that asks for attention and,
             // with several panes, a softer accent on the one that has the focus.
+            // Un panel de worktree lo lleva teñido del acento, como su banda: no se confunde
+            // con la terminal del repo.
             let stroke = if session.attention.is_some() {
                 egui::Stroke::new(2.0, theme().accent())
             } else if several && active {
                 egui::Stroke::new(1.0, theme().accent().gamma_multiply(0.6))
+            } else if worktree {
+                egui::Stroke::new(1.0, theme().accent().gamma_multiply(0.4))
             } else {
                 egui::Stroke::new(1.0, theme().line())
             };
@@ -1473,11 +1713,15 @@ impl eframe::App for Orion {
         // Una terminal suelta que hizo cd a un repo pasa a agruparse bajo él (y al revés).
         // git responde desde un hilo: arrancarlo en el de la ventana se nota en cada `cd`.
         for tab in &mut self.tabs {
+            tab.remember_title();
             if let Some(rx) = &tab.repo_check {
                 match rx.try_recv() {
                     Ok(repo) => {
-                        // Entretanto la pestaña pudo pasar a ser de un agente: su repo es fijo.
-                        if tab.worktree.is_none() && tab.agent.is_none() {
+                        // Entretanto la pestaña pudo pasar a ser de un agente: su repo es fijo,
+                        // salvo que no tenga ninguno (entonces este es el primero que se sabe).
+                        let fixed =
+                            tab.worktree.is_some() || (tab.agent.is_some() && tab.repo.is_some());
+                        if !fixed {
                             tab.repo = repo;
                         }
                         tab.repo_check = None;
@@ -1489,7 +1733,8 @@ impl eframe::App for Orion {
             let cwd = tab.focused().and_then(|s| s.cwd.as_deref());
             let worktree = tab.worktree.is_some();
             let agent = tab.agent.is_some();
-            if let Some(cwd) = repo_to_check(worktree, agent, cwd, tab.repo_cwd.as_deref()) {
+            let known = tab.repo.is_some();
+            if let Some(cwd) = repo_to_check(worktree, agent, known, cwd, tab.repo_cwd.as_deref()) {
                 let cwd = cwd.to_path_buf();
                 tab.repo_cwd = Some(cwd.clone());
                 let (tx, rx) = mpsc::channel();
@@ -1675,28 +1920,82 @@ mod tests {
         let (a, b) = (PathBuf::from("/a"), PathBuf::from("/b"));
         // abiertas: terminal, a, b, a, terminal
         let repos = [None, Some(&a), Some(&b), Some(&a), None];
-        assert_eq!(grouped_order(&repos), vec![1, 3, 2, 0, 4]);
-        assert_eq!(grouped_order(&[None, None]), vec![0, 1]);
+        let plain = [false; 5];
+        assert_eq!(grouped_order(&repos, &plain), vec![1, 3, 2, 0, 4]);
+        assert_eq!(grouped_order(&[None, None], &[false, false]), vec![0, 1]);
+    }
+
+    #[test]
+    fn inside_a_repo_the_agent_branches_go_after_its_terminals() {
+        let a = PathBuf::from("/a");
+        // abiertas: una rama de agente, la terminal del repo, otra rama.
+        let repos = [Some(&a), Some(&a), Some(&a)];
+        assert_eq!(
+            grouped_order(&repos, &[true, false, true]),
+            vec![1, 0, 2],
+            "primero la terminal del repo y después sus ramas, en el orden en que se abrieron"
+        );
     }
 
     #[test]
     fn only_loose_terminals_follow_their_cwd_to_a_repo() {
         let (a, b) = (PathBuf::from("/a"), PathBuf::from("/b"));
-        let check = |worktree, agent, cwd: Option<&PathBuf>, checked: Option<&PathBuf>| {
+        let check = |worktree, agent, known, cwd: Option<&PathBuf>, checked: Option<&PathBuf>| {
             repo_to_check(
                 worktree,
                 agent,
+                known,
                 cwd.map(|p| p.as_path()),
                 checked.map(|p| p.as_path()),
             )
             .map(PathBuf::from)
         };
-        assert_eq!(check(false, false, Some(&a), None), Some(a.clone())); // primer cwd
-        assert_eq!(check(false, false, Some(&b), Some(&a)), Some(b.clone())); // hizo cd
-        assert_eq!(check(false, false, Some(&a), Some(&a)), None); // mismo cwd: sin git
-        assert_eq!(check(false, false, None, Some(&a)), None); // la shell no avisa cwd
-        assert_eq!(check(true, false, Some(&b), Some(&a)), None); // worktree: fijo
-        assert_eq!(check(false, true, Some(&b), Some(&a)), None); // agente: fijo
+        let loose = |cwd, checked| check(false, false, false, cwd, checked);
+        assert_eq!(loose(Some(&a), None), Some(a.clone())); // primer cwd
+        assert_eq!(loose(Some(&b), Some(&a)), Some(b.clone())); // hizo cd
+        assert_eq!(loose(Some(&a), Some(&a)), None); // mismo cwd: sin git
+        assert_eq!(loose(None, Some(&a)), None); // la shell no avisa cwd
+        assert_eq!(check(true, false, true, Some(&b), Some(&a)), None); // worktree: fijo
+        assert_eq!(check(true, false, false, Some(&b), Some(&a)), None); // y aunque no se sepa
+        assert_eq!(check(false, true, true, Some(&b), Some(&a)), None); // agente con repo: fijo
+        // Un agente que nació sin repo (se abrió sin saber la carpeta) lo busca una vez.
+        assert_eq!(check(false, true, false, Some(&b), None), Some(b.clone()));
+    }
+
+    #[test]
+    fn a_title_that_says_what_the_agent_is_doing() {
+        let home = PathBuf::from("/Users/ana/code");
+        let cwd = Some(home.as_path());
+        let says = |title| says_what_it_does(title, Some("Codex"), cwd);
+        assert!(says("Responder al mensaje de Ana")); // lo que puso el agente
+        assert!(!says("Codex")); // su nombre: ya está en la fila
+        assert!(!says("codex")); // igual, aunque cambie la caja
+        assert!(!says("◐ Codex")); // y aunque le pongan el símbolo que gira
+        assert!(!says("code")); // la carpeta: tampoco es noticia
+        assert!(!says("~/code/orion")); // ni una ruta
+        assert!(!says("  ")); // ni nada
+        assert!(!says("zsh")); // ni el nombre de la shell
+        assert!(!says("pwsh.exe"));
+    }
+
+    #[test]
+    fn the_agent_title_drops_the_folder_it_carries_behind() {
+        let dir = PathBuf::from("/Users/ana/code");
+        let cwd = Some(dir.as_path());
+        let title = "Saluda al usuario | code";
+        assert_eq!(without_folder(title, cwd), "Saluda al usuario");
+        // Solo si lo de atrás es la carpeta: una barra en medio de la tarea no se toca.
+        assert_eq!(without_folder("Arregla a | b", cwd), "Arregla a | b");
+        assert_eq!(without_folder("Saluda | code", None), "Saluda | code");
+    }
+
+    #[test]
+    fn rows_with_only_blanks_or_box_drawing_say_nothing() {
+        assert!(!meaningful_row(""));
+        assert!(!meaningful_row("    "));
+        assert!(!meaningful_row("  ─│┌┐  "));
+        assert!(meaningful_row("│ Leyendo src/app.rs │"));
+        assert!(meaningful_row("cargo test"));
     }
 
     #[test]

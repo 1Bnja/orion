@@ -36,7 +36,8 @@ tocarlo, es la documentación real.
   vibrancy), [`icon.rs`](src/icon.rs), [`logo.rs`](src/logo.rs).
 - **Estado**: [`app.rs`](src/app.rs) (pestañas y el frame), [`config.rs`](src/config.rs)
   (`config.toml`, `projects.json`, `window.json`).
-- **La interfaz**, en [`src/app/`](src/app): `titlebar`, `sidebar`, `chrome`, `home`, `panes`,
+- **La interfaz**, en [`src/app/`](src/app): `titlebar`, `sidebar`, `agentbar` (la banda que
+  separa la terminal del repo de las ramas de los agentes), `chrome`, `home`, `panes`,
   `session`, `render`, `settings` (+ `settings_agents`, `menu`, `macmenu`), `palette`,
   `overlay` (base de las ventanas flotantes), `project`, `review`.
 - **Agentes**: [`agents.rs`](src/agents.rs) (perfiles, worktrees, el catálogo `PROVIDERS`),
@@ -88,6 +89,7 @@ Lo escribe Orion y se pone al día desde la paleta («Actualizar el mapa del pro
 **scripts**
 
 - `icon-png.ps1` — Arma assets/orion.png (el ícono que muestra el README) a partir del render de src/icon.rs
+- `logo-svg.py` — Convierte el SVG de un logo al formato que lee Orion (src/logo.rs): un solo <path> blanco en un viewBox de 24×24, hecho solo de rectas…
 - `package-linux.sh` — Arma Orion para Linux: target/dist/orion-<versión>-linux-x64.tar.gz (+ su SHA256)
 - `package-macos.sh` — Arma la app de Orion para macOS: target/dist/orion-<versión>-macos.zip (+ su SHA256)
 - `package.ps1` — Arma el zip portable de Orion: target\dist\orion-<versión>-windows-x64.zip (+ su SHA256)
@@ -120,6 +122,7 @@ Lo escribe Orion y se pone al día desde la paleta («Actualizar el mapa del pro
 
 **src/app**
 
+- `agentbar.rs` — La banda del agente: una franja arriba de cada panel de agente (y de la terminal de un repo donde trabajan agentes), para que de un vistazo…
 - `chrome.rs` — Small pieces shared by Orion's own UI (the title bar and the sidebar): icons and text
 - `graph.rs` — La vista "Grafo" (solo lectura): las ramas y los commits del repo, uno por fila, con las refs a la izquierda y, junto a ellas, las líneas…
 - `graph_actions.rs` — Las acciones de git de la pestaña Grafo: la barra de arriba, el panel de commit (WIP), los menús de clic derecho, la franja de conflictos y…
