@@ -1413,10 +1413,12 @@ mod tests {
                 .map(|(_, p)| *p)
         }
 
+        /// Hasta que `done` se cumple y no queda una operación en curso: si el próximo clic
+        /// llegara mientras git sigue trabajando, Orion lo ignoraría (así fallaba en CI).
         fn wait(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
             for _ in 0..1500 {
                 self.frame(Vec::new());
-                if done(self) {
+                if done(self) && !self.tab.busy() {
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));

@@ -3,8 +3,9 @@
 //! Si una subtarea necesita el código de otra (`after`), espera a que esa termine con commit y
 //! arranca desde su rama: el plan avanza por rondas.
 //!
-//! Planifica `claude -p` (Claude Code sin ventana, con tu misma sesión: sin API key ni librerías de red),
-//! con un esquema JSON para que la respuesta venga validada. Solo puede leer el repo: no edita nada.
+//! Planifica un CLI sin ventana, con tu misma sesión (sin API key ni librerías de red): `claude -p`
+//! con un esquema JSON para que la respuesta venga validada, o Gemini/Codex/Qwen con el esquema en
+//! las instrucciones. Solo pueden leer el repo: no editan nada.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -26,6 +27,76 @@ const CLAUDE: [(&str, &str); 3] = [
         "Cambios simples: renombrar, formatear y documentar",
     ),
 ];
+
+/// Quién puede armar el plan. La ventana ofrece solo los que tienen `binary` instalado.
+pub(crate) struct PlannerCli {
+    /// Para Claude, el modelo que se pasa a `--model`.
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) binary: &'static str,
+    pub(crate) about: &'static str,
+}
+
+// ponytail: los que no son Claude usan el modelo configurado en su propio CLI; agregar un `-m` por
+// modelo cuando alguien lo pida.
+pub(crate) const PLANNERS: [PlannerCli; 8] = [
+    PlannerCli {
+        id: "claude-opus-5-5",
+        name: "Opus 5.5",
+        binary: "claude",
+        about: "Recomendado. El mejor reparto en tareas grandes o con partes que dependen entre sí.",
+    },
+    PlannerCli {
+        id: "claude-sonnet-5-5",
+        name: "Sonnet 5.5",
+        binary: "claude",
+        about: "Más rápido y consume menos. Ideal para tareas acotadas.",
+    },
+    PlannerCli {
+        id: "claude-haiku-5-5",
+        name: "Haiku 5.5",
+        binary: "claude",
+        about: "El más económico. Úsalo cuando el reparto es evidente.",
+    },
+    PlannerCli {
+        id: "claude-fable-5-2",
+        name: "Fable 5.2",
+        binary: "claude",
+        about: "El más potente, para tareas muy complejas. Puede no estar incluido en tu plan.",
+    },
+    PlannerCli {
+        id: "gemini",
+        name: "Gemini",
+        binary: "gemini",
+        about: "Gemini CLI con tu cuenta de Google y el modelo que tenga configurado (modo plan: solo lectura).",
+    },
+    PlannerCli {
+        id: "codex",
+        name: "Codex",
+        binary: "codex",
+        about: "Codex de OpenAI con tu cuenta y el modelo que tenga configurado (sandbox de solo lectura).",
+    },
+    PlannerCli {
+        id: "qwen",
+        name: "Qwen",
+        binary: "qwen",
+        about: "Qwen Code con el modelo que tenga configurado (modo plan: solo lectura).",
+    },
+    PlannerCli {
+        id: "antigravity",
+        name: "Antigravity",
+        binary: "agy",
+        about: "Antigravity CLI de Google con el modelo que tenga configurado (modo plan: solo lectura).",
+    },
+];
+
+/// Los planificadores con su programa instalado, como índices en `PLANNERS`.
+pub(crate) fn planners() -> Vec<usize> {
+    use crate::agents::{Located, locate};
+    (0..PLANNERS.len())
+        .filter(|&i| matches!(locate(PLANNERS[i].binary), Some(Located::Ready(_))))
+        .collect()
+}
 
 /// Procedencia de la definición ganadora de un ejecutor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,8 +243,21 @@ fn read_map_first(map: &str) -> String {
     )
 }
 
-/// Las instrucciones para el planificador, con la tarea al final.
-fn instructions(task: &str, executors: &[Executor], map: Option<&str>) -> String {
+/// Las instrucciones para el planificador, con la tarea al final. `schema` va en el texto para los
+/// CLIs que no pueden hacerlo cumplir.
+fn instructions(
+    task: &str,
+    executors: &[Executor],
+    map: Option<&str>,
+    schema: Option<&str>,
+) -> String {
+    let answer = schema.map_or_else(String::new, |s| {
+        format!(
+            "Responde SOLO con un objeto JSON, sin texto ni bloques de código alrededor, que cumpla              este esquema:
+{s}
+"
+        )
+    });
     let models: Vec<String> = (executors.iter())
         .map(|e| format!("- {}: {}", e.id, e.use_for))
         .collect();
@@ -190,7 +274,7 @@ fn instructions(task: &str, executors: &[Executor], map: Option<&str>) -> String
          terminan, desde sus ramas. Úsalo solo cuando haga falta: cada `after` hace esperar.\n\
          Cada prompt tiene que pedirle al agente que, al terminar, haga commit de su trabajo en su rama.\n\
          {}Si conviene, la última subtarea puede ser una revisión del conjunto que dependa de las demás.\n\
-         Escribe títulos y prompts en el idioma de la tarea.\n\nTarea:\n{task}",
+         Escribe títulos y prompts en el idioma de la tarea.\n{answer}\nTarea:\n{task}",
         models.join("\n"),
         map.map_or_else(String::new, |m| {
             format!(
@@ -219,29 +303,64 @@ pub(crate) fn cancel(planner: &Planner) {
 pub(crate) fn plan(
     task: &str,
     dir: &Path,
-    model: &str,
+    planner_cli: &PlannerCli,
     planner: &Planner,
     catalog: &[Executor],
 ) -> Result<(Vec<Subtask>, Vec<String>), String> {
     let executors = installed(catalog);
-    let mut child = claude()?
+    let (schema, name) = (schema(&executors), planner_cli.name);
+    // Claude y Antigravity hacen cumplir el esquema y lo devuelven en `structured_output`.
+    let enforced = matches!(planner_cli.binary, "claude" | "agy");
+    let map = crate::project_map::find(dir);
+    let prompt = instructions(
+        task,
+        &executors,
+        map,
+        (!enforced).then_some(schema.as_str()),
+    );
+    let mut cmd = program(planner_cli)?;
+    match planner_cli.binary {
+        "claude" => cmd
+            .args(["-p", "--model", planner_cli.id, "--output-format", "json"])
+            .args(["--json-schema", &schema])
+            // Solo leer. Y sin MCP ni skills: cargarlos multiplica el contexto (y lo que cuesta) sin ayudar a planificar.
+            .args(["--tools", "Read,Glob,Grep", "--strict-mcp-config"])
+            .args(["--disable-slash-commands", "--no-session-persistence"]),
+        // `-` = el prompt llega por stdin; la respuesta final sale por stdout y el progreso por stderr.
+        "codex" => cmd.args(["exec", "--sandbox", "read-only", "-"]),
+        // agy no documenta leer el prompt por stdin: va como argumento. Es un binario nativo, sin
+        // shim .cmd, así que las comillas no pasan por cmd.
+        "agy" => cmd
+            .args(["--mode", "plan", "--output-format", "json"])
+            .args([
+                "--json-schema",
+                &schema,
+                "--disable-slash-commands",
+                "-p",
+                &prompt,
+            ]),
+        // Gemini y Qwen (su fork): `-p` es headless y se suma a lo que llega por stdin.
+        _ => cmd.args(["--approval-mode", "plan", "-p", "Responde"]),
+    };
+    let by_stdin = planner_cli.binary != "agy";
+    let mut child = cmd
         .current_dir(dir)
-        .args(["-p", "--model", model, "--output-format", "json"])
-        .args(["--json-schema", &schema(&executors)])
-        // Solo leer. Y sin MCP ni skills: cargarlos multiplica el contexto (y lo que cuesta) sin ayudar a planificar.
-        .args(["--tools", "Read,Glob,Grep", "--strict-mcp-config"])
-        .args(["--disable-slash-commands", "--no-session-persistence"])
-        .stdin(Stdio::piped())
+        .stdin(if by_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("no pude abrir Claude Code ({e})"))?;
-    // La tarea va por stdin: en Windows, claude.cmd tiene reglas de comillas delicadas para los argumentos.
-    let mut stdin = child.stdin.take().expect("stdin es piped");
-    stdin
-        .write_all(instructions(task, &executors, crate::project_map::find(dir)).as_bytes())
-        .map_err(|e| e.to_string())?;
-    drop(stdin); // cerrarlo: así claude sabe que el prompt terminó
+        .map_err(|e| format!("no pude abrir {name} ({e})"))?;
+    // La tarea va por stdin: en Windows, los shims .cmd tienen reglas de comillas delicadas para los argumentos.
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(prompt.as_bytes())
+            .map_err(|e| e.to_string())?;
+        drop(stdin); // cerrarlo: así el CLI sabe que el prompt terminó
+    }
     let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     *planner.lock().unwrap() = Some(child);
     // Leer hasta que termine (o lo maten). stderr en su hilo: si se llenara mientras esperamos
@@ -259,36 +378,72 @@ pub(crate) fn plan(
     };
     let status = child.wait().map_err(|e| e.to_string())?;
     if !status.success() && stdout.trim().is_empty() {
-        return Err(format!("Claude Code falló: {}", stderr.trim()));
+        return Err(format!("{name} falló: {}", stderr.trim()));
     }
     let offered = executors.iter().map(|e| e.id.clone()).collect();
-    parse_plan(&stdout, &executors).map(|subtasks| (subtasks, offered))
+    let subtasks = if enforced {
+        parse_plan(&stdout, &executors, name)
+    } else {
+        parse_text_plan(&stdout, &executors, name)
+    };
+    subtasks.map(|subtasks| (subtasks, offered))
 }
 
-/// Lee lo que imprime `claude -p --output-format json`: el plan viene en `structured_output`.
-fn parse_plan(stdout: &str, executors: &[Executor]) -> Result<Vec<Subtask>, String> {
+/// Lee lo que imprime `claude -p` o `agy -p` con `--output-format json`: el plan viene en
+/// `structured_output`. Claude marca el fallo con `is_error` + `result`; agy, con `status` + `error`.
+fn parse_plan(stdout: &str, executors: &[Executor], name: &str) -> Result<Vec<Subtask>, String> {
     #[derive(serde::Deserialize)]
     struct Output {
         #[serde(default)]
         is_error: bool,
         #[serde(default)]
         result: Option<String>,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        error: Option<serde_json::Value>,
         structured_output: Option<Plan>,
     }
-    #[derive(serde::Deserialize)]
-    struct Plan {
-        subtasks: Vec<Subtask>,
-    }
     let output: Output = serde_json::from_str(stdout.trim())
-        .map_err(|e| format!("no entendí la respuesta de Claude Code ({e})"))?;
-    if output.is_error {
-        let why = output.result.unwrap_or_default();
-        return Err(format!("Claude Code no pudo planificar: {why}"));
+        .map_err(|e| format!("no entendí la respuesta de {name} ({e})"))?;
+    if output.is_error || output.status.as_ref().is_some_and(|s| s != "SUCCESS") {
+        let why = match (output.result, output.error, output.status) {
+            (Some(r), _, _) => r,
+            (_, Some(serde_json::Value::String(e)), _) => e,
+            (_, Some(e), _) => e.to_string(),
+            (_, _, s) => s.unwrap_or_default(),
+        };
+        return Err(format!("{name} no pudo planificar: {why}"));
     }
     let plan = output
         .structured_output
-        .ok_or("Claude Code no devolvió un plan")?;
-    let subtasks: Vec<Subtask> = plan.subtasks.into_iter().take(MAX_SUBTASKS).collect();
+        .ok_or(format!("{name} no devolvió un plan"))?;
+    check(plan.subtasks, executors)
+}
+
+#[derive(serde::Deserialize)]
+struct Plan {
+    subtasks: Vec<Subtask>,
+}
+
+/// Lo que imprime un CLI sin esquema: texto con el JSON adentro (a veces entre ```json y ```).
+fn parse_text_plan(
+    stdout: &str,
+    executors: &[Executor],
+    name: &str,
+) -> Result<Vec<Subtask>, String> {
+    let json = match (stdout.find('{'), stdout.rfind('}')) {
+        (Some(a), Some(b)) if a < b => &stdout[a..=b],
+        _ => return Err(format!("{name} no devolvió un plan: {}", stdout.trim())),
+    };
+    let plan: Plan = serde_json::from_str(json)
+        .map_err(|e| format!("no entendí la respuesta de {name} ({e})"))?;
+    check(plan.subtasks, executors)
+}
+
+/// Lo mismo para todos los planificadores: el comando que se lanza sale de acá.
+fn check(subtasks: Vec<Subtask>, executors: &[Executor]) -> Result<Vec<Subtask>, String> {
+    let subtasks: Vec<Subtask> = subtasks.into_iter().take(MAX_SUBTASKS).collect();
     if subtasks.is_empty() {
         return Err("el plan vino vacío".into());
     }
@@ -390,15 +545,16 @@ pub(crate) fn has_commits(repo: &Path, base: &str, branch: &str) -> bool {
         .is_ok_and(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
 }
 
-fn claude() -> Result<Command, String> {
+fn program(p: &PlannerCli) -> Result<Command, String> {
     use crate::agents::{Located, locate};
-    match locate("claude") {
+    match locate(p.binary) {
         Some(Located::Ready(path)) => Ok(crate::update::quiet(&path.to_string_lossy())),
         Some(Located::Broken { missing }) => Err(format!(
-            "la instalación de Claude Code está rota (falta {}): reinstálala con `npm install -g @anthropic-ai/claude-code`",
+            "la instalación de {} está rota (falta {}): reinstálala",
+            p.name,
             missing.display()
         )),
-        None => Err("no encuentro Claude Code (`claude`): instálalo desde code.claude.com".into()),
+        None => Err(format!("no encuentro {} (`{}`)", p.name, p.binary)),
     }
 }
 
@@ -566,7 +722,7 @@ executor = "mi-agente --interactive {prompt}"
             r#"{{"structured_output":{{"subtasks":[{}]}}}}"#,
             subtask("mi-agente")
         );
-        let plan = parse_plan(&out, &all).unwrap();
+        let plan = parse_plan(&out, &all, "Claude Code").unwrap();
         assert_eq!(all.last().unwrap().use_for, "programar y revisar");
         assert_eq!(
             agent_command(&SHELLS[0], &plan[0], &all, None),
@@ -641,7 +797,12 @@ executor = "mi-agente --interactive {prompt}"
 
     #[test]
     fn after_only_points_back() {
-        let plan = parse_plan(&with_after(&["[]", "[0]", "[0,1]"]), &legacy_catalog(&[])).unwrap();
+        let plan = parse_plan(
+            &with_after(&["[]", "[0]", "[0,1]"]),
+            &legacy_catalog(&[]),
+            "Claude Code",
+        )
+        .unwrap();
         assert!(plan[0].after.is_empty());
         assert_eq!(plan[2].after, vec![0, 1]);
         // Sin `after`, independiente.
@@ -650,14 +811,26 @@ executor = "mi-agente --interactive {prompt}"
             subtask("claude-haiku-5-5")
         );
         assert!(
-            parse_plan(&out, &legacy_catalog(&[])).unwrap()[0]
+            parse_plan(&out, &legacy_catalog(&[]), "Claude Code").unwrap()[0]
                 .after
                 .is_empty()
         );
         // A sí misma o hacia adelante: error claro.
-        let own = parse_plan(&with_after(&["[]", "[1]"]), &legacy_catalog(&[])).unwrap_err();
+        let own = parse_plan(
+            &with_after(&["[]", "[1]"]),
+            &legacy_catalog(&[]),
+            "Claude Code",
+        )
+        .unwrap_err();
         assert!(own.contains("anteriores"), "{own}");
-        assert!(parse_plan(&with_after(&["[1]", "[]"]), &legacy_catalog(&[])).is_err());
+        assert!(
+            parse_plan(
+                &with_after(&["[1]", "[]"]),
+                &legacy_catalog(&[]),
+                "Claude Code"
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -743,7 +916,7 @@ executor = "mi-agente --interactive {prompt}"
             r#"{{"type":"result","is_error":false,"result":"…","structured_output":{{"subtasks":[{}]}}}}"#,
             subtask("claude-haiku-5-5")
         );
-        let plan = parse_plan(&out, &legacy_catalog(&[])).unwrap();
+        let plan = parse_plan(&out, &legacy_catalog(&[]), "Claude Code").unwrap();
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].title, "Tests");
     }
@@ -755,24 +928,42 @@ executor = "mi-agente --interactive {prompt}"
             subtask("gpt-9")
         );
         assert!(
-            parse_plan(&unknown, &legacy_catalog(&[]))
+            parse_plan(&unknown, &legacy_catalog(&[]), "Claude Code")
                 .unwrap_err()
                 .contains("gpt-9")
         );
         assert!(
             parse_plan(
                 r#"{"structured_output":{"subtasks":[]}}"#,
-                &legacy_catalog(&[])
+                &legacy_catalog(&[]),
+                "Claude Code"
             )
             .is_err()
         );
         let failed = r#"{"is_error":true,"result":"Not logged in"}"#;
         assert!(
-            parse_plan(failed, &legacy_catalog(&[]))
+            parse_plan(failed, &legacy_catalog(&[]), "Claude Code")
                 .unwrap_err()
                 .contains("Not logged in")
         );
-        assert!(parse_plan("no es json", &legacy_catalog(&[])).is_err());
+        assert!(parse_plan("no es json", &legacy_catalog(&[]), "Claude Code").is_err());
+        let text = "Listo:\n```json\n{\"subtasks\":[{\"title\":\"T\",\"prompt\":\"p\",\"executor\":\"claude-haiku-5-5\"}]}\n```";
+        assert_eq!(
+            parse_text_plan(text, &legacy_catalog(&[]), "Gemini").unwrap()[0].title,
+            "T"
+        );
+        let agy = r#"{"status":"SUCCESS","response":"","structured_output":{"subtasks":[{"title":"T","prompt":"p","executor":"claude-haiku-5-5"}]}}"#;
+        assert_eq!(
+            parse_plan(agy, &legacy_catalog(&[]), "Antigravity").unwrap()[0].title,
+            "T"
+        );
+        let agy = r#"{"status":"ERROR","error":"authentication required"}"#;
+        assert!(
+            parse_plan(agy, &legacy_catalog(&[]), "Antigravity")
+                .unwrap_err()
+                .contains("authentication")
+        );
+        assert!(parse_text_plan("sin plan", &legacy_catalog(&[]), "Gemini").is_err());
     }
 
     #[test]
@@ -781,7 +972,7 @@ executor = "mi-agente --interactive {prompt}"
         let schema: serde_json::Value = serde_json::from_str(&schema(&all)).unwrap();
         let ids = &schema["properties"]["subtasks"]["items"]["properties"]["executor"]["enum"];
         assert_eq!(ids.as_array().unwrap().len(), 4);
-        assert!(instructions("x", &all, None).contains("- junie: mix"));
+        assert!(instructions("x", &all, None, None).contains("- junie: mix"));
     }
 
     fn executor(id: &str, use_for: &str, command: &str) -> Executor {
@@ -816,12 +1007,12 @@ executor = "mi-agente --interactive {prompt}"
             subtask("junie")
         );
         assert!(
-            parse_plan(&out, &legacy_catalog(&[]))
+            parse_plan(&out, &legacy_catalog(&[]), "Claude Code")
                 .unwrap_err()
                 .contains("junie")
         );
         let with = legacy_catalog(&[executor("junie", "x", "junie")]);
-        assert!(parse_plan(&out, &with).is_ok());
+        assert!(parse_plan(&out, &with, "Claude Code").is_ok());
     }
 
     #[test]
@@ -844,8 +1035,8 @@ executor = "mi-agente --interactive {prompt}"
     #[test]
     fn the_planner_is_told_about_the_map_only_when_there_is_one() {
         let all = legacy_catalog(&[]);
-        assert!(instructions("x", &all, Some("AGENTS.md")).contains("AGENTS.md"));
-        assert!(!instructions("x", &all, None).contains(".md"));
+        assert!(instructions("x", &all, Some("AGENTS.md"), None).contains("AGENTS.md"));
+        assert!(!instructions("x", &all, None, None).contains(".md"));
     }
 
     #[test]
@@ -925,7 +1116,8 @@ executor = "mi-agente --interactive {prompt}"
     }
 }
 
-/// Llama de verdad a Claude Code (gasta uso de tu cuenta): `cargo test real_plan -- --ignored`.
+/// Llama de verdad al planificador (gasta uso de tu cuenta): `cargo test real_plan -- --ignored`.
+/// Otro que no sea Opus: `ORION_PLANNER=gemini cargo test real_plan -- --ignored`.
 #[cfg(test)]
 #[test]
 #[ignore]
@@ -934,7 +1126,9 @@ fn real_plan() {
     let (plan, offered) = plan(
         "Agrega un comentario de una línea arriba de fn main en src/main.rs",
         &dir,
-        "claude-opus-5-5",
+        (PLANNERS.iter())
+            .find(|p| std::env::var("ORION_PLANNER").is_ok_and(|id| id == p.id))
+            .unwrap_or(&PLANNERS[0]),
         &Planner::default(),
         &catalog(&Settings::default()),
     )
