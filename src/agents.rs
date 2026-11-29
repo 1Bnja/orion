@@ -256,6 +256,10 @@ fn search_dirs() -> Vec<PathBuf> {
     if let Some(appdata) = std::env::var_os("APPDATA") {
         dirs.push(PathBuf::from(appdata).join("npm"));
     }
+    #[cfg(windows)]
+    if let Some(dir) = crate::pty::antigravity_bin_dir() {
+        dirs.push(dir);
+    }
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     dirs
 }

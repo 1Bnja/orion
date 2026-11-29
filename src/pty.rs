@@ -163,6 +163,13 @@ pub(crate) fn usable_shell(index: usize) -> usize {
     }
 }
 
+/// Carpeta donde el instalador de Antigravity deja el CLI en Windows.
+#[cfg(windows)]
+pub(crate) fn antigravity_bin_dir() -> Option<std::path::PathBuf> {
+    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("agy/bin");
+    dir.join("agy.exe").is_file().then_some(dir)
+}
+
 impl ShellKind {
     /// Lanza esta shell en un PTY nuevo.
     pub(crate) fn spawn(&self, size: PtySize) -> Result<Shell, Error> {
@@ -174,6 +181,18 @@ impl ShellKind {
         #[cfg(not(windows))]
         if self.zsh {
             return spawn_zsh(size, self.program, &args);
+        }
+        #[cfg(windows)]
+        if let Some(dir) = antigravity_bin_dir() {
+            // Una ventana abierta antes de instalar agy puede traer un PATH anterior.
+            let inherited = std::env::var_os("PATH").unwrap_or_default();
+            let mut paths = std::env::split_paths(&inherited).collect::<Vec<_>>();
+            if !paths.contains(&dir) {
+                paths.push(dir);
+                if let Ok(path) = std::env::join_paths(paths) {
+                    return spawn_program(size, self.program, &args, &[("PATH", &path)]);
+                }
+            }
         }
         spawn_program(size, self.program, &args, &[])
     }
