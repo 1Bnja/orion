@@ -317,7 +317,7 @@ fn confirm(
 }
 
 /// Un ítem de menú; si se pulsó (y está habilitado), cierra el menú.
-fn item(ui: &mut egui::Ui, icon: Icon, text: &str, enabled: bool) -> bool {
+pub(super) fn item(ui: &mut egui::Ui, icon: Icon, text: &str, enabled: bool) -> bool {
     let clicked = icon_text_button(ui, icon, text, enabled).clicked() && enabled;
     if clicked {
         ui.close();

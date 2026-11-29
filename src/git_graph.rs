@@ -1,5 +1,7 @@
 //! Datos para la pestaña "Grafo" (`app::graph`): las ramas y commits del repo, en filas
 //! con su carril y las líneas que bajan a la fila siguiente (estilo GitKraken, solo lectura).
+//! Una rama lateral ya fusionada se puede plegar en una sola fila: se cambia la lista de commits
+//! y los carriles se calculan igual que siempre.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -48,6 +50,15 @@ pub struct Graph {
     /// Fila del commit de HEAD, si está entre los leídos. Va siempre en el carril 0 y nada
     /// ocupa ese carril más arriba: ahí se dibuja la línea hacia el WIP.
     pub head: Option<usize>,
+}
+
+/// Una rama lateral ya fusionada, que se puede plegar en una sola fila.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Branch {
+    /// De su ref o, si ya se borró, del asunto del merge.
+    pub name: Option<String>,
+    /// Índices de sus commits, de la punta hacia la base (al menos dos).
+    pub commits: Vec<usize>,
 }
 
 /// Una referencia del repo (rama, tag, stash o worktree) y el commit al que apunta.
@@ -109,27 +120,9 @@ pub fn load_rev(repo: &Path, rev: Option<&str>, limit: usize) -> Result<Graph, S
 
 /// Arma el grafo de commits ya leídos (en orden topológico, los hijos antes que los padres).
 pub fn build(commits: Vec<Commit>) -> Graph {
-    let head = commits.iter().position(|c| {
-        c.refs
-            .iter()
-            .any(|r| r == "HEAD" || r.starts_with("HEAD -> "))
-    });
-    // El tronco: la cadena de primeros padres desde HEAD (o desde el primer commit, si HEAD no
-    // está entre los leídos, como al filtrar por una rama). Va recto por el carril 0.
-    let index: HashMap<&str, usize> = commits
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.id.as_str(), i))
-        .collect();
-    let mut trunk = HashSet::new();
+    let head = commits.iter().position(is_head);
     let tip = head.or((!commits.is_empty()).then_some(0));
-    let mut next = tip;
-    while let Some(i) = next.filter(|&i| trunk.insert(commits[i].id.as_str())) {
-        next = commits[i]
-            .parents
-            .first()
-            .and_then(|p| index.get(p.as_str()).copied());
-    }
+    let trunk = trunk(&commits, &index(&commits), tip);
     let rows = layout(&commits, &trunk, tip.map(|i| commits[i].id.as_str()));
     let lanes = rows
         .iter()
@@ -149,6 +142,120 @@ pub fn build(commits: Vec<Commit>) -> Graph {
         lanes,
         head,
     }
+}
+
+fn is_head(commit: &Commit) -> bool {
+    (commit.refs.iter()).any(|r| r == "HEAD" || r.starts_with("HEAD -> "))
+}
+
+/// Dónde está cada commit, por su hash.
+fn index(commits: &[Commit]) -> HashMap<&str, usize> {
+    (commits.iter().enumerate())
+        .map(|(i, c)| (c.id.as_str(), i))
+        .collect()
+}
+
+/// El tronco: la cadena de primeros padres desde `tip`, que es HEAD (o el primer commit, si
+/// HEAD no está entre los leídos, como al filtrar por una rama). Va recto por el carril 0.
+fn trunk<'a>(
+    commits: &'a [Commit],
+    index: &HashMap<&str, usize>,
+    tip: Option<usize>,
+) -> HashSet<&'a str> {
+    let mut trunk = HashSet::new();
+    let mut next = tip;
+    while let Some(i) = next.filter(|&i| trunk.insert(commits[i].id.as_str())) {
+        next = commits[i]
+            .parents
+            .first()
+            .and_then(|p| index.get(p.as_str()).copied());
+    }
+    trunk
+}
+
+/// Las ramas laterales fusionadas: desde cada padre extra de un merge, los commits en línea
+/// recta (fuera del tronco, con un solo padre y un solo hijo) hasta donde la rama se separó.
+/// ponytail: un merge dentro de la rama (traer main a mitad de camino) la corta ahí; para
+/// plegarla entera, la fila plegada tendría que heredar los padres de esos merges.
+pub fn merged_branches(commits: &[Commit]) -> Vec<Branch> {
+    let index = index(commits);
+    let head = commits.iter().position(is_head);
+    let trunk = trunk(commits, &index, head.or((!commits.is_empty()).then_some(0)));
+    let mut children = vec![0u32; commits.len()];
+    for parent in commits.iter().flat_map(|c| &c.parents) {
+        if let Some(&i) = index.get(parent.as_str()) {
+            children[i] += 1;
+        }
+    }
+    let mut branches = Vec::new();
+    for merge in commits {
+        for parent in merge.parents.iter().skip(1) {
+            let mut chain = Vec::new();
+            let mut next = index.get(parent.as_str()).copied();
+            while let Some(i) = next.filter(|&i| {
+                let c = &commits[i];
+                children[i] == 1 && c.parents.len() <= 1 && !trunk.contains(c.id.as_str())
+            }) {
+                chain.push(i);
+                next = commits[i]
+                    .parents
+                    .first()
+                    .and_then(|p| index.get(p.as_str()).copied());
+            }
+            if chain.len() > 1 {
+                branches.push(Branch {
+                    name: branch_name(&commits[chain[0]].refs, &merge.subject),
+                    commits: chain,
+                });
+            }
+        }
+    }
+    branches
+}
+
+/// El nombre de una rama fusionada: el de una ref de su punta (la más corta: la local antes
+/// que su remota) o, si ya no tiene, el que dejó GitHub o git en el asunto del merge.
+fn branch_name(refs: &[String], merge: &str) -> Option<String> {
+    let of_ref = (refs.iter())
+        .filter(|r| !r.starts_with("tag: ") && !r.ends_with("HEAD") && *r != "refs/stash")
+        .min_by_key(|r| r.len())
+        .map(String::as_str);
+    let pull_request = || {
+        let rest = merge.strip_prefix("Merge pull request ")?;
+        Some(rest.split_once(" from ")?.1.split_once('/')?.1)
+    };
+    let quoted = || merge.split('\'').nth(1);
+    of_ref
+        .or_else(pull_request)
+        .or_else(quoted)
+        .map(String::from)
+}
+
+/// Los commits con cada rama de `branches` convertida en una sola fila, en el lugar de su punta
+/// y con su hash (el merge la sigue encontrando); su padre es el de la base de la rama. Las
+/// refs de los commits escondidos pasan a esa fila.
+pub fn fold(commits: &[Commit], branches: &[&Branch]) -> Vec<Commit> {
+    let mut rows: Vec<Option<Commit>> = commits.iter().cloned().map(Some).collect();
+    for branch in branches {
+        let (Some(&tip), Some(&base)) = (branch.commits.first(), branch.commits.last()) else {
+            continue;
+        };
+        let n = branch.commits.len();
+        let of = branch.name.as_ref().map(|name| format!(" de {name}"));
+        let row = Commit {
+            parents: commits[base].parents.clone(),
+            refs: (branch.commits.iter())
+                .flat_map(|&i| commits[i].refs.clone())
+                .collect(),
+            subject: format!("▸ {n} commits{}", of.unwrap_or_default()),
+            ..commits[tip].clone()
+        };
+        for &i in &branch.commits {
+            rows[i] = None;
+        }
+        rows[tip] = Some(row);
+    }
+    rows.into_iter().flatten().collect()
 }
 
 /// Ramas locales y remotas, tags, stashes y worktrees del repo.
@@ -584,6 +691,59 @@ mod tests {
         assert_eq!(rows[1].through, vec![0]);
         assert!(rows[2].up && rows[2].lane == 0);
         assert_eq!(graph.lanes, 2);
+    }
+
+    #[test]
+    fn plegar_una_rama_fusionada_deja_una_fila_en_su_carril() {
+        let mut merge = with_refs(commit("merge", &["m1", "f3"]), &["HEAD -> main"]);
+        merge.subject = "Merge pull request #7 from ana/feat/x".into();
+        let commits = vec![
+            merge,
+            commit("m1", &["base"]),
+            commit("f3", &["f2"]),
+            with_refs(commit("f2", &["f1"]), &["tag: v1"]),
+            commit("f1", &["base"]),
+            commit("base", &[]),
+        ];
+        let branches = merged_branches(&commits);
+        let expected = Branch {
+            name: Some("feat/x".into()),
+            commits: vec![2, 3, 4],
+        };
+        assert_eq!(branches, vec![expected]);
+
+        let graph = build(fold(&commits, &[&branches[0]]));
+        let ids: Vec<&str> = graph.commits.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["merge", "m1", "f3", "base"]);
+        let row = &graph.commits[2];
+        assert_eq!(row.subject, "▸ 3 commits de feat/x");
+        assert_eq!(row.parents, ["base"]);
+        assert_eq!(row.refs, ["tag: v1"]);
+        assert_eq!(graph.rows[2].lane, 1);
+        assert_eq!(graph.rows[3].bends_in, vec![1]);
+    }
+
+    #[test]
+    fn no_se_pliega_el_tronco_ni_lo_que_otra_rama_usa() {
+        // `trae` mete main en una rama: su segundo padre es el tronco.
+        let trunk = [
+            commit("trae", &["r", "m2"]),
+            commit("r", &["m0"]),
+            with_refs(commit("m2", &["m1"]), &["HEAD -> main"]),
+            commit("m1", &["m0"]),
+            commit("m0", &[]),
+        ];
+        assert_eq!(merged_branches(&trunk), vec![]);
+        // De `f2` salió otra rama: la fusionada llega solo hasta ahí, y con un commit no basta.
+        let shared = [
+            commit("otra", &["f2"]),
+            with_refs(commit("merge", &["m1", "f3"]), &["HEAD -> main"]),
+            commit("f3", &["f2"]),
+            commit("f2", &["f1"]),
+            commit("f1", &["m1"]),
+            commit("m1", &[]),
+        ];
+        assert_eq!(merged_branches(&shared), vec![]);
     }
 
     #[test]
