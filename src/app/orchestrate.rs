@@ -6,6 +6,7 @@
 //! Hay un orquestador por proyecto (repo raíz), cada uno con su tarea, su planificación y su plan;
 //! todos avanzan en cada frame aunque la ventana muestre uno solo, y arriba de ella una pestaña
 //! por proyecto deja cambiar de uno a otro.
+//! Cada repo recuerda entre sesiones su planificador y sus ejecutores apagados, con o sin plan.
 
 mod cleanup;
 mod graph;
@@ -14,9 +15,9 @@ mod view;
 use super::overlay;
 use super::{AgentStatus, Orion, Tab, folder_name, same_path_key};
 use crate::orchestrator::{
-    Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, add_subtask, agent_command, conflict_note,
-    gate, has_commits, launch_blocker, prepare_worktree, project_instructions, remove_subtask,
-    toggle_dependency,
+    Dep, Gate, MAX_SUBTASKS, PLANNERS, Planner, Prepared, Subtask, add_subtask, agent_command,
+    conflict_note, gate, has_commits, launch_blocker, prepare_worktree, project_instructions,
+    remove_subtask, toggle_dependency,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -145,6 +146,9 @@ pub(super) struct Orchestrate {
     plan: Vec<(Subtask, Run)>,
     /// Índice en `orchestrator::PLANNERS`: quién arma el plan.
     planner_model: usize,
+    /// El id del planificador que elegiste (None = ninguno todavía). Es lo que se guarda: si su
+    /// CLI falta por un tiempo, `planner_model` pasa a otro sin olvidar tu elección.
+    chosen: Option<String>,
     /// Los ejecutores que apagaste del equipo.
     excluded: HashSet<String>,
     /// La subtarea abierta para editar.
@@ -179,6 +183,7 @@ impl Default for Orchestrate {
             planner: Planner::default(),
             plan: Vec::new(),
             planner_model: 0,
+            chosen: None,
             excluded: HashSet::new(),
             expanded: None,
             editor: 0,
@@ -198,11 +203,35 @@ impl Default for Orchestrate {
 /// Cada cuánto se mira si un agente que sigue trabajando ya hizo commit.
 const CHECK_EVERY: Duration = Duration::from_secs(10);
 
+/// Lo que elegiste en un proyecto.
+#[derive(Clone, Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+struct Prefs {
+    /// El id en `PLANNERS` (no el índice: el orden puede cambiar).
+    #[serde(default)]
+    planner: Option<String>,
+    /// Los ids de los ejecutores apagados.
+    #[serde(default)]
+    excluded: HashSet<String>,
+}
+
 /// Lo que se guarda de cada proyecto en orchestrate.json (una lista), al lado de config.toml.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Stored {
     dir: PathBuf,
+    /// Vacío = sin plan en curso: el proyecto está solo por sus preferencias.
+    #[serde(default)]
     plan: Vec<(Subtask, Run)>,
+    #[serde(flatten)]
+    prefs: Prefs,
+}
+
+/// El índice en `PLANNERS` del planificador guardado; si no hay, ya no existe o no está entre
+/// los `available` (instalados), el primero de ellos.
+fn planner_index(id: Option<&str>, available: &[usize]) -> usize {
+    (available.iter().copied())
+        .find(|&i| Some(PLANNERS[i].id) == id)
+        .or_else(|| available.first().copied())
+        .unwrap_or(0)
 }
 
 /// Lee orchestrate.json: una lista de proyectos o, del Orion de antes de los orquestadores por
@@ -242,33 +271,76 @@ pub(super) struct Orchestrators {
     list: Vec<Orchestrate>,
     /// El que muestra la ventana; con ella cerrada, el último que se vio.
     shown: usize,
+    /// Las preferencias por repo: sobreviven a que su orquestador se olvide o se cierre.
+    prefs: Vec<(PathBuf, Prefs)>,
+    /// Cambiaron y falta guardarlas.
+    dirty: bool,
 }
 
 impl Orchestrators {
-    /// Los planes que quedaron sin terminar la última vez, cada uno en pausa.
+    /// Las preferencias de cada repo y los planes que quedaron sin terminar la última vez, cada
+    /// uno en pausa.
     pub(super) fn restore() -> Self {
         let text = stored_path().and_then(|p| std::fs::read_to_string(p).ok());
         Self::from_stored(text.map(|t| parse_stored(&t)).unwrap_or_default())
     }
 
     fn from_stored(stored: Vec<Stored>) -> Self {
-        let list = (stored.into_iter())
-            .filter(|stored| stored.plan.iter().any(|(_, run)| !run.succeeded()))
-            .map(|stored| {
+        let mut all = Self::default();
+        for stored in stored {
+            if stored.prefs != Prefs::default() {
+                all.prefs.push((stored.dir.clone(), stored.prefs));
+            }
+            if stored.plan.iter().any(|(_, run)| !run.succeeded()) {
                 let plan = interrupted(stored.plan);
-                Orchestrate {
-                    dir: stored.dir,
+                let o = Orchestrate {
                     saved: plan.clone(),
                     plan,
                     paused: true,
-                    ..Orchestrate::default()
-                }
-            })
-            .collect();
-        Self {
-            list,
-            ..Self::default()
+                    ..all.new_for(stored.dir)
+                };
+                all.list.push(o);
+            }
         }
+        all
+    }
+
+    fn prefs_of(&self, dir: &Path) -> Option<&Prefs> {
+        let key = same_path_key(dir);
+        (self.prefs.iter())
+            .find(|(d, _)| same_path_key(d) == key)
+            .map(|(_, prefs)| prefs)
+    }
+
+    /// Un orquestador nuevo de `dir`, con lo que elegiste ahí la última vez.
+    fn new_for(&self, dir: PathBuf) -> Orchestrate {
+        let prefs = self.prefs_of(&dir).cloned().unwrap_or_default();
+        let available = crate::orchestrator::planners();
+        Orchestrate {
+            dir,
+            planner_model: planner_index(prefs.planner.as_deref(), &available),
+            chosen: prefs.planner,
+            excluded: prefs.excluded,
+            ..Orchestrate::default()
+        }
+    }
+
+    /// Anota lo elegido en el proyecto `k`, para guardarlo.
+    fn remember(&mut self, k: usize) {
+        let Some(o) = self.list.get(k) else { return };
+        let new = Prefs {
+            planner: o.chosen.clone(),
+            excluded: o.excluded.clone(),
+        };
+        if self.prefs_of(&o.dir).cloned().unwrap_or_default() == new {
+            return;
+        }
+        let key = same_path_key(&o.dir);
+        self.prefs.retain(|(d, _)| same_path_key(d) != key);
+        if new != Prefs::default() {
+            self.prefs.push((o.dir.clone(), new));
+        }
+        self.dirty = true;
     }
 
     /// Si algún proyecto tiene un plan recuperado que espera «Reanudar».
@@ -296,10 +368,8 @@ impl Orchestrators {
         let k = match self.list.iter().position(|o| same_path_key(&o.dir) == key) {
             Some(k) => k,
             None => {
-                self.list.push(Orchestrate {
-                    dir,
-                    ..Orchestrate::default()
-                });
+                let new = self.new_for(dir);
+                self.list.push(new);
                 self.list.len() - 1
             }
         };
@@ -359,11 +429,13 @@ impl Orchestrators {
             .collect()
     }
 
-    /// Guarda los planes si alguno cambió. Si no se puede escribir, solo se pierden al cerrar Orion.
+    /// Guarda planes y preferencias si algo cambió. Si no se puede escribir, solo se pierden al
+    /// cerrar Orion.
     fn persist(&mut self) {
-        if self.list.iter().all(|o| o.plan == o.saved) {
+        if !self.dirty && self.list.iter().all(|o| o.plan == o.saved) {
             return;
         }
+        self.dirty = false;
         for o in &mut self.list {
             o.saved = o.plan.clone();
         }
@@ -378,15 +450,27 @@ impl Orchestrators {
         }
     }
 
-    /// Lo que se guarda: los proyectos con un plan lanzado.
+    /// Lo que se guarda: los proyectos con un plan lanzado y los que tienen preferencias.
     fn stored(&self) -> Vec<Stored> {
-        (self.list.iter())
+        let mut stored: Vec<Stored> = (self.list.iter())
             .filter(|o| !o.plan.is_empty())
             .map(|o| Stored {
                 dir: o.dir.clone(),
                 plan: o.plan.clone(),
+                prefs: self.prefs_of(&o.dir).cloned().unwrap_or_default(),
             })
-            .collect()
+            .collect();
+        for (dir, prefs) in &self.prefs {
+            let key = same_path_key(dir);
+            if !stored.iter().any(|s| same_path_key(&s.dir) == key) {
+                stored.push(Stored {
+                    dir: dir.clone(),
+                    plan: Vec::new(),
+                    prefs: prefs.clone(),
+                });
+            }
+        }
+        stored
     }
 }
 
@@ -567,6 +651,8 @@ impl Orion {
         if !open {
             return None;
         }
+        // El planificador y el equipo se eligen al dibujar.
+        self.orchestrate.remember(k);
         // Con la confirmación a la vista, Escape solo la cancela.
         let o = &mut self.orchestrate.list[k];
         if escape && o.cleanup.is_some() {
@@ -680,7 +766,7 @@ impl Orion {
         let mut catalog = crate::orchestrator::catalog(&self.settings);
         catalog.retain(|e| !o.excluded.contains(&e.id));
         let extra = self.settings.executors.len();
-        let model = &crate::orchestrator::PLANNERS[o.planner_model];
+        let model = &PLANNERS[o.planner_model];
         let (task, dir, step, planner, ctx) = (
             o.task.clone(),
             o.dir.clone(),
@@ -980,6 +1066,7 @@ mod tests {
         };
         let stored = Stored {
             dir: PathBuf::from("repo"),
+            prefs: Prefs::default(),
             plan: vec![
                 (subtask("a", vec![]), working),
                 (subtask("b", vec![]), done(Some(0), true)),
@@ -1081,6 +1168,7 @@ mod tests {
                 ..with_plan("repo")
             }],
             shown: 0,
+            ..Orchestrators::default()
         };
         os.list[0].forget();
         // La ventana sigue abierta y lista para otra tarea; no se cierra ni se queda en el plan.
@@ -1124,6 +1212,7 @@ mod tests {
             open: true,
             list: vec![with_plan("a"), Orchestrate::default(), with_plan("c")],
             shown: 2,
+            ..Orchestrators::default()
         };
         let closable: Vec<bool> = os.tabs().iter().map(|t| t.closable).collect();
         assert_eq!(closable, [false, true, false]);
@@ -1137,7 +1226,7 @@ mod tests {
         let mut os = Orchestrators {
             open: true,
             list: vec![Orchestrate::default()],
-            shown: 0,
+            ..Orchestrators::default()
         };
         os.close(0);
         assert!(!os.open && os.list.is_empty());
@@ -1158,6 +1247,7 @@ mod tests {
         // Un plan que ya salió entero bien no vuelve.
         let finished = vec![Stored {
             dir: PathBuf::from("a"),
+            prefs: Prefs::default(),
             plan: vec![(subtask("a"), done(Some(0), true))],
         }];
         assert!(Orchestrators::from_stored(finished).list.is_empty());
@@ -1166,14 +1256,52 @@ mod tests {
     #[test]
     fn the_old_single_plan_file_still_reads() {
         // Así guardaba Orion un solo plan, antes de un orquestador por proyecto.
-        let old = Stored {
-            dir: PathBuf::from("repo"),
-            plan: vec![(subtask("a"), Run::Waiting)],
-        };
-        let text = serde_json::to_string(&old).unwrap();
-        let read = parse_stored(&text);
-        assert_eq!(read.len(), 1);
-        assert_eq!((&read[0].dir, &read[0].plan), (&old.dir, &old.plan));
+        let plan = vec![(subtask("a"), Run::Waiting)];
+        let json = serde_json::to_string(&plan).unwrap();
+        let single = format!(r#"{{"dir":"repo","plan":{json}}}"#);
+        // Y así la lista, antes de las preferencias.
+        for text in [format!("[{single}]"), single] {
+            let read = parse_stored(&text);
+            assert_eq!(read.len(), 1);
+            assert_eq!(read[0].dir, PathBuf::from("repo"));
+            assert_eq!(read[0].plan, plan);
+            assert_eq!(read[0].prefs, Prefs::default());
+        }
         assert!(parse_stored("no es json").is_empty());
+    }
+
+    #[test]
+    fn each_repo_remembers_its_planner_and_team() {
+        let mut os = Orchestrators::default();
+        let chosen = [("a", "gemini", "x"), ("b", "ya-no-existe", "y")];
+        for (k, (dir, planner, off)) in chosen.into_iter().enumerate() {
+            os.list.push(Orchestrate {
+                dir: PathBuf::from(dir),
+                chosen: Some(planner.into()),
+                excluded: HashSet::from([off.to_string()]),
+                ..Orchestrate::default()
+            });
+            os.remember(k);
+        }
+        // Sin plan y con los orquestadores olvidados, las preferencias igual se guardan.
+        os.list.clear();
+        let text = serde_json::to_string(&os.stored()).unwrap();
+        let back = Orchestrators::from_stored(parse_stored(&text));
+        assert!(back.list.is_empty(), "sin plan no hay pestaña");
+
+        // El mismo repo escrito en mayúsculas recupera lo suyo.
+        let a = back.new_for(PathBuf::from("A"));
+        let b = back.new_for(PathBuf::from("b"));
+        assert_eq!(a.chosen.as_deref(), Some("gemini"));
+        assert_eq!(a.excluded, HashSet::from(["x".to_string()]));
+        // También se recuerda un id que ya no existe: la caída al primero va al elegir el índice.
+        assert_eq!(b.chosen.as_deref(), Some("ya-no-existe"));
+        assert_eq!(b.excluded, HashSet::from(["y".to_string()]));
+
+        let gemini = PLANNERS.iter().position(|p| p.id == "gemini").unwrap();
+        assert_eq!(planner_index(a.chosen.as_deref(), &[1, gemini]), gemini);
+        // Desconocido o sin instalar: el primero disponible.
+        assert_eq!(planner_index(b.chosen.as_deref(), &[1, gemini]), 1);
+        assert_eq!(planner_index(a.chosen.as_deref(), &[2]), 2);
     }
 }
