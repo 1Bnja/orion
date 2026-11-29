@@ -6,6 +6,7 @@ use super::chrome::{
     Icon, RADIUS, draw_icon, icon_button, icon_text_button, label, medium, selectable_row, toggle,
 };
 use super::graph_panels::change_icon;
+use crate::agents::Merged;
 use crate::colors::{readable, theme};
 use crate::git_graph::{FileChange, Refs, joined};
 use crate::git_ops::{self, InProgress, PullMode, ResetMode, WorkStatus};
@@ -23,6 +24,8 @@ pub(super) struct State {
     tracking: HashMap<String, (u32, u32)>,
     /// Asunto del último commit: el título por defecto de un PR.
     subject: String,
+    /// Las ramas ya fusionadas que se pueden borrar.
+    merged: Vec<Merged>,
 }
 
 /// Lee el estado del repo. Lo que falle queda vacío: el grafo igual sirve.
@@ -30,11 +33,13 @@ pub(super) fn load(repo: &Path) -> State {
     std::thread::scope(|s| {
         let status = s.spawn(|| git_ops::status(repo));
         let tracking = s.spawn(|| git_ops::tracking(repo));
+        let merged = s.spawn(|| crate::agents::merged_branches(repo));
         let subject = crate::agents::git(repo, &["log", "-1", "--format=%s"]);
         State {
             status: joined(status).unwrap_or_default(),
             tracking: joined(tracking).unwrap_or_default(),
             subject: subject.unwrap_or_default(),
+            merged: merged.join().unwrap_or_default(),
         }
     })
 }
@@ -469,6 +474,37 @@ impl Actions {
     /// (adelante, atrás) de una rama local respecto a su upstream.
     pub(super) fn tracking(&self, branch: &str) -> Option<(u32, u32)> {
         self.state.tracking.get(branch).copied()
+    }
+
+    /// Si la rama local ya está fusionada en la actual y se puede borrar.
+    pub(super) fn is_merged(&self, branch: &str) -> bool {
+        self.state.merged.iter().any(|m| m.branch == branch)
+    }
+
+    /// Cuántas ramas borraría «Borrar ramas ya fusionadas».
+    pub(super) fn merged_count(&self) -> usize {
+        self.state.merged.len()
+    }
+
+    /// Lista las ramas ya fusionadas y pide confirmación para borrarlas.
+    pub(super) fn ask_delete_merged(&mut self) {
+        let merged = self.state.merged.clone();
+        let list: String = (merged.iter())
+            .map(|m| match m.worktree {
+                Some(_) => format!("\n• {} (y su worktree)", m.branch),
+                None => format!("\n• {}", m.branch),
+            })
+            .collect();
+        let into = self.current.as_deref().unwrap_or("HEAD");
+        self.dialog = Some(confirm(
+            "Borrar ramas ya fusionadas",
+            format!(
+                "Su trabajo ya está en {into}. Se borran estas ramas locales (las del remoto \
+                 quedan):\n{list}"
+            ),
+            "Borrar",
+            text(move |r| crate::agents::delete_merged(r, &merged)),
+        ));
     }
 
     fn idle(&self) -> bool {
@@ -1383,7 +1419,10 @@ impl Actions {
                     ui.horizontal_top(|ui| {
                         let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
                         draw_icon(ui, Icon::AlertTriangle, rect.center(), theme().ansi[3]);
-                        ui.add(egui::Label::new(text.as_str()).wrap());
+                        // Una lista larga de ramas no empuja los botones fuera de la ventana.
+                        egui::ScrollArea::vertical()
+                            .max_height(240.0)
+                            .show(ui, |ui| ui.add(egui::Label::new(text.as_str()).wrap()));
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1757,8 +1796,9 @@ mod tests {
                 .map(|(_, p)| *p)
         }
 
-        /// Hasta que `done` se cumple y no queda una operación en curso: si el próximo clic
-        /// llegara mientras git sigue trabajando, Orion lo ignoraría (así fallaba en CI).
+        /// Hasta que `done` se cumple y no queda una operación ni una recarga en curso: un clic
+        /// con git trabajando se ignora, y uno sobre lo de antes de recargar se pierde (así
+        /// fallaba en CI).
         fn wait(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
             for _ in 0..1500 {
                 self.frame(Vec::new());

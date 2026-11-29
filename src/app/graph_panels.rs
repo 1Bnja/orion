@@ -302,6 +302,16 @@ impl Panels {
                                 continue;
                             }
                             let branches = matches!(title, "Ramas" | "Remotas");
+                            let merged = actions.merged_count();
+                            if title == "Ramas" && merged > 0 {
+                                let text = format!("Borrar fusionadas ({merged})");
+                                if icon_text_button(ui, Icon::Trash, &text, true)
+                                    .on_hover_text("Borrar ramas ya fusionadas…")
+                                    .clicked()
+                                {
+                                    actions.ask_delete_merged();
+                                }
+                            }
                             for item in items {
                                 // De un worktree basta la carpeta; la ruta va en el tooltip.
                                 let name = match title {
@@ -345,17 +355,29 @@ impl Panels {
                                     );
                                     end = drawn.min.x - 6.0;
                                 }
+                                // Ya fusionada: atenuada y con el ícono de merge.
+                                let merged = title == "Ramas" && actions.is_merged(&item.name);
+                                if merged {
+                                    let center = pos2(end - 8.0, rect.center().y);
+                                    draw_icon(ui, Icon::GitMerge, center, theme().muted());
+                                    end -= 22.0;
+                                }
                                 let text_rect = egui::Rect::from_min_max(
                                     pos2(x, rect.min.y),
                                     pos2(end, rect.max.y),
                                 );
                                 let (font, color) = if item.current {
                                     (medium(13.0), theme().fg)
+                                } else if merged {
+                                    (FontId::proportional(13.0), theme().muted())
                                 } else {
                                     (FontId::proportional(13.0), theme().secondary())
                                 };
                                 label(ui.painter(), text_rect, name, font, color);
-                                let hover = format!("{}\n{}", item.name, short(&item.target));
+                                let mut hover = format!("{}\n{}", item.name, short(&item.target));
+                                if merged {
+                                    hover += "\nYa fusionada en la rama actual";
+                                }
                                 let response = response.on_hover_text(hover);
                                 if response.clicked() {
                                     clicked = Some(item.target.clone());

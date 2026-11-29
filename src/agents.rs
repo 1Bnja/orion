@@ -669,6 +669,98 @@ pub(crate) fn integrated(repo: &Path, branch: &str) -> bool {
         })
 }
 
+/// Una rama local que ya está en la actual y se puede borrar.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Merged {
+    pub(crate) branch: String,
+    /// Su worktree de Orion, que se borra con ella.
+    pub(crate) worktree: Option<PathBuf>,
+}
+
+/// Las ramas locales ya `integrated` que se pueden borrar sin perder nada. Quedan fuera la actual,
+/// la principal (vista desde otra rama, `main` también figura como integrada) y las que están en un
+/// worktree con cambios, en el checkout principal o en un worktree que no es de Orion.
+/// ponytail: unos procesos de git por rama, de a 8 ramas a la vez; con cientos convendría
+/// calcularlo aparte de la carga del grafo.
+pub(crate) fn merged_branches(repo: &Path) -> Vec<Merged> {
+    let Ok(current) = current_branch(repo) else {
+        return Vec::new();
+    };
+    let head = "refs/remotes/origin/HEAD";
+    let default = git(repo, &["symbolic-ref", "--quiet", head]).unwrap_or_default();
+    let default = default.strip_prefix("refs/remotes/origin/");
+    let keep = [
+        Some(current.as_str()),
+        default,
+        Some("main"),
+        Some("master"),
+    ];
+    let format = "--format=%(refname)%1f%(worktreepath)";
+    let Ok(text) = git(repo, &["for-each-ref", format, "refs/heads"]) else {
+        return Vec::new();
+    };
+    let candidates: Vec<Merged> = (text.lines())
+        .filter_map(|line| {
+            // Sin worktree el separador queda al final de la línea, y `git` puede recortarlo.
+            let (full, path) = line.split_once('\x1f').unwrap_or((line, ""));
+            let branch = full.strip_prefix("refs/heads/")?;
+            if keep.contains(&Some(branch)) {
+                return None;
+            }
+            let worktree = (!path.is_empty()).then(|| PathBuf::from(path));
+            if let Some(path) = &worktree
+                // En el checkout principal `.git` es una carpeta; en un worktree, un archivo.
+                && (!branch.starts_with("orion/") || path.join(".git").is_dir() || is_dirty(path))
+            {
+                return None;
+            }
+            Some(Merged {
+                branch: branch.to_string(),
+                worktree,
+            })
+        })
+        .collect();
+    let mut merged = Vec::new();
+    for chunk in candidates.chunks(8) {
+        std::thread::scope(|s| {
+            let checks: Vec<_> = (chunk.iter())
+                .map(|m| s.spawn(|| integrated(repo, &m.branch)))
+                .collect();
+            for (m, check) in chunk.iter().zip(checks) {
+                if check.join().unwrap_or(false) {
+                    merged.push(m.clone());
+                }
+            }
+        });
+    }
+    merged
+}
+
+/// Borra las ramas confirmadas (y sus worktrees). Vuelve a mirar el repo antes: la que dejó de
+/// cumplir las condiciones desde que se listó no se toca, y se avisa.
+pub(crate) fn delete_merged(repo: &Path, confirmed: &[Merged]) -> Result<String, String> {
+    let now = merged_branches(repo);
+    let mut problems = String::new();
+    for m in confirmed {
+        let branch = &m.branch;
+        let result = match &m.worktree {
+            _ if !now.contains(m) => Err("cambió desde que se listó".into()),
+            Some(path) => remove_worktree(repo, path, branch),
+            None => Ok(delete_if_integrated(repo, branch)),
+        };
+        match result {
+            Ok(true) => {}
+            Ok(false) => problems += &format!("\n{branch}: git no la borró"),
+            Err(e) => problems += &format!("\n{branch}: {e}"),
+        }
+    }
+    if problems.is_empty() {
+        Ok(String::new())
+    } else {
+        Err(format!("Quedaron sin borrar:{problems}"))
+    }
+}
+
 /// Borra el worktree (con sus cambios sin guardar) y su rama, fusionada o no.
 /// ponytail: corre en el hilo de la ventana (git tarda poco).
 pub(crate) fn discard_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), String> {
@@ -1098,6 +1190,41 @@ no-existe
         assert_eq!(remove_worktree(&repo, &other, "orion/b-1"), Ok(false));
         assert!(!other.exists());
         assert!(branch_exists(&repo, "orion/b-1"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn merged_branches_skips_current_main_and_dirty_worktrees() {
+        let (base, repo, wt) = repo_with_agent("fusionadas");
+        let main = current_branch(&repo).unwrap();
+        commit_file(&wt, "b.txt", "hola\n");
+        git(&repo, &["merge", "--squash", "orion/a-1"]).unwrap();
+        git(&repo, &["commit", "-q", "-m", "squash"]).unwrap();
+        let dirty = create_worktree(&repo, "b", None).unwrap();
+        std::fs::write(dirty.join("nuevo.txt"), "sin commitear").unwrap();
+        git(&repo, &["branch", "vieja"]).unwrap();
+        git(&repo, &["checkout", "-q", "-b", "pendiente"]).unwrap();
+        commit_file(&repo, "c.txt", "sin fusionar\n");
+        git(&repo, &["checkout", "-q", "-b", "actual", &main]).unwrap();
+
+        let found = merged_branches(&repo);
+        let names: Vec<&str> = found.iter().map(|m| m.branch.as_str()).collect();
+        assert_eq!(names, ["orion/a-1", "vieja"]);
+        assert!(found[0].worktree.is_some() && found[1].worktree.is_none());
+
+        // Se ensució después de listarla: se conservan el worktree y la rama.
+        std::fs::write(wt.join("tarde.txt"), "x").unwrap();
+        let err = delete_merged(&repo, &found).unwrap_err();
+        assert!(err.contains("orion/a-1"), "{err}");
+        assert!(wt.exists() && branch_exists(&repo, "orion/a-1"));
+        assert!(!branch_exists(&repo, "vieja"));
+
+        std::fs::remove_file(wt.join("tarde.txt")).unwrap();
+        delete_merged(&repo, &merged_branches(&repo)).unwrap();
+        assert!(!wt.exists() && !branch_exists(&repo, "orion/a-1"));
+        for kept in [main.as_str(), "actual", "pendiente", "orion/b-1"] {
+            assert!(branch_exists(&repo, kept), "{kept}");
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 
