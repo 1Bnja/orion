@@ -71,6 +71,8 @@ enum Content {
     Terminal(Split<Session>),
     /// El grafo de commits de `Tab::repo`: sin shell, sin splits y sin teclado para una terminal.
     Graph(Box<graph::GraphTab>),
+    /// El mapa de archivos y dependencias de una carpeta (`FileGraphTab`).
+    FileGraph(Box<file_graph::FileGraphTab>),
 }
 
 /// Una pestaña: sus paneles y cuál tiene el foco.
@@ -125,6 +127,14 @@ impl Tab {
         tab
     }
 
+    /// Una pestaña con el mapa de archivos de `root`.
+    fn file_graph(root: PathBuf, repo: Option<PathBuf>) -> Self {
+        let fg = Box::new(file_graph::FileGraphTab::new(root));
+        let mut tab = Self::with(Content::FileGraph(fg), 0);
+        tab.repo = repo;
+        tab
+    }
+
     fn with(content: Content, focus: u64) -> Self {
         Self {
             repo: None,
@@ -150,14 +160,14 @@ impl Tab {
     fn panes(&self) -> Option<&Split<Session>> {
         match &self.content {
             Content::Terminal(panes) => Some(panes),
-            Content::Graph(_) => None,
+            Content::Graph(_) | Content::FileGraph(_) => None,
         }
     }
 
     fn panes_mut(&mut self) -> Option<&mut Split<Session>> {
         match &mut self.content {
             Content::Terminal(panes) => Some(panes),
-            Content::Graph(_) => None,
+            Content::Graph(_) | Content::FileGraph(_) => None,
         }
     }
 
@@ -171,10 +181,21 @@ impl Tab {
         self.panes_mut()?.get_mut(focus)
     }
 
-    /// El título del panel con foco, o "Grafo".
+    /// El título del panel con foco, o "Grafo" / "Mapa de archivos".
     fn title(&self) -> String {
-        self.focused()
-            .map_or_else(|| "Grafo".into(), Session::title)
+        match &self.content {
+            Content::Terminal(_) => self
+                .focused()
+                .map_or_else(|| "Grafo".into(), Session::title),
+            Content::Graph(_) => "Grafo".into(),
+            Content::FileGraph(fg) => {
+                if self.repo.is_some() {
+                    "Mapa de archivos".into()
+                } else {
+                    format!("Mapa · {}", folder_name(fg.root()))
+                }
+            }
+        }
     }
 
     /// El logo del agente de esta pestaña (ver `agent_logo`).
@@ -512,6 +533,8 @@ enum Action {
     Review(usize),
     /// Abrir (o enfocar, si ya está) la pestaña Grafo del repo de esa pestaña.
     Graph(usize),
+    /// Abrir (o enfocar, si ya está) la pestaña Mapa de archivos de esa pestaña.
+    FileGraph(usize),
     /// Poner al día el mapa del proyecto (`AGENTS.md`) del repo de esa pestaña.
     UpdateMap(usize),
     /// Fusionar la rama de esa pestaña en la rama del repo principal.
@@ -1110,6 +1133,39 @@ impl Orion {
         };
     }
 
+    /// Abre (o enfoca, si ya está) la pestaña con el mapa de archivos de la pestaña `i`.
+    fn open_file_graph(&mut self, i: usize) {
+        let Some(tab) = self.tabs.get(i) else {
+            return;
+        };
+        let repo = tab.repo.clone();
+        let target = tab
+            .worktree
+            .clone()
+            .or_else(|| repo.clone())
+            .or_else(|| tab.focused().and_then(|s| s.cwd.clone()))
+            .or_else(|| match &tab.content {
+                Content::FileGraph(fg) => Some(fg.root().to_path_buf()),
+                _ => None,
+            });
+        let Some(target) = target else {
+            self.show_toast("No sé en qué carpeta estás");
+            return;
+        };
+        let target_key = same_path_key(&target);
+        let existing = self.tabs.iter().position(|t| match &t.content {
+            Content::FileGraph(fg) => same_path_key(fg.root()) == target_key,
+            _ => false,
+        });
+        self.active = match existing {
+            Some(open) => open,
+            None => {
+                self.tabs.push(Tab::file_graph(target, repo));
+                self.tabs.len() - 1
+            }
+        };
+    }
+
     /// Abre "Ver cambios" para la pestaña `i` (que tiene worktree).
     fn open_review(&mut self, i: usize) {
         let Some(tab) = self.tabs.get(i) else { return };
@@ -1332,6 +1388,7 @@ impl Orion {
             Action::OpenSaved(i) => self.open_saved(ctx, i),
             Action::Review(i) => self.open_review(i),
             Action::Graph(i) => self.open_graph(i),
+            Action::FileGraph(i) => self.open_file_graph(i),
             Action::UpdateMap(i) => self.update_map(i),
             Action::Merge(i) => self.merge_tab(i),
             Action::Discard(i) => self.discard_tab(ctx, i),
@@ -1518,6 +1575,26 @@ impl Orion {
                     .show(&mut pane_ui, |ui| {
                         graph.keys = keys;
                         graph.ui(ui);
+                    });
+                let stroke = egui::Stroke::new(1.0, theme().line());
+                ui.painter()
+                    .rect_stroke(inner, PANE_RADIUS, stroke, egui::StrokeKind::Inside);
+                return false;
+            }
+            Content::FileGraph(fg) => {
+                let frame = surface(theme().sidebar());
+                let hole = [inner.shrink(1.0)];
+                chrome::paint_around(ui.painter(), area, hole, PANE_RADIUS - 1.0, frame);
+                let builder = egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .id_salt("mapa-archivos");
+                let mut pane_ui = ui.new_child(builder);
+                egui::Frame::central_panel(pane_ui.style())
+                    .fill(surface(theme().bg))
+                    .corner_radius(PANE_RADIUS)
+                    .show(&mut pane_ui, |ui| {
+                        fg.keys = keys;
+                        fg.ui(ui);
                     });
                 let stroke = egui::Stroke::new(1.0, theme().line());
                 ui.painter()
@@ -1750,12 +1827,18 @@ impl eframe::App for Orion {
                 tab.repo_check = Some(rx);
             }
         }
-        // Pestañas Grafo: recoger lo que terminó, recargar la que vuelve a estar activa y vigilar el repo.
+        // Pestañas Grafo y Mapa de archivos: recoger lo que terminó, recargar la que vuelve a estar activa y vigilar el repo.
         let mut terminals = Vec::new();
         for (i, tab) in self.tabs.iter_mut().enumerate() {
-            if let Content::Graph(graph) = &mut tab.content {
-                graph.poll(ctx, i == self.active);
-                terminals.extend(graph.take_terminal());
+            match &mut tab.content {
+                Content::Graph(graph) => {
+                    graph.poll(ctx, i == self.active);
+                    terminals.extend(graph.take_terminal());
+                }
+                Content::FileGraph(fg) => {
+                    fg.poll(ctx, i == self.active);
+                }
+                Content::Terminal(_) => {}
             }
         }
         // "Abrir una terminal aquí" en un worktree: igual que "Terminal en la carpeta del repo".
@@ -2048,5 +2131,18 @@ mod tests {
         assert!(choice.worktree(&settings, false)); // el perfil lo pide
         assert!(!AgentChoice::Provider(0).worktree(&settings, false)); // primero en la carpeta
         assert!(AgentChoice::Provider(0).worktree(&settings, true)); // el repo ya está ocupado
+    }
+
+    #[test]
+    fn file_graph_tab_properties_and_title() {
+        let root = PathBuf::from("/repo/src");
+        let repo = Some(PathBuf::from("/repo"));
+        let tab_in_repo = Tab::file_graph(root.clone(), repo);
+        assert_eq!(tab_in_repo.title(), "Mapa de archivos");
+        assert!(tab_in_repo.panes().is_none());
+
+        let tab_loose = Tab::file_graph(root, None);
+        assert_eq!(tab_loose.title(), "Mapa · src");
+        assert!(tab_loose.panes().is_none());
     }
 }

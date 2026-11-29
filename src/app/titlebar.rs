@@ -5,7 +5,7 @@
 //! Dragging the bar moves the window; a double click maximizes it.
 
 use super::chrome::{Icon, icon_button, medium};
-use super::{Action, MAC, Orion};
+use super::{Action, Content, MAC, Orion};
 use crate::colors::{surface, theme};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, ViewportCommand, vec2};
@@ -146,12 +146,20 @@ impl Orion {
     /// folders in a quiet color and the last one in the text color. If the shell did not report
     /// a folder, the title of the pane.
     fn draw_location(&self, ui: &egui::Ui, space: Rect, center: f32) {
-        let Some(session) = self.tabs.get(self.active).and_then(|tab| tab.focused()) else {
+        let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        let (mut parents, name) = match &session.cwd {
-            Some(cwd) => breadcrumb(cwd, home().as_deref()),
-            None => (String::new(), session.title()),
+        let (mut parents, name) = match &tab.content {
+            Content::FileGraph(fg) => breadcrumb(fg.root(), home().as_deref()),
+            _ => {
+                let Some(session) = tab.focused() else {
+                    return;
+                };
+                match &session.cwd {
+                    Some(cwd) => breadcrumb(cwd, home().as_deref()),
+                    None => (String::new(), session.title()),
+                }
+            }
         };
         let layout = |parents: &str| {
             let quiet = TextFormat::simple(FontId::proportional(12.5), theme().muted());

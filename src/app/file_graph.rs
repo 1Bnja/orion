@@ -2,9 +2,6 @@
 //! con Barnes-Hut para proyectos grandes, cámara con zoom/paneo, efecto foco por vecindad y panel
 //! inspector de dependencias entrantes y salientes.
 
-// Temporal mientras `app.rs` aún no instancia `FileGraphTab` en esta rama.
-#![allow(dead_code)]
-
 use super::chrome::{
     Icon, RADIUS, icon_button, icon_text_button, label, medium, search_field, selectable_row,
     toggle,

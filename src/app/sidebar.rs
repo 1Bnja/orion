@@ -59,6 +59,7 @@ fn tab_detail(tab: &Tab) -> Detail {
     };
     let session = match (&tab.content, tab.focused()) {
         (Content::Graph(graph), _) => return quiet(graph.detail()),
+        (Content::FileGraph(fg), _) => return quiet(fg.detail()),
         (_, Some(session)) => session,
         (_, None) => return quiet(String::new()),
     };
@@ -138,12 +139,38 @@ fn graph_button(ui: &egui::Ui, rect: Rect, id: egui::Id) -> egui::Response {
     response
 }
 
+/// Un botón con tres círculos conectados dibujados con líneas: el mapa de archivos.
+/// ponytail: dibujado a mano porque no hay ícono PNG para esto en `assets/icons`.
+fn nodes_button(ui: &egui::Ui, rect: Rect, id: egui::Id) -> egui::Response {
+    let response = ui.interact(rect, id, Sense::click());
+    let color = if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, RADIUS - 1.0, theme().hover());
+        theme().fg
+    } else {
+        theme().muted()
+    };
+    let painter = ui.painter();
+    let c = rect.center();
+    let (top, left, right) = (c + vec2(0.0, -4.5), c + vec2(-4.5, 3.5), c + vec2(4.5, 3.5));
+    let stroke = Stroke::new(1.2, color);
+    painter.line_segment([top, left], stroke);
+    painter.line_segment([top, right], stroke);
+    painter.line_segment([left, right], stroke);
+    for node in [top, left, right] {
+        painter.circle_filled(node, 2.0, color);
+    }
+    response
+}
+
 /// The buttons of a repo header.
 struct HeaderButtons {
     /// Another agent or a terminal in that repo.
     plus: egui::Response,
     /// Its Grafo tab.
     graph: egui::Response,
+    /// Its file graph tab.
+    files: egui::Response,
 }
 
 /// The name of a group of tabs. Repo groups have two buttons on the right (returned).
@@ -152,8 +179,9 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<He
     let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let plus_rect = side_button(rect, ROW / 2.0);
     let graph_rect = plus_rect.translate(vec2(-22.0, 0.0));
+    let files_rect = graph_rect.translate(vec2(-22.0, 0.0));
     let end = if repo.is_some() {
-        graph_rect
+        files_rect
     } else {
         plus_rect
     };
@@ -163,12 +191,14 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<He
     );
     label(ui.painter(), text, name, medium(11.5), theme().muted());
     let repo = repo?;
+    let files = nodes_button(ui, files_rect, row.id.with("archivos"));
     let graph = graph_button(ui, graph_rect, row.id.with("grafo"));
     let plus = icon_button(ui, plus_rect, row.id.with("mas"), Icon::Plus);
     row.on_hover_text(repo.display().to_string());
     Some(HeaderButtons {
         plus: plus.on_hover_text("Otro agente en este proyecto"),
         graph: graph.on_hover_text("Ver grafo de ramas"),
+        files: files.on_hover_text("Ver mapa de archivos"),
     })
 }
 
@@ -362,6 +392,9 @@ impl Orion {
                     self.repo_menu(&buttons.plus, i, &name, action);
                     if buttons.graph.clicked() {
                         *action = Some(Action::Graph(i));
+                    }
+                    if buttons.files.clicked() {
+                        *action = Some(Action::FileGraph(i));
                     }
                 }
                 (shown, branches) = (Some(tab.repo.as_ref()), false);

@@ -4,9 +4,6 @@
 //! No depende de `egui`: devuelve datos puros (`FileGraph`) listos para dibujar o inspeccionar en
 //! tests sin interfaz gráfica.
 
-// Temporal mientras `app::file_graph` aún no consume este módulo en esta rama.
-#![allow(dead_code)]
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -117,6 +114,7 @@ pub(crate) fn load(root: &Path) -> Result<FileGraph, String> {
 
 /// Construye un `FileGraph` en memoria a partir de pares `(ruta_relativa, contenido)`.
 /// Útil para pruebas unitarias sin tocar el disco.
+#[cfg(test)]
 pub(crate) fn build_from_sources(root: PathBuf, sources: &[(&str, &str)]) -> FileGraph {
     let mut items: Vec<(String, Option<String>)> = sources
         .iter()

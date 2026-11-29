@@ -4,7 +4,7 @@
 
 use super::chrome::{Icon, draw_icon_size, draw_logo, medium};
 use super::overlay::{self, dim_text, faint_text, mix, tint};
-use super::{Action, Orion};
+use super::{Action, Content, Orion};
 use crate::colors::theme;
 use crate::logo::Logo;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -569,6 +569,12 @@ impl Orion {
 
         // Proyecto de la pestaña activa: una terminal u otro agente, sin tocar el mouse.
         // (`get`: en el inicio no hay pestañas.)
+        let has_folder = self.tabs.get(a).is_some_and(|tab| {
+            tab.worktree.is_some()
+                || tab.repo.is_some()
+                || tab.focused().and_then(|s| s.cwd.as_ref()).is_some()
+                || matches!(tab.content, Content::FileGraph(_))
+        });
         if let Some(repo) = self.tabs.get(a).and_then(|t| t.repo.as_deref()) {
             let project = super::folder_name(repo);
             list.push(Command::new(
@@ -584,6 +590,13 @@ impl Orion {
                 "Ver grafo de ramas",
                 "Ramas y commits del repo",
                 Action::Graph(a),
+            ));
+            list.push(Command::run(
+                Projects,
+                Icon::Folder,
+                "Ver mapa de archivos",
+                "Nodos y vínculos entre archivos de la carpeta",
+                Action::FileGraph(a),
             ));
             let map = crate::project_map::find(repo).unwrap_or(crate::project_map::NAMES[0]);
             let detail = format!("{map}: la estructura al día para todos los agentes");
@@ -627,6 +640,14 @@ impl Orion {
                     .inside(Page::Project, format!("{name} · carpeta del repo")),
                 );
             }
+        } else if has_folder {
+            list.push(Command::run(
+                Projects,
+                Icon::Folder,
+                "Ver mapa de archivos",
+                "Nodos y vínculos entre archivos de la carpeta",
+                Action::FileGraph(a),
+            ));
         }
         // Proyectos guardados que no están abiertos.
         for (i, saved) in self.saved.iter().enumerate() {
