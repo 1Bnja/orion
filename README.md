@@ -41,7 +41,8 @@ its own branch, and Orion tells you when one of them needs you.
 - **Grafo tab**: the branch icon on a project header (or palette → "Ver grafo de ramas") shows the
   repo's branches and commits as a graph, with search (`Enter` jumps to the next match), ref chips
   and commit details. Fetch, pull, push, branches, stashes, merges and pull requests are there too,
-  and the changes panel stages by file or by hunk before committing.
+  and the changes panel stages by file or by hunk before committing. Right-click a merge to fold
+  the branch it brought in into a single row; click that row to unfold it.
 - A command palette (`Ctrl+Shift+P`) finds any action by name and shows its shortcut.
 - Agent tabs show a small logo of their agent (a generic terminal for other commands), also in the
   agent menus and the palette. It takes the colors of your theme. The logos are simple shapes drawn
@@ -59,7 +60,10 @@ its own branch, and Orion tells you when one of them needs you.
   agent per subtask, each in its own worktree and branch. While it runs, subtasks are grouped by
   round, the next one is marked, and each working agent shows how long it has been going (`12 s`,
   `3 min`, `1 h 5 min`) and its latest line of activity. Requires
-  [Claude Code](https://code.claude.com), installed and signed in.
+  [Claude Code](https://code.claude.com), installed and signed in. Rules that apply to every
+  subtask ("run the tests", "commit on your branch") go once in `.orion/instructions.md` at the
+  repo root: Orion appends that text to each subtask's prompt and shows it, collapsed, in the plan
+  step. Commit the file if you want to share those rules with the rest of the team.
 - **A shared map of the project** (`AGENTS.md`): the structure of the repo and the conventions of
   the house, in one file that every agent reads. The orchestrator's planner reads it before
   splitting the task, and each subtask starts by reading it, whichever CLI runs it, so they all
@@ -70,6 +74,11 @@ its own branch, and Orion tells you when one of them needs you.
   to write. Agents that look for a file of their own (`CLAUDE.md`, `GEMINI.md`…) get a one-line
   pointer to it, and only if you have that CLI installed. Nothing is committed: the changes show up
   in the Grafo tab like any other.
+- **Usage and cost**: each subtask card shows the tokens its agent spent and an estimated cost,
+  with a total for the plan; the sidebar shows today's total, and hovering any of them breaks it
+  down by tool and model. Orion reads the session files that Claude Code and Codex keep on disk
+  (no API calls); other CLIs show «sin datos». Claude prices are built in; add or override them
+  with `[[price]]` in `config.toml` (USD per million tokens), which Codex models need to get a cost.
 - **Alerts**: a tab shows a pulsing dot when an agent finishes or asks for permission, even if
   you're looking at another tab.
 - **`Shift+Enter`** adds a new line, for multi-line prompts.

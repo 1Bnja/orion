@@ -243,6 +243,20 @@ fn read_map_first(map: &str) -> String {
     )
 }
 
+/// El texto del proyecto que va al final del prompt de cada subtarea, relativo a la raíz del repo.
+/// Se lee de la carpeta principal, no del worktree: no hace falta que git lo siga.
+pub(crate) const INSTRUCTIONS_FILE: &str = ".orion/instructions.md";
+
+/// Lo que dice `INSTRUCTIONS_FILE`; `None` si no está, no se puede leer o está vacío.
+/// ponytail: viaja entero en la línea de comandos (los shims .cmd cortan cerca de 8000
+/// caracteres); si alguien escribe tanto, habrá que pedirle al agente que lea el archivo.
+pub(crate) fn project_instructions(repo: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(repo.join(INSTRUCTIONS_FILE)).ok()?;
+    // El Bloc de notas puede dejar un BOM, que `trim` no quita.
+    let text = text.trim_start_matches('\u{feff}').trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
 /// Las instrucciones para el planificador, con la tarea al final. `schema` va en el texto para los
 /// CLIs que no pueden hacerlo cumplir.
 fn instructions(
@@ -1248,6 +1262,22 @@ executor = "mi-agente --interactive {prompt}"
         // Sin mapa en el repo, no se le pide leer nada.
         let sin = agent_command(&SHELLS[0], &s, &all, None);
         assert!(!sin.contains("AGENTS.md"), "{sin}");
+    }
+
+    #[test]
+    fn project_instructions_come_trimmed_and_only_if_there_is_text() {
+        let repo = std::env::temp_dir().join(format!("orion-instr-{}", std::process::id()));
+        std::fs::create_dir_all(repo.join(".orion")).unwrap();
+        assert_eq!(project_instructions(&repo), None);
+        let file = repo.join(INSTRUCTIONS_FILE);
+        std::fs::write(&file, " \n\n").unwrap();
+        assert_eq!(project_instructions(&repo), None);
+        std::fs::write(&file, "\u{feff}Pasa los tests.\n").unwrap();
+        assert_eq!(
+            project_instructions(&repo).as_deref(),
+            Some("Pasa los tests.")
+        );
+        std::fs::remove_dir_all(repo).unwrap();
     }
 
     #[test]

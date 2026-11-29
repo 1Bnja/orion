@@ -12,7 +12,8 @@ use super::overlay;
 use super::{AgentStatus, Orion, Tab};
 use crate::orchestrator::{
     Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, add_subtask, agent_command, conflict_note,
-    gate, has_commits, launch_blocker, prepare_worktree, remove_subtask, toggle_dependency,
+    gate, has_commits, launch_blocker, prepare_worktree, project_instructions, remove_subtask,
+    toggle_dependency,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -248,6 +249,14 @@ impl Orchestrate {
         self.paused
     }
 
+    /// Los worktrees de las subtareas que llegaron a arrancar: de ellos se lee el consumo.
+    pub(super) fn worktrees(&self) -> Vec<PathBuf> {
+        (self.plan.iter())
+            .filter_map(|(_, run)| run.branch())
+            .map(|branch| crate::agents::worktree_path(&self.dir, branch))
+            .collect()
+    }
+
     /// Guarda el plan si cambió. Si no se puede escribir, solo se pierde al cerrar Orion.
     fn persist(&mut self) {
         if self.plan == self.saved {
@@ -371,6 +380,10 @@ impl Orion {
             .map(|e| (e.clone(), crate::orchestrator::problem(e)))
             .collect();
         let activity = self.last_activity();
+        let spend = view::Spend {
+            report: &self.usage.report,
+            prices: &self.settings.prices,
+        };
         let o = &mut self.orchestrate;
         // Con un menú abierto, Escape es para él.
         let escape = open
@@ -379,7 +392,7 @@ impl Orion {
         let step = o.step();
         let mut intents = Vec::new();
         let shown = overlay::show(ctx, "orquestador", open, view::WIDTH, 0.045, |ui| {
-            view::panel(ui, o, &step, &team, &activity, &mut intents);
+            view::panel(ui, o, &step, &team, &activity, &spend, &mut intents);
         })?;
         // Saliendo: se ve, pero ya no hace nada.
         if !open {
@@ -701,6 +714,9 @@ impl Orion {
                 s.title
             )
         });
+        if let Some(common) = project_instructions(&repo) {
+            s.prompt = format!("{} {common}", s.prompt);
+        }
         let catalog = crate::orchestrator::catalog(&self.settings);
         let map = crate::project_map::find(&repo);
         let command = |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog, map);

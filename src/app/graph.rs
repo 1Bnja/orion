@@ -5,6 +5,8 @@
 //! la fila de un commit, con un codo redondeado; cada fila lleva una banda tenue del color de
 //! su carril que une el nodo con el mensaje, y las refs son chips del mismo color unidos al
 //! nodo por una línea. Todos los colores salen del tema: al cambiarlo, el grafo cambia con él.
+//!
+//! Con el clic derecho, una rama ya fusionada se pliega en una sola fila; un clic la despliega.
 
 use super::chrome::{
     Icon, icon_text_button, label, medium, paint_icon, search_field, selectable_row, toggle,
@@ -12,13 +14,14 @@ use super::chrome::{
 use super::graph_actions::{self, Actions, Target};
 use super::graph_panels::Panels;
 use crate::colors::{mix, readable, theme};
-use crate::git_graph::{self, Commit, Graph, Refs, Row};
+use crate::git_graph::{self, Branch, Commit, Graph, Refs, Row};
 use eframe::egui::epaint::PathShape;
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rangef, Rect, Sense, Stroke, StrokeKind, pos2,
     vec2,
 };
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -58,7 +61,17 @@ const LANE_COLORS: [usize; 12] = [4, 2, 5, 3, 6, 1, 12, 10, 13, 11, 14, 9];
 
 /// El estado de la vista.
 pub(super) struct GraphView {
+    /// El grafo que se ve: cada rama plegada ocupa una sola fila.
     pub(super) graph: Graph,
+    /// Todos los commits leídos, sin plegar.
+    all: Vec<Commit>,
+    /// Las ramas fusionadas que hay en `all`.
+    branches: Vec<Branch>,
+    /// Puntas de las ramas plegadas (por hash, para que sobrevivan a las recargas).
+    /// ponytail: dura lo que la pestaña; para recordarlo habría que guardarlo por repo.
+    folded: HashSet<String>,
+    /// Los commits que esconde cada fila plegada, por el hash de la fila.
+    hidden: HashMap<String, Vec<Commit>>,
     /// Índice en `graph.commits`. Al recargar el grafo se vuelve a ubicar por id (ver `replace`).
     pub(super) selected: Option<usize>,
     pub(super) filter: String,
@@ -215,17 +228,22 @@ fn matches(commit: &Commit, needle: &str) -> bool {
         .any(|text| text.to_lowercase().contains(needle))
 }
 
-/// La coincidencia que sigue a `from` (o la anterior, con `back`), dando la vuelta.
-fn next_match(commits: &[Commit], needle: &str, from: Option<usize>, back: bool) -> Option<usize> {
-    let n = commits.len();
-    if needle.is_empty() || n == 0 {
+/// La fila que coincide (`hit`) y sigue a `from` entre `n` (o la anterior, con `back`),
+/// dando la vuelta.
+fn next_match(
+    n: usize,
+    from: Option<usize>,
+    back: bool,
+    hit: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if n == 0 {
         return None;
     }
     // Sin selección se empieza justo antes de la primera (o de la última).
     let from = from.unwrap_or(if back { 0 } else { n - 1 });
     (1..=n)
         .map(|k| (from + if back { n - k } else { k }) % n)
-        .find(|&i| matches(&commits[i], needle))
+        .find(|&i| hit(i))
 }
 
 /// Cómo dejaste la vista: se guarda en graph.json, al lado de config.toml.
@@ -622,6 +640,10 @@ pub(super) struct ListClicks {
 impl GraphView {
     pub(super) fn new(graph: Graph) -> Self {
         Self {
+            all: graph.commits.clone(),
+            branches: git_graph::merged_branches(&graph.commits),
+            folded: HashSet::new(),
+            hidden: HashMap::new(),
             graph,
             selected: None,
             filter: String::new(),
@@ -639,9 +661,77 @@ impl GraphView {
     /// Cambia el grafo por uno recién leído. La selección sigue al mismo commit (por su id: los
     /// índices cambian si entraron commits nuevos) y se pierde si ese commit ya no está.
     pub(super) fn replace(&mut self, graph: Graph) {
+        self.all = graph.commits.clone();
+        self.branches = git_graph::merged_branches(&self.all);
+        self.show(graph);
+    }
+
+    /// Pone a la vista `graph` (el de `all`) con lo que esté plegado. Si el commit elegido
+    /// queda escondido, se elige la fila que lo esconde.
+    fn show(&mut self, mut graph: Graph) {
         let id = self.selected.and_then(|i| self.graph.commits.get(i));
-        self.selected = id.and_then(|old| graph.commits.iter().position(|c| c.id == old.id));
+        let id = id.map(|c| c.id.clone());
+        let folded: Vec<&Branch> = (self.branches.iter())
+            .filter(|b| self.folded.contains(&self.all[b.commits[0]].id))
+            .collect();
+        self.hidden = (folded.iter())
+            .map(|b| {
+                let commits: Vec<Commit> = b.commits.iter().map(|&i| self.all[i].clone()).collect();
+                (commits[0].id.clone(), commits)
+            })
+            .collect();
+        if !folded.is_empty() {
+            graph = git_graph::build(git_graph::fold(&self.all, &folded));
+        }
+        self.selected = id.and_then(|id| {
+            let row = self.row_of(&id).unwrap_or(&id);
+            graph.commits.iter().position(|c| c.id == row)
+        });
         self.graph = graph;
+    }
+
+    /// El hash de la fila plegada que esconde el commit `id`.
+    fn row_of(&self, id: &str) -> Option<&str> {
+        (self.hidden.iter())
+            .find(|(_, commits)| commits.iter().any(|c| c.id == id))
+            .map(|(row, _)| row.as_str())
+    }
+
+    /// Pliega la rama de punta `tip`, o la despliega si ya lo estaba.
+    fn toggle_fold(&mut self, tip: &str) {
+        if !self.folded.remove(tip) {
+            self.folded.insert(tip.to_string());
+        }
+        self.show(git_graph::build(self.all.clone()));
+    }
+
+    /// Despliega la rama que esconde el commit `id`, si alguna.
+    pub(super) fn reveal(&mut self, id: &str) {
+        // La punta comparte hash con su fila: ya se puede elegir sin desplegar.
+        if let Some(row) = self.row_of(id).filter(|&row| row != id) {
+            let row = row.to_string();
+            self.toggle_fold(&row);
+        }
+    }
+
+    /// Las ramas que se pueden plegar desde la fila `i` (el merge que las trajo o cualquiera
+    /// de sus commits): el hash de su punta y su nombre.
+    fn foldable(&self, i: usize) -> Vec<(String, Option<String>)> {
+        let commit = &self.graph.commits[i];
+        (self.branches.iter())
+            .filter_map(|b| {
+                let tip = &self.all[b.commits[0]].id;
+                let here = commit.parents.iter().skip(1).any(|p| p == tip)
+                    || b.commits.iter().any(|&k| self.all[k].id == commit.id);
+                (here && !self.folded.contains(tip)).then(|| (tip.clone(), b.name.clone()))
+            })
+            .collect()
+    }
+
+    /// ¿La fila coincide con la búsqueda? Una plegada, también por lo que esconde.
+    fn found(&self, commit: &Commit, needle: &str) -> bool {
+        let hidden = self.hidden.get(&commit.id);
+        matches(commit, needle) || hidden.is_some_and(|h| h.iter().any(|c| matches(c, needle)))
     }
 
     /// Filas de la lista antes del primer commit: la del WIP, si hay cambios.
@@ -763,7 +853,10 @@ impl GraphView {
     /// Salta a la siguiente coincidencia de la búsqueda (o a la anterior), dando la vuelta.
     fn jump(&mut self, back: bool) {
         let needle = self.filter.trim().to_lowercase();
-        let found = next_match(&self.graph.commits, &needle, self.selected, back);
+        let commits = &self.graph.commits;
+        let found = next_match(commits.len(), self.selected, back, |i| {
+            !needle.is_empty() && self.found(&commits[i], &needle)
+        });
         if let Some(i) = found {
             self.go_to(i);
         }
@@ -813,7 +906,7 @@ impl GraphView {
             let need = graph_need(self.graph.lanes);
             let cols = Columns::new(area.x_range(), self.refs_w, self.graph_w, need);
             self.header(ui, &cols);
-            let with_initials = several_authors(&self.graph.commits);
+            let with_initials = several_authors(&self.all);
             let offset = self.offset();
             let mut scroll = egui::ScrollArea::vertical().auto_shrink(false);
             if let Some(i) = self.scroll_to.take() {
@@ -823,6 +916,8 @@ impl GraphView {
             }
             let count = self.graph.commits.len();
             let total = offset + count + usize::from(more);
+            // Se aplica después de dibujar: cambia cuántas filas hay.
+            let mut toggled = None;
             scroll.show_rows(ui, ROW, total, |ui, visible| {
                 self.visible = visible.start.saturating_sub(offset)..visible.end - offset;
                 for index in visible {
@@ -836,10 +931,17 @@ impl GraphView {
                                     icon_text_button(ui, Icon::Plus, "Cargar más", true).clicked();
                             });
                         }
-                        Some(i) => self.row(ui, i, &cols, &needle, now, with_initials, actions),
+                        Some(i) => {
+                            let tip = self.row(ui, i, &cols, &needle, now, with_initials, actions);
+                            toggled = tip.or(toggled.take());
+                        }
                     }
                 }
             });
+            if let Some(tip) = toggled {
+                self.toggle_fold(&tip);
+                ui.ctx().request_repaint();
+            }
         });
         clicks
     }
@@ -888,19 +990,34 @@ impl GraphView {
         now: i64,
         with_initials: bool,
         actions: &mut Actions,
-    ) {
+    ) -> Option<String> {
         let selected = self.selected == Some(i);
         let (rect, response) = selectable_row(ui, ROW, selected);
+        // La punta de la rama que se pidió plegar o desplegar.
+        let mut toggled = None;
         if response.clicked() {
             self.selected = Some(i);
+            let id = &self.graph.commits[i].id;
+            toggled = self.hidden.contains_key(id).then(|| id.clone());
         }
-        response.context_menu(|ui| actions.commit_menu(ui, &self.graph.commits[i].id));
+        response.context_menu(|ui| {
+            for (tip, name) in self.foldable(i) {
+                let text = match name {
+                    Some(name) => format!("Plegar {name}"),
+                    None => "Plegar la rama fusionada".into(),
+                };
+                if graph_actions::item(ui, Icon::ChevronRight, &text, true) {
+                    toggled = Some(tip);
+                }
+            }
+            actions.commit_menu(ui, &self.graph.commits[i].id);
+        });
         let (commit, row) = (&self.graph.commits[i], &self.graph.rows[i]);
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, true, selected, &commit.subject)
         });
 
-        let opacity = if needle.is_empty() || matches(commit, needle) {
+        let opacity = if needle.is_empty() || self.found(commit, needle) {
             1.0
         } else {
             0.3
@@ -1088,6 +1205,7 @@ impl GraphView {
             );
             let _ = response.on_hover_text(text);
         }
+        toggled
     }
 }
 
@@ -1313,7 +1431,7 @@ impl GraphTab {
         match (&self.view, &self.error) {
             (_, Some(_)) => "No se pudo leer".into(),
             (None, None) => "Cargando…".into(),
-            (Some(view), None) => format!("{} commits", view.graph.commits.len()),
+            (Some(view), None) => format!("{} commits", view.all.len()),
         }
     }
 
@@ -1349,11 +1467,7 @@ impl GraphTab {
         self.panels.right(ui, view, &mut self.actions);
         self.actions.conflict_band(ui);
         self.panels.header(ui, view);
-        let clicks = view.list(
-            ui,
-            view.graph.commits.len() >= self.limit,
-            &mut self.actions,
-        );
+        let clicks = view.list(ui, view.all.len() >= self.limit, &mut self.actions);
         if clicks.wip {
             self.panels.open_wip(view);
         }
@@ -1594,15 +1708,19 @@ pub(super) mod tests {
             .filter(|&i| matches(&commits[i], "claude"))
             .collect();
         assert!(hits.len() >= 2, "{hits:?}");
-        let next = |from, back| next_match(&commits, "claude", from, back);
+        let hit = |i: usize| matches(&commits[i], "claude");
+        let next = |from, back| next_match(commits.len(), from, back, hit);
         assert_eq!(next(None, false), Some(hits[0]));
         assert_eq!(next(None, true), hits.last().copied());
         assert_eq!(next(Some(hits[0]), false), Some(hits[1]));
         // Da la vuelta en las dos direcciones.
         assert_eq!(next(hits.last().copied(), false), Some(hits[0]));
         assert_eq!(next(Some(hits[0]), true), hits.last().copied());
-        assert_eq!(next_match(&commits, "no está", None, false), None);
-        assert_eq!(next_match(&commits, "", None, false), None);
+        assert_eq!(next_match(commits.len(), None, false, |_| false), None);
+        // Con la búsqueda vacía no se salta a ningún lado.
+        let mut view = GraphView::new(sample());
+        view.jump(false);
+        assert_eq!(view.selected, None);
     }
 
     #[test]
@@ -1697,6 +1815,28 @@ pub(super) mod tests {
         // El autor completo ya no ocupa una columna: solo quedan sus iniciales en el nodo.
         assert!(!texts.iter().any(|t| t == "Ana Pérez" || t == "Claude"));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_folded_branch_survives_reloads_and_opens_on_demand() {
+        let mut view = GraphView::new(sample());
+        let ids: Vec<String> = view.all.iter().map(|c| c.id.clone()).collect();
+        let (tip, name) = view.foldable(1).remove(0);
+        assert_eq!((&tip, name.as_deref()), (&ids[3], Some("orion/tarea-1")));
+        // Se pliega con un commit de adentro elegido: queda elegida la fila plegada.
+        view.selected = Some(4);
+        view.toggle_fold(&tip);
+        assert_eq!((view.graph.commits.len(), view.selected), (7, Some(3)));
+        // La búsqueda encuentra la fila por lo que esconde.
+        view.selected = None;
+        view.filter = "lista de commits".into();
+        view.jump(false);
+        assert_eq!(view.selected, Some(3));
+        // `sample` cambia las fechas, no los hashes: sigue plegada.
+        view.replace(sample());
+        assert_eq!(view.graph.commits.len(), 7);
+        view.reveal(&ids[4]);
+        assert_eq!((view.graph.commits.len(), view.selected), (8, Some(3)));
     }
 
     #[test]
