@@ -12,6 +12,7 @@ use crate::blocks::Status;
 use crate::colors::{surface, theme};
 use crate::pty::{SHELLS, installed_shells};
 use crate::update::{self, State as UpdateState};
+use crate::usage;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use std::path::{Path, PathBuf};
 
@@ -24,7 +25,7 @@ const TITLE_Y: f32 = 13.0;
 const DETAIL_Y: f32 = 29.0;
 /// Lo que baja cada línea de la anterior.
 const LINE: f32 = 16.0;
-/// Rows with a single line (saved projects, group names, the version).
+/// Rows with a single line (saved projects, group names, today's usage, the version).
 const ROW: f32 = 26.0;
 /// Where the text of a row starts, after its dot.
 const TEXT_X: f32 = 26.0;
@@ -208,9 +209,11 @@ impl Orion {
                 self.new_tab_button(ui, &mut action);
                 ui.add_space(8.0);
 
-                // The version stays at the bottom; the rows scroll in what is left above it.
+                // The version stays at the bottom, under today's usage; the rows scroll in what
+                // is left above them.
                 let rest = ui.available_rect_before_wrap();
-                let (list, footer) = rest.split_top_bottom_at_y(rest.max.y - ROW);
+                let (list, bottom) = rest.split_top_bottom_at_y(rest.max.y - 2.0 * ROW);
+                let (today, footer) = bottom.split_top_bottom_at_y(bottom.max.y - ROW);
                 let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
@@ -218,6 +221,7 @@ impl Orion {
                         self.tab_rows(ui, &mut action);
                         self.saved_rows(ui, &mut action);
                     });
+                self.today_row(ui, today);
                 self.footer(ui, footer, &mut action);
             });
         action
@@ -611,6 +615,26 @@ impl Orion {
                 *action = Some(Action::OpenSaved(i));
             }
         }
+    }
+
+    /// Lo que gastaron hoy los agentes (los de un plan y los demás); al pasar el mouse, el
+    /// desglose por herramienta y modelo.
+    fn today_row(&self, ui: &egui::Ui, rect: Rect) {
+        let today = self.usage.report.today.as_ref();
+        let prices = &self.settings.prices;
+        let text = today.map_or_else(|| "calculando…".into(), |t| usage::summary(t, prices));
+        label(
+            ui.painter(),
+            rect.shrink2(vec2(10.0, 0.0)),
+            format!("Hoy: {text}"),
+            FontId::proportional(11.5),
+            theme().muted(),
+        );
+        let row = ui.interact(rect, ui.scope_id().with("consumo"), Sense::hover());
+        match today.filter(|t| !t.is_empty()) {
+            Some(t) => row.on_hover_text(usage::breakdown(t, prices)),
+            None => row.on_hover_text("Consumo de hoy según Claude Code y Codex"),
+        };
     }
 
     /// The last line of the sidebar: Orion's version (a click looks for a new one) or, when

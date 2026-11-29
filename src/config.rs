@@ -107,6 +107,27 @@ pub(crate) fn config_text(settings: &Settings) -> String {
         executors +=
             &format!("\n[[executor]]\nid = {id}\nuse_for = {use_for}\ncommand = {command}\n");
     }
+    let mut prices = String::new();
+    for p in &settings.prices {
+        let model = toml::Value::String(p.model.clone());
+        prices += &format!(
+            "\n[[price]]\nmodel = {model}\ninput = {}\noutput = {}\n",
+            p.input, p.output
+        );
+        for (key, value) in [
+            ("cache_read", p.cache_read),
+            ("cache_write", p.cache_write),
+            ("cache_write_1h", p.cache_write_1h),
+        ] {
+            if let Some(value) = value {
+                prices += &format!("{key} = {value}\n");
+            }
+        }
+    }
+    if prices.is_empty() {
+        prices = "# [[price]]\n# model = \"gpt-5-codex\"\n# input = 1.0\n# output = 8.0\n# cache_read = 0.1\n"
+            .into();
+    }
     // El modificador de los atajos de Orion: Cmd en Mac, Ctrl en Windows.
     let key = if cfg!(target_os = "macos") {
         "Cmd"
@@ -175,10 +196,15 @@ line_height = {:.2}
 # id = "deepseek-pro"
 # use_for = "programar algo normal, barato"
 # command = "opencode -m deepseek/deepseek-v4-pro --prompt {{prompt}}"
+
+# Precios para estimar el consumo, en USD por millón de tokens. Los modelos de Claude ya vienen;
+# un [[price]] con el nombre de un modelo (con o sin la fecha) reemplaza al de fábrica.
+# cache_read y cache_write, si faltan, valen lo que input; cache_write_1h, lo que cache_write.
 "#,
         settings.font.size, settings.font.line_height
     );
-    text + &themes_extra + &agents + &executors
+    // Los precios van primero: su explicación cierra el texto de arriba.
+    text + &prices + &themes_extra + &agents + &executors
 }
 
 /// Guarda la configuración en config.toml (creando la carpeta si hace falta).
@@ -219,6 +245,20 @@ pub(crate) struct Settings {
     /// Ejecutores extra del orquestador ([[executor]] en el archivo).
     #[serde(rename = "executor")]
     pub(crate) executors: Vec<Executor>,
+    /// Precios por modelo ([[price]] en el archivo), sobre los de fábrica de `usage`.
+    #[serde(rename = "price")]
+    pub(crate) prices: Vec<Price>,
+}
+
+/// USD por millón de tokens de un modelo. Las claves de caché son opcionales.
+#[derive(serde::Deserialize, Clone, PartialEq, Debug)]
+pub(crate) struct Price {
+    pub(crate) model: String,
+    pub(crate) input: f64,
+    pub(crate) output: f64,
+    pub(crate) cache_read: Option<f64>,
+    pub(crate) cache_write: Option<f64>,
+    pub(crate) cache_write_1h: Option<f64>,
 }
 
 /// Un tema guardado por el usuario: colores completos, no solo overrides.
@@ -423,6 +463,7 @@ impl Default for Settings {
             custom_themes: Vec::new(),
             agents: Vec::new(),
             executors: Vec::new(),
+            prices: Vec::new(),
         }
     }
 }
@@ -803,6 +844,25 @@ mod tests {
             "Acrílico"
         );
         assert!(parse_settings("backdrop = 'vidrio'").is_err());
+    }
+
+    #[test]
+    fn saved_prices_come_back() {
+        // El ejemplo va comentado.
+        let text = config_text(&Settings::default());
+        assert!(parse_settings(&text).unwrap().prices.is_empty());
+        let s = Settings {
+            prices: vec![Price {
+                model: "gpt-x".into(),
+                input: 1.25,
+                output: 10.0,
+                cache_read: Some(0.125),
+                cache_write: None,
+                cache_write_1h: None,
+            }],
+            ..Settings::default()
+        };
+        assert_eq!(parse_settings(&config_text(&s)).unwrap().prices, s.prices);
     }
 
     #[test]

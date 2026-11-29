@@ -377,6 +377,8 @@ pub(crate) struct Orion {
     menu: SettingsMenu,
     palette: Palette,
     orchestrate: orchestrate::Orchestrate,
+    /// Tokens y costo de hoy y de los agentes del plan.
+    usage: crate::usage::Monitor,
     project: Project,
     /// La ventana "Ver cambios" de una pestaña con worktree.
     review: Option<review::Review>,
@@ -666,6 +668,7 @@ impl Orion {
             menu: SettingsMenu::default(),
             palette: Palette::default(),
             orchestrate: orchestrate::Orchestrate::restore(),
+            usage: Default::default(),
             project: Default::default(),
             review: None,
             saved: project::load_saved(),
@@ -1890,6 +1893,7 @@ impl eframe::App for Orion {
             self.launch_plan(&ctx, subtasks);
         }
         self.advance_plan(&ctx);
+        self.usage.poll(&ctx, self.orchestrate.worktrees());
         if let Some((dir, choices, worktree)) = self.project_window(&ctx) {
             for choice in choices {
                 self.launch_project(&ctx, dir.clone(), choice, worktree);

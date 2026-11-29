@@ -30,6 +30,7 @@ mod project_map;
 mod pty;
 mod renderer;
 mod update;
+mod usage;
 
 fn main() -> Result<(), pty::Error> {
     // Tamaño inicial; se corrige en el primer frame, cuando ya sabemos cuánto mide la ventana.

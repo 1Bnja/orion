@@ -452,6 +452,12 @@ pub(crate) fn worktree_branch(path: &Path) -> Option<String> {
     Some(format!("orion/{folder}"))
 }
 
+/// La carpeta del worktree de una rama `orion/…` de `repo` (lo inverso de `worktree_branch`).
+pub(crate) fn worktree_path(repo: &Path, branch: &str) -> PathBuf {
+    let folder = branch.strip_prefix("orion/").unwrap_or(branch);
+    repo.join(".orion").join("worktrees").join(folder)
+}
+
 /// Copia al worktree lo que liste `<root>/.worktreeinclude`: una ruta relativa por línea (archivo o carpeta).
 /// Salta lo vacío, los `#`, lo que no existe, las rutas absolutas y las que tengan `..`. Los errores se ignoran.
 fn copy_included(root: &Path, worktree: &Path) {

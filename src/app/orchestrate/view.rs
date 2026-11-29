@@ -8,8 +8,9 @@ use super::super::overlay::{
 use super::graph::{self, Edge};
 use super::{Orchestrate, Run, Step};
 use crate::colors::theme;
-use crate::config::Executor;
+use crate::config::{Executor, Price};
 use crate::orchestrator::{MAX_SUBTASKS, PLANNERS, Subtask, launch_blocker, toggle_dependency};
+use crate::usage::{self, Report};
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
@@ -56,6 +57,12 @@ pub(super) enum Intent {
 
 /// Un ejecutor del catálogo y por qué no se puede usar (None = está instalado).
 pub(super) type Member = (Executor, Option<String>);
+
+/// Lo leído del consumo y con qué precios se cuenta.
+pub(super) struct Spend<'a> {
+    pub(super) report: &'a Report,
+    pub(super) prices: &'a [Price],
+}
 
 /// Puntos de partida para no empezar con la caja vacía: nombre y texto.
 const EXAMPLES: [(&str, &str); 4] = [
@@ -116,6 +123,7 @@ pub(super) fn panel(
     step: &Step,
     team: &[Member],
     activity: &HashMap<u64, String>,
+    spend: &Spend,
     out: &mut Vec<Intent>,
 ) {
     let current = if !o.plan.is_empty() {
@@ -141,7 +149,7 @@ pub(super) fn panel(
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 if !o.plan.is_empty() {
-                    running(ui, o, activity, out);
+                    running(ui, o, activity, spend, out);
                 } else {
                     match step {
                         Step::Writing => writing(ui, o, team, out),
@@ -1155,7 +1163,58 @@ fn waiting_text<'a>(deps: impl IntoIterator<Item = (usize, &'a Run, Option<Durat
     }
 }
 
-fn running(ui: &mut Ui, o: &Orchestrate, activity: &HashMap<u64, String>, out: &mut Vec<Intent>) {
+/// El total del plan: lo de todas las subtareas que arrancaron, y cuántas no tienen datos.
+fn plan_spend(ui: &mut Ui, o: &Orchestrate, spend: &Spend) {
+    let dirs = o.worktrees();
+    if dirs.is_empty() {
+        return;
+    }
+    let read: Vec<_> = (dirs.iter())
+        .filter_map(|dir| spend.report.agents.get(dir))
+        .collect();
+    let total = usage::merge(read.iter().copied());
+    let mut text = if read.len() < dirs.len() {
+        "calculando…".into()
+    } else {
+        usage::summary(&total, spend.prices)
+    };
+    let empty = read.iter().filter(|t| t.is_empty()).count();
+    if !total.is_empty() && empty > 0 {
+        text += &format!(" · subtareas sin datos: {empty}");
+    }
+    let text = RichText::new(format!("Consumo del plan: {text}"))
+        .size(12.5)
+        .color(theme().fg);
+    let label = ui.label(text);
+    if !total.is_empty() {
+        label.on_hover_text(usage::breakdown(&total, spend.prices));
+    }
+}
+
+/// Lo que gastó el agente de una subtarea.
+fn subtask_spend(ui: &mut Ui, dir: &std::path::Path, spend: &Spend) {
+    let used = spend.report.agents.get(dir);
+    let text = used.map_or_else(|| "calculando…".into(), |t| usage::summary(t, spend.prices));
+    ui.horizontal(|ui| {
+        ui.add_space(32.0);
+        let label = ui.label(
+            RichText::new(format!("Consumo: {text}"))
+                .size(11.5)
+                .color(dim_text()),
+        );
+        if let Some(t) = used.filter(|t| !t.is_empty()) {
+            label.on_hover_text(usage::breakdown(t, spend.prices));
+        }
+    });
+}
+
+fn running(
+    ui: &mut Ui,
+    o: &Orchestrate,
+    activity: &HashMap<u64, String>,
+    spend: &Spend,
+    out: &mut Vec<Intent>,
+) {
     if o.paused {
         note(
             ui,
@@ -1183,6 +1242,7 @@ fn running(ui: &mut Ui, o: &Orchestrate, activity: &HashMap<u64, String>, out: &
         let filled = Rect::from_min_size(bar.min, vec2(bar.width() * part, bar.height()));
         ui.painter().rect_filled(filled, 3.0, tint(0.75));
     }
+    plan_spend(ui, o, spend);
     if let Some((s, _)) = o.plan.iter().find(|(_, run)| matches!(run, Run::Waiting)) {
         note(ui, &format!("Siguiente: {}", s.title));
     }
@@ -1343,6 +1403,10 @@ fn running(ui: &mut Ui, o: &Orchestrate, activity: &HashMap<u64, String>, out: &
                         let text = RichText::new(row).size(11.0).color(dim_text());
                         ui.add(egui::Label::new(text).truncate());
                     });
+                }
+                if let Some(branch) = run.branch() {
+                    let dir = crate::agents::worktree_path(&o.dir, branch);
+                    subtask_spend(ui, &dir, spend);
                 }
                 if let Some(why) = why {
                     ui.horizontal(|ui| {
