@@ -173,7 +173,8 @@ struct HeaderButtons {
     files: egui::Response,
 }
 
-/// The name of a group of tabs. Repo groups have two buttons on the right (returned).
+/// El nombre de un grupo de pestañas. Los grupos de repo tienen tres botones a la derecha
+/// (mapa de archivos, grafo de ramas y nuevo agente/terminal).
 fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<HeaderButtons> {
     ui.add_space(6.0);
     let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());

@@ -1985,4 +1985,94 @@ mod tests {
                 .join("file_graph.rs")
         );
     }
+
+    #[test]
+    fn barnes_hut_and_simulation_handle_single_node_safely() {
+        let graph = build_from_sources(PathBuf::from("/repo"), &[("src/only.rs", "")]);
+        let mut sim = Simulation::new(&graph);
+        let tree = QuadTree::build(&sim.pos, &[0]);
+        let force = tree.repel(0, 0, &sim.pos, Forces::default().repel_force);
+        assert_eq!(force, Vec2::ZERO);
+
+        sim.step(&graph, &Forces::default(), true, None);
+        assert!(sim.sleeping);
+        assert!(sim.pos[0].x.is_finite() && sim.pos[0].y.is_finite());
+        assert!(sim.vel[0].x.is_finite() && sim.vel[0].y.is_finite());
+    }
+
+    #[test]
+    fn camera_zoom_at_keeps_cursor_anchor_fixed_and_fit_frames_nodes() {
+        let center = pos2(500.0, 300.0);
+        let cursor = pos2(680.0, 210.0);
+        let mut cam = Camera {
+            pan: vec2(-30.0, 15.0),
+            zoom: 1.0,
+        };
+        let before_world = screen_to_world(cursor, center, cam.pan, cam.zoom);
+        cam.zoom_at(cursor, center, 1.75);
+        let after_screen = world_to_screen(before_world, center, cam.pan, cam.zoom);
+        assert!((after_screen - cursor).length() < 1e-3);
+
+        // Valores inválidos no alteran la cámara ni introducen NaN.
+        let snapshot = cam;
+        cam.zoom_at(cursor, center, f32::NAN);
+        cam.zoom_at(cursor, center, -1.0);
+        assert_eq!(cam, snapshot);
+
+        let graph = build_from_sources(PathBuf::from("/repo"), &[("a.rs", "mod b;"), ("b.rs", "")]);
+        let positions = vec![pos2(-200.0, -100.0), pos2(200.0, 100.0)];
+        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        cam.fit(&positions, &graph, true, canvas);
+        assert!(cam.zoom >= MIN_ZOOM && cam.zoom <= 1.5);
+        for &p in &positions {
+            let s = world_to_screen(p, canvas.center(), cam.pan, cam.zoom);
+            assert!(canvas.contains(s), "nodo fuera del lienzo tras fit: {s:?}");
+        }
+    }
+
+    #[test]
+    fn simulation_wakes_and_view_replace_preserves_selection() {
+        let g1 = build_from_sources(
+            PathBuf::from("/repo"),
+            &[("src/main.rs", "mod a;"), ("src/a.rs", "")],
+        );
+        let a_idx = g1
+            .nodes
+            .iter()
+            .position(|n| n.path == "src/a.rs")
+            .expect("falta src/a.rs");
+        let mut view = FileGraphView::new(g1);
+        view.selected = Some(a_idx);
+
+        for _ in 0..1000 {
+            view.sim.step(&view.graph, &view.forces, true, None);
+            if view.sim.sleeping {
+                break;
+            }
+        }
+        assert!(view.sim.sleeping);
+
+        view.sim.wake_drag();
+        assert!(!view.sim.sleeping);
+        view.sim.sleeping = true;
+        view.sim.wake();
+        assert!(!view.sim.sleeping);
+        assert!((view.sim.alpha - 1.0).abs() < f32::EPSILON);
+
+        let g2 = build_from_sources(
+            PathBuf::from("/repo"),
+            &[
+                ("README.md", ""),
+                ("src/main.rs", "mod a;"),
+                ("src/a.rs", ""),
+            ],
+        );
+        view.replace(g2);
+        let sel = view
+            .selected
+            .expect("debería conservar la selección por ruta");
+        assert_eq!(view.graph.nodes[sel].path, "src/a.rs");
+        assert!(view.needs_fit);
+        assert!(!view.sim.sleeping);
+    }
 }

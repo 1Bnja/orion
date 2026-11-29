@@ -523,23 +523,34 @@ fn strip_rust_visibility(line: &str) -> &str {
 
 fn resolve_rust_mod(node: &FileNode, name: &str, index: &FileIndex, out: &mut Vec<usize>) {
     let stem = file_stem(&node.name);
-    let mut candidates = Vec::with_capacity(4);
-    if node.folder.is_empty() {
-        candidates.push(format!("{name}.rs"));
-        candidates.push(format!("{name}/mod.rs"));
-        candidates.push(format!("{stem}/{name}.rs"));
-        candidates.push(format!("{stem}/{name}/mod.rs"));
+    let is_dir_root = matches!(stem, "main" | "lib" | "mod");
+    let (direct, sub) = if node.folder.is_empty() {
+        (
+            [format!("{name}.rs"), format!("{name}/mod.rs")],
+            [format!("{stem}/{name}.rs"), format!("{stem}/{name}/mod.rs")],
+        )
     } else {
         let f = &node.folder;
-        candidates.push(format!("{f}/{name}.rs"));
-        candidates.push(format!("{f}/{name}/mod.rs"));
-        candidates.push(format!("{f}/{stem}/{name}.rs"));
-        candidates.push(format!("{f}/{stem}/{name}/mod.rs"));
-    }
-    for cand in candidates {
-        if let Some(idx) = index.get(&cand) {
-            out.push(idx);
-            return;
+        (
+            [format!("{f}/{name}.rs"), format!("{f}/{name}/mod.rs")],
+            [
+                format!("{f}/{stem}/{name}.rs"),
+                format!("{f}/{stem}/{name}/mod.rs"),
+            ],
+        )
+    };
+    // En Rust 2018, `mod foo;` dentro de `app.rs` apunta a `app/foo.rs`, no a un hermano `foo.rs`.
+    let order = if is_dir_root {
+        [&direct, &sub]
+    } else {
+        [&sub, &direct]
+    };
+    for group in order {
+        for cand in group {
+            if let Some(idx) = index.get(cand) {
+                out.push(idx);
+                return;
+            }
         }
     }
 }
@@ -817,7 +828,7 @@ fn extract_js_ts(node: &FileNode, content: &str, index: &FileIndex, out: &mut Ve
                 );
             let after = &search[pos + 4..];
             if left_ok
-                && after.starts_with(char::is_whitespace)
+                && (after.starts_with(char::is_whitespace) || after.starts_with(['\'', '"']))
                 && let Some(spec) = extract_quoted_start(after.trim_start())
             {
                 resolve_js_specifier(node, spec, index, out);
@@ -841,11 +852,20 @@ fn extract_js_ts(node: &FileNode, content: &str, index: &FileIndex, out: &mut Ve
 }
 
 fn resolve_js_specifier(node: &FileNode, spec: &str, index: &FileIndex, out: &mut Vec<usize>) {
-    if !spec.starts_with("./") && !spec.starts_with("../") {
+    if !spec.starts_with("./") && !spec.starts_with("../") && spec != "." && spec != ".." {
         return;
     }
     let clean = spec.split(['?', '#']).next().unwrap_or(spec);
     let Some(base) = resolve_rel_path(&node.folder, clean) else {
+        // Si `.` o `..` apunta justo a la raíz del proyecto, probar `index.<ext>`.
+        if clean == "." || clean == "./" || clean == ".." || clean == "../" {
+            for ext in JS_RESOLVE_EXTS {
+                if let Some(idx) = index.get(&format!("index.{ext}")) {
+                    out.push(idx);
+                    return;
+                }
+            }
+        }
         return;
     };
 
@@ -1213,6 +1233,12 @@ fn extract_shell(node: &FileNode, content: &str, index: &FileIndex, out: &mut Ve
         let target = extract_quoted_start(rest)
             .or_else(|| rest.split_whitespace().next())
             .unwrap_or("");
+        let target = target
+            .strip_prefix("$PSScriptRoot/")
+            .or_else(|| target.strip_prefix("$PSScriptRoot\\"))
+            .or_else(|| target.strip_prefix("${PSScriptRoot}/"))
+            .or_else(|| target.strip_prefix("${PSScriptRoot}\\"))
+            .unwrap_or(target);
         if target.is_empty() {
             continue;
         }
@@ -1255,7 +1281,7 @@ fn extract_lua(node: &FileNode, content: &str, index: &FileIndex, out: &mut Vec<
             let after = &s[pos + 7..];
             if left_ok && let Some(spec) = extract_call_arg(after) {
                 let rel = spec.replace('.', "/");
-                for base in [node.folder.as_str(), ""] {
+                'bases: for base in [node.folder.as_str(), ""] {
                     if let Some(path) = resolve_rel_path(base, &rel) {
                         for cand in [
                             path.clone(),
@@ -1264,7 +1290,7 @@ fn extract_lua(node: &FileNode, content: &str, index: &FileIndex, out: &mut Vec<
                         ] {
                             if let Some(idx) = index.get(&cand) {
                                 out.push(idx);
-                                break;
+                                break 'bases;
                             }
                         }
                     }
@@ -1583,5 +1609,132 @@ mod tests {
         assert!(pairs.contains(&("README.md", "src/main.rs")));
         assert!(pairs.contains(&("src/main.rs", "src/helper.rs")));
         assert_eq!(pairs.len(), 2);
+    }
+
+    #[test]
+    fn rust_mod_prefers_submodule_folder_over_sibling() {
+        let graph = build_from_sources(
+            PathBuf::from("repo"),
+            &[
+                ("src\\main.rs", "mod app;\nmod graph;\n"),
+                ("src\\app.rs", "mod graph;\n"),
+                ("src\\graph.rs", ""),
+                ("src\\app\\graph.rs", ""),
+            ],
+        );
+
+        let pairs = edge_pairs(&graph);
+        assert!(pairs.contains(&("src/main.rs", "src/app.rs")));
+        assert!(pairs.contains(&("src/main.rs", "src/graph.rs")));
+        assert!(pairs.contains(&("src/app.rs", "src/app/graph.rs")));
+        assert!(!pairs.contains(&("src/app.rs", "src/graph.rs")));
+    }
+
+    #[test]
+    fn js_ts_dot_directory_and_esm_ts_resolution() {
+        let graph = build_from_sources(
+            PathBuf::from("web"),
+            &[
+                ("index.ts", "export const root = 1;\n"),
+                (
+                    "src/a.ts",
+                    "import { root } from '..';\nimport { b } from './b.js';\nconst c = import('./sub');\n",
+                ),
+                ("src/b.ts", "export const b = 2;\n"),
+                ("src/sub/index.tsx", "export const sub = 3;\n"),
+                ("src/sub/child.ts", "import { sub } from '.';\n"),
+            ],
+        );
+
+        let pairs = edge_pairs(&graph);
+        assert!(pairs.contains(&("src/a.ts", "index.ts")));
+        assert!(pairs.contains(&("src/a.ts", "src/b.ts")));
+        assert!(pairs.contains(&("src/a.ts", "src/sub/index.tsx")));
+        assert!(pairs.contains(&("src/sub/child.ts", "src/sub/index.tsx")));
+        assert_eq!(pairs.len(), 4);
+    }
+
+    #[test]
+    fn markdown_ignores_fenced_code_blocks() {
+        let graph = build_from_sources(
+            PathBuf::from("docs"),
+            &[
+                (
+                    "README.md",
+                    "Real: [[real|Alias#sec]]\n```md\n[[falso]] [No](falso.md)\n```\n~~~\n[[tampoco]]\n~~~\n",
+                ),
+                ("real.md", ""),
+                ("falso.md", ""),
+                ("tampoco.md", ""),
+            ],
+        );
+
+        let pairs = edge_pairs(&graph);
+        assert_eq!(pairs, vec![("README.md", "real.md")]);
+    }
+
+    #[test]
+    fn scripts_shell_ps1_ruby_lua_and_php_links() {
+        let graph = build_from_sources(
+            PathBuf::from("scripts"),
+            &[
+                ("bin/run.sh", "source ./env.sh\n. lib/common.zsh\n"),
+                ("bin/env.sh", ""),
+                ("lib/common.zsh", ""),
+                ("win/deploy.ps1", ". \"$PSScriptRoot\\helper.ps1\"\n"),
+                ("win/helper.ps1", ""),
+                ("app/main.rb", "require_relative 'util'\nrequire 'core'\n"),
+                ("app/util.rb", ""),
+                ("lib/core.rb", ""),
+                ("lua/app.lua", "local m = require('pkg.mod')\n"),
+                ("lua/pkg/mod.lua", ""),
+                ("pkg/mod.lua", ""),
+                ("web/index.php", "require_once 'boot.php';\n"),
+                ("web/boot.php", ""),
+            ],
+        );
+
+        let pairs = edge_pairs(&graph);
+        assert!(pairs.contains(&("bin/run.sh", "bin/env.sh")));
+        assert!(pairs.contains(&("bin/run.sh", "lib/common.zsh")));
+        assert!(pairs.contains(&("win/deploy.ps1", "win/helper.ps1")));
+        assert!(pairs.contains(&("app/main.rb", "app/util.rb")));
+        assert!(pairs.contains(&("app/main.rb", "lib/core.rb")));
+        assert!(pairs.contains(&("lua/app.lua", "lua/pkg/mod.lua")));
+        assert!(!pairs.contains(&("lua/app.lua", "pkg/mod.lua")));
+        assert!(pairs.contains(&("web/index.php", "web/boot.php")));
+    }
+
+    #[test]
+    fn limits_max_file_bytes_and_max_files_truncation() {
+        // Verifica truncado por MAX_FILES.
+        let owned: Vec<(String, String)> = (0..(MAX_FILES + 5))
+            .map(|i| (format!("f_{i:04}.rs"), String::new()))
+            .collect();
+        let refs: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let big = build_from_sources(PathBuf::from("big"), &refs);
+        assert_eq!(big.nodes.len(), MAX_FILES);
+        assert_eq!(big.truncated, 5);
+
+        // Verifica que un archivo > MAX_FILE_BYTES entra como nodo sin aristas salientes.
+        let dir =
+            std::env::temp_dir().join(format!("orion-file-graph-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut huge = String::from("mod target;\n");
+        huge.push_str(&" ".repeat(MAX_FILE_BYTES as usize + 64));
+        std::fs::write(dir.join("huge.rs"), huge).unwrap();
+        std::fs::write(dir.join("target.rs"), "pub fn ok() {}\n").unwrap();
+        std::fs::write(dir.join("README.md"), "[huge](huge.rs)\n").unwrap();
+
+        let graph = load(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let huge_node = node(&graph, "huge.rs");
+        assert_eq!(huge_node.outgoing, 0);
+        assert_eq!(huge_node.incoming, 1);
     }
 }
