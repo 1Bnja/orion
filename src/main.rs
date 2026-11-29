@@ -16,6 +16,7 @@ mod backdrop;
 mod blocks;
 mod colors;
 mod config;
+mod file_graph;
 mod fonts;
 mod git_graph;
 mod git_ops;
