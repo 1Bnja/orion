@@ -218,6 +218,7 @@ impl Panels {
 
     /// Elige el commit `hash` y lleva la lista hasta él; si no está cargado, lo avisa.
     fn select(&mut self, view: &mut GraphView, hash: &str) {
+        view.reveal(hash);
         match view.graph.commits.iter().position(|c| c.id == hash) {
             Some(i) => {
                 view.selected = Some(i);

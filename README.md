@@ -41,7 +41,8 @@ its own branch, and Orion tells you when one of them needs you.
 - **Grafo tab**: the branch icon on a project header (or palette → "Ver grafo de ramas") shows the
   repo's branches and commits as a graph, with search (`Enter` jumps to the next match), ref chips
   and commit details. Fetch, pull, push, branches, stashes, merges and pull requests are there too,
-  and the changes panel stages by file or by hunk before committing.
+  and the changes panel stages by file or by hunk before committing. Right-click a merge to fold
+  the branch it brought in into a single row; click that row to unfold it.
 - A command palette (`Ctrl+Shift+P`) finds any action by name and shows its shortcut.
 - Agent tabs show a small logo of their agent (a generic terminal for other commands), also in the
   agent menus and the palette. It takes the colors of your theme. The logos are simple shapes drawn
