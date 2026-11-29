@@ -161,9 +161,29 @@ pub(super) fn show<R>(
     };
     ctx.set_transform_layer(panel.response.layer_id, transform);
 
+    let panel_rect = panel.response.rect;
     Some(Shown {
-        clicked_outside: open && scrim.inner,
+        clicked_outside: open && scrim.inner && !press_started_inside(ctx, id, panel_rect),
     })
+}
+
+/// Si el clic en curso empezó dentro del panel. En el frame del clic egui ya olvidó dónde se apretó,
+/// así que se guarda mientras el botón está apretado y se lee al soltar: así un clic que empezó
+/// adentro no cuenta como "afuera" aunque el panel se haya achicado o movido entre apretar y soltar.
+fn press_started_inside(ctx: &egui::Context, id: egui::Id, panel: Rect) -> bool {
+    let key = id.with("press_inside");
+    if let Some(origin) = ctx.input(|i| i.pointer.press_origin()) {
+        let inside = panel.contains(origin);
+        ctx.data_mut(|d| d.insert_temp(key, inside));
+        inside
+    } else {
+        let inside = ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+        // Ya se soltó: el próximo clic vuelve a decidirse por dónde empieza, no por este.
+        if ctx.input(|i| i.pointer.any_released()) {
+            ctx.data_mut(|d| d.remove_temp::<bool>(key));
+        }
+        inside
+    }
 }
 
 /// Una línea separadora de lado a lado.
@@ -468,4 +488,54 @@ pub(super) fn line_at(painter: &Painter, rect: Rect, text: &str, font: FontId, c
 /// Texto centrado en `center`.
 pub(super) fn centered(painter: &Painter, center: Pos2, text: &str, font: FontId, color: Color32) {
     painter.text(center, Align2::CENTER_CENTER, text, font, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(time: f64, events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        }
+    }
+
+    fn press(p: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Dónde empezó el clic se recuerda hasta que se suelta: al soltar, egui ya olvidó el origen.
+    #[test]
+    fn where_a_click_started_survives_until_release() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("prueba");
+        let panel = Rect::from_min_size(pos2(100.0, 100.0), vec2(200.0, 200.0));
+        let (inside, outside) = (pos2(150.0, 150.0), pos2(50.0, 50.0));
+        let frame = |time: f64, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(input(time, events), |_| {});
+            out.textures_delta.clear();
+        };
+
+        frame(0.0, vec![egui::Event::PointerMoved(inside)]);
+        frame(0.1, vec![press(inside, true)]);
+        assert!(press_started_inside(&ctx, id, panel));
+        // Se suelta afuera: sigue contando como un clic que empezó adentro.
+        frame(0.2, vec![press(outside, false)]);
+        assert!(press_started_inside(&ctx, id, panel));
+
+        // El próximo clic afuera sí es afuera, y no arrastra el anterior.
+        frame(0.3, vec![egui::Event::PointerMoved(outside)]);
+        frame(0.4, vec![press(outside, true)]);
+        assert!(!press_started_inside(&ctx, id, panel));
+        frame(0.5, vec![press(outside, false)]);
+        assert!(!press_started_inside(&ctx, id, panel));
+    }
 }
