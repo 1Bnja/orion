@@ -9,7 +9,7 @@ use super::graph::{self, Edge};
 use super::{Orchestrate, Run, Step};
 use crate::colors::theme;
 use crate::config::Executor;
-use crate::orchestrator::{PLANNERS, Subtask};
+use crate::orchestrator::{MAX_SUBTASKS, PLANNERS, Subtask, launch_blocker, toggle_dependency};
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
@@ -39,6 +39,12 @@ pub(super) enum Intent {
     ConfirmClean,
     /// Elegiste otro ejecutor para una subtarea: (índice, id).
     Pick(usize, String),
+    /// Editaste una subtarea: (índice, título, prompt).
+    Edit(usize, String, String),
+    Add,
+    Remove(usize),
+    /// Dos clics en el grafo: poner o quitar la dependencia entre esas subtareas.
+    Link(usize, usize),
     /// Diste por terminada a mano la subtarea con ese índice.
     Finish(usize),
     Retry(usize),
@@ -863,6 +869,100 @@ fn executor_menu(
         });
 }
 
+/// El círculo de una subtarea del plan en revisión: el primer clic lo elige y el segundo, en otro,
+/// pone o quita la dependencia entre ambos.
+fn link_circle(
+    ui: &mut Ui,
+    o: &mut Orchestrate,
+    subtasks: &[Subtask],
+    i: usize,
+    out: &mut Vec<Intent>,
+) -> Pos2 {
+    let rect = number(ui, i + 1);
+    let from = o.linking.filter(|&a| a != i);
+    // Se prueba sobre una copia: lo que formaría un ciclo ni se puede elegir.
+    let allowed = from.is_none_or(|a| toggle_dependency(&mut subtasks.to_vec(), a, i).is_some());
+    let sense = if allowed {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, ui.scope_id().with(("circulo", i)), sense);
+    if o.linking == Some(i) || (allowed && (response.hovered() || response.has_focus())) {
+        ui.painter()
+            .circle_stroke(rect.center(), 11.0, Stroke::new(2.0, theme().accent()));
+    }
+    let tip = match from {
+        _ if o.linking == Some(i) => "Clic para cancelar".into(),
+        None => "Clic aquí y luego en otro círculo para poner o quitar una dependencia".into(),
+        Some(_) if !allowed => "No se puede: se formaría un ciclo".into(),
+        Some(a) if subtasks[i].after.contains(&a) || subtasks[a].after.contains(&i) => {
+            format!("Quitar la dependencia entre #{} y #{}", a + 1, i + 1)
+        }
+        Some(a) => format!("Que #{} vaya después de #{}", i + 1, a + 1),
+    };
+    let cursor = if allowed {
+        CursorIcon::PointingHand
+    } else {
+        CursorIcon::NotAllowed
+    };
+    if response
+        .on_hover_cursor(cursor)
+        .on_hover_text(tip)
+        .clicked()
+    {
+        match o.linking {
+            None => o.linking = Some(i),
+            Some(a) if a == i => o.linking = None,
+            Some(a) => out.push(Intent::Link(a, i)),
+        }
+        ui.ctx().request_repaint();
+    }
+    rect.center()
+}
+
+/// El título y el prompt de una subtarea, para cambiarlos, y el botón para quitarla.
+fn editor(ui: &mut Ui, id: u32, i: usize, s: &Subtask, removable: bool, out: &mut Vec<Intent>) {
+    let (mut title, mut prompt) = (s.title.clone(), s.prompt.clone());
+    let field = |ui: &mut Ui, edit: egui::TextEdit| {
+        egui::Frame::new()
+            .fill(panel_fill())
+            .stroke(Stroke::new(1.0, border()))
+            .corner_radius(8.0)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.add(edit.frame(egui::Frame::NONE).desired_width(f32::INFINITY))
+            })
+            .inner
+            .changed()
+    };
+    ui.add_space(4.0);
+    let name = egui::TextEdit::singleline(&mut title)
+        .id(egui::Id::unique(("orquestador-titulo", id)))
+        .hint_text("Título (da nombre a la rama)")
+        .char_limit(40)
+        .font(FontId::proportional(13.0));
+    let mut changed = field(ui, name);
+    let text = egui::TextEdit::multiline(&mut prompt)
+        .id(egui::Id::unique(("orquestador-prompt", id)))
+        .hint_text("Qué tiene que hacer el agente, que no ve las otras subtareas")
+        .desired_rows(4)
+        .font(FontId::proportional(12.5));
+    changed |= field(ui, text);
+    if changed {
+        out.push(Intent::Edit(i, title, prompt));
+    }
+    if removable
+        && Button::new("Quitar subtarea", Kind::Danger)
+            .icon(Icon::Trash)
+            .small()
+            .show(ui)
+            .clicked()
+    {
+        out.push(Intent::Remove(i));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn review(
     ui: &mut Ui,
@@ -893,9 +993,16 @@ fn review(
     );
     note(
         ui,
-        "Cada subtarea abre una pestaña con su propia rama. Puedes cambiar su agente antes de \
-         lanzar.",
+        "Cada subtarea abre una pestaña con su propia rama. Antes de lanzar puedes editarlas; \
+         haz clic en un círculo y luego en otro para poner o quitar una dependencia.",
     );
+    if let Some(a) = o.linking {
+        let a = a + 1;
+        note(
+            ui,
+            &format!("Elige otro círculo para unirlo con #{a} (Esc cancela)."),
+        );
+    }
 
     let mut cards = graph.margin(ui);
     let (parent, ui) = (ui, &mut cards.0);
@@ -918,13 +1025,13 @@ fn review(
                 let open = o.expanded == Some(i);
                 ui.horizontal(|ui| {
                     ui.set_height(28.0);
-                    cards.1[i].0 = number(ui, i + 1).center();
+                    cards.1[i].0 = link_circle(ui, o, subtasks, i, out);
                     ui.add_space(2.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         executor_menu(ui, i, &s.executor, offered, team, out);
-                        let text = if open { "Ocultar prompt" } else { "Ver prompt" };
+                        let text = if open { "Cerrar" } else { "Editar" };
                         if Button::new(text, Kind::Ghost).small().show(ui).clicked() {
-                            o.expanded = (!open).then_some(i);
+                            o.open_editor((!open).then_some(i));
                         }
                         if !s.after.is_empty() {
                             overlay::badge(ui, &super::after_text(&s.after), dim_text());
@@ -937,16 +1044,7 @@ fn review(
                     });
                 });
                 if open {
-                    ui.add_space(4.0);
-                    egui::Frame::new()
-                        .fill(panel_fill())
-                        .stroke(Stroke::new(1.0, border()))
-                        .corner_radius(8.0)
-                        .inner_margin(10)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(RichText::new(&s.prompt).size(12.5).color(dim_text()));
-                        });
+                    editor(ui, o.editor, i, s, subtasks.len() > 1, out);
                 }
             });
             cards.1[i].1 = card_rect(ui, top);
@@ -955,6 +1053,18 @@ fn review(
     graph.finish(parent, cards, |_| Line::Solid(dim_text()));
     let ui = parent;
     ui.add_space(4.0);
+    let full = subtasks.len() >= MAX_SUBTASKS;
+    let add = Button::new("Agregar subtarea", Kind::Secondary)
+        .icon(Icon::Plus)
+        .small()
+        .enabled(!full)
+        .show(ui);
+    if add.clicked() {
+        out.push(Intent::Add);
+    }
+    if full {
+        add.on_hover_text(format!("Un plan admite hasta {MAX_SUBTASKS} subtareas"));
+    }
     note(
         ui,
         "Al lanzar, esta ventana se cierra. Para seguir el avance, vuelve a abrir el orquestador.",
@@ -1326,6 +1436,7 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                         if Button::new("Volver", Kind::Ghost)
                             .icon(Icon::ArrowBackUp)
                             .show(ui)
+                            .on_hover_text("Descarta este plan y tus cambios")
                             .clicked()
                         {
                             out.push(Intent::Back);
@@ -1337,12 +1448,17 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                             } else {
                                 format!("Lanzar {n} agentes")
                             };
-                            if Button::new(&text, Kind::Primary)
+                            let why = launch_blocker(subtasks);
+                            let button = Button::new(&text, Kind::Primary)
                                 .keys(keys!("+Enter"))
-                                .show(ui)
-                                .clicked()
-                            {
+                                .enabled(why.is_none())
+                                .show(ui);
+                            if button.clicked() {
                                 out.push(Intent::Launch);
+                            }
+                            if let Some(why) = why {
+                                button.on_hover_text(&why);
+                                note(ui, &why);
                             }
                         });
                     }

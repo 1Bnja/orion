@@ -1,5 +1,6 @@
 //! La ventana del orquestador: escribes la tarea, Claude Code la planifica en un hilo aparte,
-//! revisas qué subtareas y modelos eligió, y con un clic se abre una pestaña de agente por cada una.
+//! revisas y editas las subtareas, sus modelos y sus dependencias, y con un clic se abre una pestaña
+//! de agente por cada una.
 //! Las que dependen de otras (`after`) esperan: arrancan, desde las ramas de aquellas, cuando sus
 //! agentes terminan (los cierras con /exit después de revisar) y dejaron commits.
 
@@ -10,8 +11,8 @@ mod view;
 use super::overlay;
 use super::{AgentStatus, Orion, Tab};
 use crate::orchestrator::{
-    Dep, Gate, Planner, Prepared, Subtask, agent_command, conflict_note, gate, has_commits,
-    prepare_worktree,
+    Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, add_subtask, agent_command, conflict_note,
+    gate, has_commits, launch_blocker, prepare_worktree, remove_subtask, toggle_dependency,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -142,8 +143,12 @@ pub(super) struct Orchestrate {
     planner_model: usize,
     /// Los ejecutores que apagaste del equipo.
     excluded: HashSet<String>,
-    /// La subtarea con el prompt desplegado.
+    /// La subtarea abierta para editar.
     expanded: Option<usize>,
+    /// Cuántos editores se abrieron: así cada uno estrena su historial de deshacer.
+    editor: u32,
+    /// El primer círculo elegido del grafo, a la espera del segundo.
+    linking: Option<usize>,
     /// Cuándo empezó la planificación en curso.
     started: Option<Instant>,
     /// Un plan recuperado de la vez anterior no lanza nada hasta «Reanudar».
@@ -173,6 +178,8 @@ impl Default for Orchestrate {
             planner_model: 0,
             excluded: HashSet::new(),
             expanded: None,
+            editor: 0,
+            linking: None,
             started: None,
             paused: false,
             saved: Vec::new(),
@@ -275,6 +282,50 @@ impl Orchestrate {
     fn set(&mut self, step: Step) {
         self.step = Arc::new(Mutex::new(step));
     }
+
+    fn open_editor(&mut self, i: Option<usize>) {
+        self.expanded = i;
+        self.editor += 1;
+    }
+
+    /// Aplica un cambio hecho a mano al plan que se está revisando.
+    fn edit(&mut self, intent: Intent) {
+        let step = self.step.clone();
+        let mut step = step.lock().unwrap();
+        let Step::Ready(plan, ..) = &mut *step else {
+            return;
+        };
+        match intent {
+            Intent::Pick(i, id) => {
+                if let Some(s) = plan.get_mut(i) {
+                    s.executor = id;
+                }
+            }
+            Intent::Edit(i, title, prompt) => {
+                if let Some(s) = plan.get_mut(i) {
+                    (s.title, s.prompt) = (title, prompt);
+                }
+            }
+            Intent::Add if plan.len() < MAX_SUBTASKS => {
+                add_subtask(plan);
+                self.linking = None;
+                self.open_editor(Some(plan.len() - 1));
+            }
+            // La última no se quita: un plan vacío no se puede lanzar.
+            Intent::Remove(i) if plan.len() > 1 && i < plan.len() => {
+                remove_subtask(plan, i);
+                (self.expanded, self.linking) = (None, None);
+            }
+            Intent::Link(a, b) => {
+                // El plan se reordena: el editor abierto sigue a su subtarea.
+                if let Some(moved) = toggle_dependency(plan, a, b) {
+                    self.expanded = self.expanded.map(|i| moved[i]);
+                }
+                self.linking = None;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// "después de 1 y 2", con los números que muestra la ventana (desde 1).
@@ -337,7 +388,7 @@ impl Orion {
         // Con la confirmación a la vista, Escape solo la cancela.
         if escape && self.orchestrate.cleanup.is_some() {
             intents.push(Intent::CancelClean);
-        } else if escape || shown.clicked_outside {
+        } else if (escape && self.orchestrate.linking.take().is_none()) || shown.clicked_outside {
             intents.push(Intent::Close);
         }
 
@@ -355,6 +406,7 @@ impl Orion {
                     // Volver durante la planificación es cancelarla: se corta el proceso, no solo la vista.
                     crate::orchestrator::cancel(&o.planner);
                     o.set(Step::Writing);
+                    (o.expanded, o.linking) = (None, None);
                 }
                 Intent::Forget => o.forget(),
                 Intent::Resume => o.paused = false,
@@ -363,19 +415,20 @@ impl Orion {
                 Intent::ConfirmClean => self.clean_plan(ctx),
                 Intent::Launch => {
                     // Se lee de nuevo: lo elegido en este mismo frame también cuenta.
-                    if let Step::Ready(subtasks, ..) = o.step() {
-                        (o.open, o.task, o.expanded) = (false, String::new(), None);
+                    if let Step::Ready(subtasks, ..) = o.step()
+                        && launch_blocker(&subtasks).is_none()
+                    {
+                        (o.open, o.task) = (false, String::new());
+                        (o.expanded, o.linking) = (None, None);
                         o.set(Step::Writing);
                         launch = Some(subtasks);
                     }
                 }
-                Intent::Pick(i, id) => {
-                    if let Step::Ready(subtasks, ..) = &mut *o.step.lock().unwrap()
-                        && let Some(s) = subtasks.get_mut(i)
-                    {
-                        s.executor = id;
-                    }
-                }
+                edit @ (Intent::Pick(..)
+                | Intent::Edit(..)
+                | Intent::Add
+                | Intent::Remove(_)
+                | Intent::Link(..)) => o.edit(edit),
                 Intent::Finish(i) => {
                     if let Some((_, run)) = o.plan.get_mut(i)
                         && let Run::Working { branch, base, .. } = run
@@ -423,7 +476,7 @@ impl Orion {
     fn start_planning(&mut self, ctx: &egui::Context) {
         let o = &mut self.orchestrate;
         o.set(Step::Planning);
-        (o.started, o.expanded) = (Some(Instant::now()), None);
+        (o.started, o.expanded, o.linking) = (Some(Instant::now()), None, None);
         // ponytail: si se cancela en el instante antes de que arranque el proceso, igual corre;
         // su resultado se descarta (el `step` ya es otro).
         o.planner = Planner::default();
