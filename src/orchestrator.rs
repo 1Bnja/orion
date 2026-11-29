@@ -207,7 +207,7 @@ pub(crate) fn unavailable(catalog: &[Executor]) -> Vec<String> {
 }
 
 /// Más que esto ya no se puede seguir en pestañas (ni conviene gastar tanto de una vez).
-const MAX_SUBTASKS: usize = 6;
+pub(crate) const MAX_SUBTASKS: usize = 6;
 
 #[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, Debug)]
 pub(crate) struct Subtask {
@@ -464,6 +464,79 @@ fn check(subtasks: Vec<Subtask>, executors: &[Executor]) -> Result<Vec<Subtask>,
         }
     }
     Ok(subtasks)
+}
+
+/// El pedido de commit con que nace el prompt de una subtarea agregada a mano: sin commit, las que
+/// dependen de ella quedan bloqueadas.
+const COMMIT_REQUEST: &str = "Al terminar, haz commit de tu trabajo en tu rama.";
+
+/// Agrega al final una subtarea por escribir, con el ejecutor de la última.
+pub(crate) fn add_subtask(plan: &mut Vec<Subtask>) {
+    let executor = plan.last().map_or_else(String::new, |s| s.executor.clone());
+    plan.push(Subtask {
+        title: format!("Subtarea {}", plan.len() + 1),
+        prompt: format!("\n\n{COMMIT_REQUEST}"),
+        executor,
+        after: Vec::new(),
+    });
+}
+
+/// Quita la subtarea `i`: las que dependían de ella dejan de esperarla.
+pub(crate) fn remove_subtask(plan: &mut Vec<Subtask>, i: usize) {
+    plan.remove(i);
+    for s in plan {
+        s.after.retain(|&j| j != i);
+        s.after.iter_mut().filter(|j| **j > i).for_each(|j| *j -= 1);
+    }
+}
+
+/// Pone o quita una dependencia: si entre `a` y `b` ya hay una directa (en cualquier sentido), la
+/// quita; si no, `b` pasa a ir después de `a`. Reordena el plan para que cada subtarea siga
+/// dependiendo solo de anteriores (lo que `check` exige y el lanzamiento da por hecho) y devuelve
+/// la posición nueva de cada una, por su índice viejo. `None`, sin cambiar nada, si `a` y `b` son
+/// la misma o se formaría un ciclo.
+pub(crate) fn toggle_dependency(plan: &mut Vec<Subtask>, a: usize, b: usize) -> Option<Vec<usize>> {
+    if a == b || a.max(b) >= plan.len() {
+        return None;
+    }
+    let mut next = plan.clone();
+    if next[b].after.contains(&a) {
+        next[b].after.retain(|&j| j != a);
+    } else if next[a].after.contains(&b) {
+        next[a].after.retain(|&j| j != b);
+    } else {
+        next[b].after.push(a);
+    }
+    // Siempre la primera que ya tiene antes todo lo que necesita: mueve lo menos posible.
+    let mut moved: Vec<Option<usize>> = vec![None; next.len()];
+    for at in 0..next.len() {
+        let i = (0..next.len())
+            .find(|&i| moved[i].is_none() && next[i].after.iter().all(|&j| moved[j].is_some()))?;
+        moved[i] = Some(at);
+    }
+    let moved: Vec<usize> = moved.into_iter().flatten().collect();
+    for s in &mut next {
+        s.after.iter_mut().for_each(|j| *j = moved[*j]);
+        s.after.sort_unstable();
+    }
+    let mut next: Vec<(usize, Subtask)> = moved.iter().copied().zip(next).collect();
+    next.sort_by_key(|&(at, _)| at);
+    *plan = next.into_iter().map(|(_, s)| s).collect();
+    Some(moved)
+}
+
+/// Por qué un plan editado todavía no se puede lanzar; `None` = se puede.
+pub(crate) fn launch_blocker(plan: &[Subtask]) -> Option<String> {
+    plan.iter().enumerate().find_map(|(i, s)| {
+        let missing = if s.title.trim().is_empty() {
+            "el título"
+        } else if matches!(s.prompt.trim(), "" | COMMIT_REQUEST) {
+            "el prompt"
+        } else {
+            return None;
+        };
+        Some(format!("Falta {missing} de la subtarea {}", i + 1))
+    })
 }
 
 /// Cómo está una dependencia, para decidir si la subtarea que la espera puede arrancar.
@@ -896,6 +969,69 @@ executor = "mi-agente --interactive {prompt}"
             )
             .is_err()
         );
+    }
+
+    /// Un plan de subtareas "0", "1"… con esas dependencias.
+    fn edited(after: &[&[usize]]) -> Vec<Subtask> {
+        (after.iter().enumerate())
+            .map(|(i, a)| Subtask {
+                title: i.to_string(),
+                prompt: "p".into(),
+                executor: "x".into(),
+                after: a.to_vec(),
+            })
+            .collect()
+    }
+
+    fn shape(plan: &[Subtask]) -> Vec<(&str, &[usize])> {
+        (plan.iter())
+            .map(|s| (s.title.as_str(), s.after.as_slice()))
+            .collect()
+    }
+
+    #[test]
+    fn toggling_a_dependency_keeps_it_pointing_back() {
+        let mut plan = edited(&[&[], &[0], &[]]);
+        // La 0 pasa a ir después de la 2: la 2 sube y la que dependía de la 0 la sigue.
+        assert_eq!(toggle_dependency(&mut plan, 2, 0), Some(vec![1, 2, 0]));
+        let expected: [(&str, &[usize]); 3] = [("2", &[]), ("0", &[0]), ("1", &[1])];
+        assert_eq!(shape(&plan), expected);
+        // Repetir el clic, en cualquier sentido, la quita sin mover nada.
+        assert_eq!(toggle_dependency(&mut plan, 1, 0), Some(vec![0, 1, 2]));
+        let expected: [(&str, &[usize]); 3] = [("2", &[]), ("0", &[]), ("1", &[1])];
+        assert_eq!(shape(&plan), expected);
+    }
+
+    #[test]
+    fn a_dependency_cannot_close_a_cycle() {
+        let mut plan = edited(&[&[], &[0], &[1]]);
+        let before = plan.clone();
+        assert_eq!(toggle_dependency(&mut plan, 2, 0), None);
+        assert_eq!(toggle_dependency(&mut plan, 1, 1), None);
+        assert_eq!(toggle_dependency(&mut plan, 0, 9), None);
+        assert_eq!(plan, before);
+    }
+
+    #[test]
+    fn removing_a_subtask_renumbers_the_dependencies() {
+        let mut plan = edited(&[&[], &[], &[0, 1], &[2]]);
+        remove_subtask(&mut plan, 1);
+        let expected: [(&str, &[usize]); 3] = [("0", &[]), ("2", &[0]), ("3", &[1])];
+        assert_eq!(shape(&plan), expected);
+    }
+
+    #[test]
+    fn an_added_subtask_needs_a_prompt_before_launching() {
+        let mut plan = edited(&[&[]]);
+        assert_eq!(launch_blocker(&plan), None);
+        add_subtask(&mut plan);
+        assert_eq!(plan[1].executor, "x");
+        let why = launch_blocker(&plan).unwrap();
+        assert!(why.contains("prompt de la subtarea 2"), "{why}");
+        plan[1].prompt.insert_str(0, "Haz algo");
+        assert_eq!(launch_blocker(&plan), None);
+        plan[0].title = " ".into();
+        assert!(launch_blocker(&plan).unwrap().contains("título"));
     }
 
     #[test]

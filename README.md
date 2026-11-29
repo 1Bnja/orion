@@ -280,6 +280,9 @@ command = "junie --model=mix.normal --prompt={prompt}"
 - The agent must finish by **committing** on its branch. Without a commit, the subtasks that depend
   on it stay blocked.
 - Each subtask has a menu in the plan window to switch its executor before launching.
+- The plan is editable before launching: change a subtask's title and prompt, add or remove
+  subtasks, and click one graph circle and then another to add or remove a dependency (cycles are
+  not allowed).
 - While the plan runs, each subtask row shows the executor it uses, next to its time and last line of
   activity.
 
