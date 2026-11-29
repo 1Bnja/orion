@@ -63,7 +63,7 @@ its own branch, and Orion tells you when one of them needs you.
   [Claude Code](https://code.claude.com), installed and signed in. Rules that apply to every
   subtask ("run the tests", "commit on your branch") go once in `.orion/instructions.md` at the
   repo root: Orion appends that text to each subtask's prompt and shows it, collapsed, in the plan
-  step. `.orion/` is git-ignored, so use `git add -f` if you want to share the file.
+  step. Commit the file if you want to share those rules with the rest of the team.
 - **A shared map of the project** (`AGENTS.md`): the structure of the repo and the conventions of
   the house, in one file that every agent reads. The orchestrator's planner reads it before
   splitting the task, and each subtask starts by reading it, whichever CLI runs it, so they all
