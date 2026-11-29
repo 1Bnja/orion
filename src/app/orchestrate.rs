@@ -14,10 +14,11 @@ mod view;
 
 use super::overlay;
 use super::{AgentStatus, Orion, Tab, folder_name, same_path_key};
+use crate::file_graph::FileGraph;
 use crate::orchestrator::{
     Dep, Gate, MAX_SUBTASKS, PLANNERS, Planner, Prepared, Subtask, add_subtask, agent_command,
-    conflict_note, gate, has_commits, launch_blocker, prepare_worktree, project_instructions,
-    remove_subtask, toggle_dependency,
+    conflict_note, gate, has_commits, launch_blocker, map_files, prepare_worktree,
+    project_instructions, remove_subtask, toggle_dependency,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -32,8 +33,9 @@ enum Step {
     Writing,
     Planning,
     /// El plan, los ids de los ejecutores instalados que se le ofrecieron (para cambiar el de cada
-    /// subtarea) y una nota de cuáles no se ofrecieron y por qué.
-    Ready(Vec<Subtask>, Vec<String>, String),
+    /// subtarea), una nota de cuáles no se ofrecieron y por qué, y el mapa de archivos (si las
+    /// subtareas nombran alguno) para avisar de choques.
+    Ready(Vec<Subtask>, Vec<String>, String, Option<Arc<FileGraph>>),
     Failed(String),
 }
 
@@ -776,7 +778,13 @@ impl Orion {
         );
         std::thread::spawn(move || {
             let result = match crate::orchestrator::plan(&task, &dir, model, &planner, &catalog) {
-                Ok((subtasks, offered)) => {
+                Ok((mut subtasks, offered)) => {
+                    // Una sola carga por plan, acá que ya estamos fuera del hilo de la ventana.
+                    let graph = (subtasks.iter().any(|s| !s.files.is_empty()))
+                        .then(|| crate::file_graph::load(&dir).ok())
+                        .flatten()
+                        .map(Arc::new);
+                    map_files(&mut subtasks, &dir, graph.as_deref());
                     // Por qué el menú ofrece lo que ofrece: cuántos vienen de config.toml y cuáles faltan.
                     let missing = crate::orchestrator::unavailable(&catalog);
                     let mut note = match extra {
@@ -786,7 +794,7 @@ impl Orion {
                     if !missing.is_empty() {
                         note += &format!(" No disponibles: {}.", missing.join("; "));
                     }
-                    Step::Ready(subtasks, offered, note)
+                    Step::Ready(subtasks, offered, note, graph)
                 }
                 Err(e) => Step::Failed(e),
             };
@@ -1058,6 +1066,7 @@ mod tests {
             prompt: "p".into(),
             executor: "e".into(),
             after,
+            ..Subtask::default()
         };
         let working = Run::Working {
             pane: 7,
@@ -1146,7 +1155,7 @@ mod tests {
             title: title.into(),
             prompt: "p".into(),
             executor: "e".into(),
-            after: vec![],
+            ..Subtask::default()
         }
     }
 
@@ -1251,6 +1260,15 @@ mod tests {
             plan: vec![(subtask("a"), done(Some(0), true))],
         }];
         assert!(Orchestrators::from_stored(finished).list.is_empty());
+    }
+
+    #[test]
+    fn a_saved_plan_without_files_still_reads() {
+        let old =
+            r#"[{"dir":"repo","plan":[[{"title":"T","prompt":"p","executor":"x"},"Waiting"]]}]"#;
+        let stored = parse_stored(old);
+        let subtask = &stored[0].plan[0].0;
+        assert!(subtask.files.is_empty() && subtask.start_here.is_empty());
     }
 
     #[test]

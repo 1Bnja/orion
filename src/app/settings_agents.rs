@@ -186,7 +186,7 @@ fn test_command(shell: &ShellKind, run: &TestRun) -> String {
         title: String::new(),
         prompt: TEST_PROMPT.into(),
         executor: "prueba".into(),
-        after: Vec::new(),
+        ..Subtask::default()
     };
     let executor = Executor {
         id: "prueba".into(),
