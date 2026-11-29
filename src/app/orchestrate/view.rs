@@ -1,4 +1,5 @@
-//! Cómo se ve el orquestador: un panel por pasos (describir, revisar el plan, en marcha).
+//! Cómo se ve el orquestador: un panel por pasos (describir, revisar el plan, en marcha) y,
+//! con más de un proyecto, una fila de pestañas arriba para pasar de uno a otro.
 //! Solo dibuja: lo que se pide vuelve como `Intent` y lo aplica `orchestrate_window`.
 
 use super::super::chrome::{self, Icon, draw_icon_size, elapsed, medium};
@@ -56,6 +57,19 @@ pub(super) enum Intent {
     Reveal(u64),
     /// Abrir Configuración → Agentes para agregar ejecutores.
     EditConfig,
+    /// Ver el orquestador del proyecto con ese índice (una pestaña de arriba).
+    Switch(usize),
+    /// Cerrar la pestaña de ese proyecto (solo si no tiene un plan en curso).
+    CloseProject(usize),
+}
+
+/// Una pestaña de la fila de proyectos: el nombre de la carpeta del repo, su ruta, cómo va y si
+/// se puede cerrar.
+pub(super) struct ProjectTab {
+    pub(super) name: String,
+    pub(super) path: String,
+    pub(super) status: Option<&'static str>,
+    pub(super) closable: bool,
 }
 
 /// Un ejecutor del catálogo y por qué no se puede usar (None = está instalado).
@@ -168,6 +182,43 @@ pub(super) fn panel(
 
     overlay::divider(ui);
     footer(ui, o, step, team, out);
+}
+
+/// Arriba de todo, una pastilla por proyecto (la del que se ve, marcada) con su estado, y una ×
+/// en las que no tienen un plan en curso. Solo con más de un proyecto: con uno, el encabezado ya
+/// dice cuál es.
+pub(super) fn project_tabs(ui: &mut Ui, tabs: &[ProjectTab], shown: usize, out: &mut Vec<Intent>) {
+    if tabs.len() < 2 {
+        return;
+    }
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(PAD, 8))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
+                for (k, tab) in tabs.iter().enumerate() {
+                    let text = match tab.status {
+                        Some(status) => format!("{}  ·  {status}", tab.name),
+                        None => tab.name.clone(),
+                    };
+                    let chip = overlay::chip(ui, &text, k == shown, true, false);
+                    if chip.on_hover_text(&tab.path).clicked() {
+                        out.push(Intent::Switch(k));
+                    }
+                    if tab.closable {
+                        let (rect, _) = ui.allocate_exact_size(vec2(18.0, 26.0), Sense::hover());
+                        let rect = Rect::from_center_size(rect.center(), vec2(18.0, 18.0));
+                        let id = ui.scope_id().with(("cerrar-proyecto", k));
+                        let close = chrome::icon_button(ui, rect, id, Icon::Close);
+                        if close.on_hover_text("Cerrar este proyecto").clicked() {
+                            out.push(Intent::CloseProject(k));
+                        }
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        });
+    overlay::divider(ui);
 }
 
 fn header(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {

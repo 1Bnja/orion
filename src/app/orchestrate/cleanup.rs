@@ -88,9 +88,12 @@ impl Orion {
         (0..self.tabs.len()).rev().filter(mine).collect()
     }
 
-    /// Calcula lo que haría «Limpiar» y lo deja a la espera de confirmación.
+    /// Calcula lo que haría «Limpiar» con el plan del proyecto que se ve y lo deja a la espera
+    /// de confirmación.
     pub(super) fn ask_clean_plan(&mut self) {
-        let o = &self.orchestrate;
+        let Some(o) = self.orchestrate.shown() else {
+            return;
+        };
         let worktrees = agents::orion_worktrees(&o.dir);
         let items: Vec<Item> = (o.plan.iter())
             .filter_map(|(_, run)| run.branch())
@@ -109,19 +112,24 @@ impl Orion {
             .collect();
         let into = agents::current_branch(&o.dir).unwrap_or_else(|_| "HEAD".into());
         let tabs = self.tabs_in(&items).len();
-        self.orchestrate.cleanup = Some(Cleanup { into, tabs, items });
+        if let Some(o) = self.orchestrate.shown_mut() {
+            o.cleanup = Some(Cleanup { into, tabs, items });
+        }
     }
 
     /// Hace lo confirmado y avisa lo que pasó.
     pub(super) fn clean_plan(&mut self, ctx: &egui::Context) {
-        let Some(Cleanup { items, .. }) = self.orchestrate.cleanup.take() else {
+        let Some(o) = self.orchestrate.shown_mut() else {
             return;
         };
+        let Some(Cleanup { items, .. }) = o.cleanup.take() else {
+            return;
+        };
+        let repo = o.dir.clone();
         let tabs = self.tabs_in(&items);
         for &i in &tabs {
             self.remove_tab(ctx, i);
         }
-        let repo = self.orchestrate.dir.clone();
         let (mut removed, mut deleted, mut kept) = (0, 0, 0);
         let mut problems = String::new();
         for item in &items {
@@ -143,7 +151,9 @@ impl Orion {
                 }
             }
         }
-        self.orchestrate.forget();
+        if let Some(o) = self.orchestrate.shown_mut() {
+            o.forget();
+        }
         let mut text = format!(
             "Plan limpiado. Pestañas cerradas: {}, worktrees borrados: {removed}, ramas borradas: {deleted}",
             tabs.len()

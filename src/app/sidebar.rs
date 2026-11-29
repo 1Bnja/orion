@@ -1,5 +1,6 @@
 //! The tab sidebar: the "new tab" button, one row per tab (grouped by repo), the saved projects
 //! and the version at the bottom. Its right edge can be dragged to make it wider or narrower.
+//! Cada grupo de repo lleva, a la derecha, su orquestador, su grafo y «otro agente».
 
 use super::agentbar;
 use super::chrome::{
@@ -144,16 +145,20 @@ struct HeaderButtons {
     plus: egui::Response,
     /// Its Grafo tab.
     graph: egui::Response,
+    /// Su orquestador.
+    orchestrate: egui::Response,
 }
 
-/// The name of a group of tabs. Repo groups have two buttons on the right (returned).
+/// The name of a group of tabs. Repo groups have three buttons on the right (returned): el
+/// orquestador, el grafo y otro agente; el nombre se corta antes del primero.
 fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<HeaderButtons> {
     ui.add_space(6.0);
     let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let plus_rect = side_button(rect, ROW / 2.0);
     let graph_rect = plus_rect.translate(vec2(-22.0, 0.0));
+    let orchestrate_rect = graph_rect.translate(vec2(-22.0, 0.0));
     let end = if repo.is_some() {
-        graph_rect
+        orchestrate_rect
     } else {
         plus_rect
     };
@@ -164,11 +169,19 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<He
     label(ui.painter(), text, name, medium(11.5), theme().muted());
     let repo = repo?;
     let graph = graph_button(ui, graph_rect, row.id.with("grafo"));
+    // El mismo ícono que encabeza la ventana del orquestador.
+    let orchestrate = icon_button(
+        ui,
+        orchestrate_rect,
+        row.id.with("orquestar"),
+        Icon::GitMerge,
+    );
     let plus = icon_button(ui, plus_rect, row.id.with("mas"), Icon::Plus);
     row.on_hover_text(repo.display().to_string());
     Some(HeaderButtons {
         plus: plus.on_hover_text("Otro agente en este proyecto"),
         graph: graph.on_hover_text("Ver grafo de ramas"),
+        orchestrate: orchestrate.on_hover_text("Orquestar este proyecto"),
     })
 }
 
@@ -362,6 +375,9 @@ impl Orion {
                     self.repo_menu(&buttons.plus, i, &name, action);
                     if buttons.graph.clicked() {
                         *action = Some(Action::Graph(i));
+                    }
+                    if buttons.orchestrate.clicked() {
+                        *action = Some(Action::OrchestrateIn(i));
                     }
                 }
                 (shown, branches) = (Some(tab.repo.as_ref()), false);
