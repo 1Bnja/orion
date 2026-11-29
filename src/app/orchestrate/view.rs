@@ -10,8 +10,9 @@ use super::graph::{self, Edge};
 use super::{Orchestrate, Run, Step};
 use crate::colors::theme;
 use crate::config::{Executor, Price};
+use crate::file_graph::FileGraph;
 use crate::orchestrator::{
-    INSTRUCTIONS_FILE, MAX_SUBTASKS, PLANNERS, Subtask, can_wait_for, launch_blocker,
+    INSTRUCTIONS_FILE, MAX_SUBTASKS, PLANNERS, Subtask, can_wait_for, clashes, launch_blocker,
     project_instructions, toggle_dependency,
 };
 use crate::usage::{self, Report};
@@ -171,8 +172,9 @@ pub(super) fn panel(
                     match step {
                         Step::Writing => writing(ui, o, team, out),
                         Step::Planning => planning(ui, o, out),
-                        Step::Ready(subtasks, offered, note) => {
-                            review(ui, o, subtasks, offered, team, note, out)
+                        Step::Ready(subtasks, offered, note, files) => {
+                            let files = files.as_deref();
+                            review(ui, o, subtasks, offered, team, note, files, out)
                         }
                         Step::Failed(e) => failed(ui, e),
                     }
@@ -1056,6 +1058,7 @@ fn review(
     offered: &[String],
     team: &[Member],
     availability: &str,
+    files: Option<&FileGraph>,
     out: &mut Vec<Intent>,
 ) {
     if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
@@ -1087,6 +1090,27 @@ fn review(
             ui,
             &format!("Elige otro círculo para unirlo con #{a} (Esc cancela)."),
         );
+    }
+
+    for (a, b, why) in clashes(subtasks, files) {
+        card(ui, Some(theme().ansi[3]), |ui| {
+            ui.horizontal(|ui| {
+                ui.set_height(28.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let chain = Button::new("Encadenar", Kind::Secondary).small().show(ui);
+                    let tip = format!("Que #{} vaya después de #{}", b + 1, a + 1);
+                    if chain.on_hover_text(tip).clicked() {
+                        out.push(Intent::Link(a, b));
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let text = format!("{} y {} {why}", a + 1, b + 1);
+                        let label = RichText::new(&text).size(12.5).color(theme().fg);
+                        ui.add(egui::Label::new(label).truncate())
+                            .on_hover_text(text);
+                    });
+                });
+            });
+        });
     }
 
     let mut cards = graph.margin(ui);
@@ -1692,6 +1716,7 @@ mod tests {
             prompt: "p".into(),
             executor: "x".into(),
             after: after.to_vec(),
+            ..Subtask::default()
         };
         let plan = [task(&[]), task(&[]), task(&[0]), task(&[1, 2])];
         let refs: Vec<&Subtask> = plan.iter().collect();
