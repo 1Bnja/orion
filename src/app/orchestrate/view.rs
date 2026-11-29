@@ -444,6 +444,7 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
         for &i in &available {
             if overlay::chip(ui, PLANNERS[i].name, o.planner_model == i, true, false).clicked() {
                 o.planner_model = i;
+                o.chosen = Some(PLANNERS[i].id.to_string());
             }
         }
     });
