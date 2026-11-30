@@ -1,5 +1,5 @@
 //! Consumo: cuántos tokens gastó cada agente y cuánto cuestan, leyendo lo que cada herramienta
-//! deja en disco, sin pedirle nada a ninguna API.
+//! deja en disco, sin pedirle nada a ninguna API. El informe diario también alimenta los topes.
 //!
 //! - Claude Code: `~/.claude/projects/<carpeta>/**/*.jsonl`. La carpeta sale del directorio donde
 //!   corrió, así que el worktree identifica al agente.
@@ -13,7 +13,7 @@
 //! ponytail: cada refresco vuelve a leer enteros los archivos tocados desde la fecha que interesa;
 //! si pesa, guardar lo leído por (archivo, fecha de modificación).
 
-use crate::config::Price;
+use crate::config::{DailyLimit, LimitTool, Price};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -151,20 +151,38 @@ fn count(n: u64) -> String {
     }
 }
 
-/// El costo de lo que tiene precio; si a algún modelo le falta, lo dice.
-fn money(tally: &Tally, prices: &[Price]) -> String {
-    let (mut total, mut priced, mut missing) = (0.0, false, false);
-    for ((_, model), tokens) in tally {
-        match price(model, prices) {
-            Some(p) => (total, priced) = (total + tokens.cost(&p), true),
+/// Suma los modelos con precio y marca si falta alguno.
+fn cost<'a>(
+    models: impl Iterator<Item = (&'a str, &'a Tokens)>,
+    prices: &[Price],
+) -> (Option<f64>, bool) {
+    let (mut total, mut missing) = (None, false);
+    for (model, tokens) in models {
+        let value = price(model, prices)
+            .map(|p| tokens.cost(&p))
+            .filter(|value| value.is_finite() && *value >= 0.0);
+        match value {
+            Some(value) => total = Some(total.unwrap_or(0.0) + value),
             None => missing = true,
         }
     }
-    let dollars = format!("US$ {total:.2}").replace('.', ",");
-    match (priced, missing) {
-        (true, false) => dollars,
-        (true, true) => format!("{dollars} + modelos sin precio"),
-        (false, _) => "sin precio".into(),
+    (total, missing)
+}
+
+fn dollars(amount: f64) -> String {
+    format!("US$ {amount:.2}").replace('.', ",")
+}
+
+/// El costo de lo que tiene precio; si a algún modelo le falta, lo dice.
+fn money(tally: &Tally, prices: &[Price]) -> String {
+    let (total, missing) = cost(
+        tally.iter().map(|((_, model), t)| (model.as_str(), t)),
+        prices,
+    );
+    match (total, missing) {
+        (Some(total), false) => dollars(total),
+        (Some(total), true) => format!("{} + modelos sin precio", dollars(total)),
+        (None, _) => "sin precio".into(),
     }
 }
 
@@ -199,6 +217,173 @@ pub(crate) fn breakdown(tally: &Tally, prices: &[Price]) -> String {
         );
     }
     text + "Costo estimado con la tabla de precios ([[price]] en config.toml)."
+}
+
+// --- Topes diarios ---
+
+impl LimitTool {
+    fn usage_tool(self) -> Option<&'static str> {
+        match self {
+            Self::Total => None,
+            Self::Claude => Some(CLAUDE),
+            Self::Codex => Some(CODEX),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum LimitUnit {
+    Tokens,
+    Usd,
+}
+
+impl LimitUnit {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Tokens => "tokens",
+            Self::Usd => "USD",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum LimitLevel {
+    #[default]
+    Below,
+    Warning,
+    Reached,
+}
+
+pub(crate) struct LimitProgress {
+    tool: LimitTool,
+    unit: LimitUnit,
+    pub(crate) fraction: Option<f64>,
+    pub(crate) amount: String,
+    pub(crate) missing_prices: bool,
+}
+
+impl LimitProgress {
+    pub(crate) fn label(&self) -> String {
+        format!(
+            "{} · {}",
+            self.tool.usage_tool().unwrap_or("Total"),
+            self.unit.label()
+        )
+    }
+
+    pub(crate) fn level(&self) -> LimitLevel {
+        match self.fraction {
+            Some(fraction) if fraction >= 1.0 => LimitLevel::Reached,
+            Some(fraction) if fraction >= 0.8 => LimitLevel::Warning,
+            _ => LimitLevel::Below,
+        }
+    }
+}
+
+fn limit_progress(
+    today: Option<&Tally>,
+    limits: &[DailyLimit],
+    prices: &[Price],
+) -> Vec<LimitProgress> {
+    let mut progress = Vec::new();
+    for limit in limits {
+        let tool = limit.tool;
+        let matches = tool.usage_tool();
+        let models = || {
+            today
+                .into_iter()
+                .flatten()
+                .filter_map(move |((source, model), tokens)| {
+                    matches
+                        .is_none_or(|name| name == *source)
+                        .then_some((model.as_str(), tokens))
+                })
+        };
+        if let Some(max) = limit.tokens {
+            let used = today.map(|_| models().map(|(_, t)| t.total()).sum::<u64>());
+            progress.push(LimitProgress {
+                tool,
+                unit: LimitUnit::Tokens,
+                fraction: used.map(|used| used as f64 / max as f64),
+                amount: format!(
+                    "{} / {max}",
+                    used.map_or_else(|| "…".into(), |n| n.to_string())
+                ),
+                missing_prices: false,
+            });
+        }
+        if let Some(max) = limit.usd {
+            let (sum, missing_prices) = cost(models(), prices);
+            let used = if missing_prices {
+                sum
+            } else {
+                today.map(|_| sum.unwrap_or(0.0))
+            };
+            progress.push(LimitProgress {
+                tool,
+                unit: LimitUnit::Usd,
+                fraction: used.map(|used| used / max),
+                amount: format!(
+                    "{} / {}",
+                    used.map_or_else(
+                        || if missing_prices {
+                            "Sin precio".into()
+                        } else {
+                            "…".into()
+                        },
+                        dollars
+                    ),
+                    dollars(max)
+                ),
+                missing_prices,
+            });
+        }
+    }
+    progress
+}
+
+#[derive(Default)]
+struct LimitAlerts {
+    day: Option<i64>,
+    seen: HashMap<(LimitTool, LimitUnit), LimitLevel>,
+}
+
+impl LimitAlerts {
+    fn update(&mut self, day: i64, progress: &[LimitProgress]) -> Option<String> {
+        if self.day != Some(day) {
+            self.day = Some(day);
+            self.seen.clear();
+        }
+        let mut warnings = Vec::new();
+        let mut reached = Vec::new();
+        for limit in progress {
+            let level = limit.level();
+            let seen = self.seen.entry((limit.tool, limit.unit)).or_default();
+            if level > *seen {
+                *seen = level;
+                match level {
+                    LimitLevel::Warning => warnings.push(limit.label()),
+                    LimitLevel::Reached => reached.push(limit.label()),
+                    LimitLevel::Below => {}
+                }
+            }
+        }
+        match (warnings.as_slice(), reached.as_slice()) {
+            ([], []) => None,
+            ([label], []) => Some(format!("80 % del tope diario de {label}")),
+            ([], [label]) => Some(format!("Tope diario alcanzado de {label}")),
+            _ => {
+                let mut messages = Vec::new();
+                if !warnings.is_empty() {
+                    messages.push(format!("{} al 80 %", warnings.len()));
+                }
+                if !reached.is_empty() {
+                    messages.push(format!("{} al 100 %", reached.len()));
+                }
+                Some(format!("Topes diarios: {}", messages.join(" · ")))
+            }
+        }
+    }
 }
 
 // --- Lectura ---
@@ -363,6 +548,7 @@ fn claude_records(dir: &Path, since: i64) -> HashMap<String, Record> {
 pub(crate) struct Report {
     /// None hasta la primera lectura.
     pub(crate) today: Option<Tally>,
+    day: i64,
     pub(crate) agents: HashMap<PathBuf, Tally>,
 }
 
@@ -418,6 +604,7 @@ fn scan(homes: &Homes, agents: &[(PathBuf, i64)], midnight: i64) -> Report {
     Report {
         today: Some(today),
         agents,
+        ..Report::default()
     }
 }
 
@@ -437,7 +624,7 @@ fn offset(ident: &str) -> Option<i64> {
 /// Cuándo empezó hoy en la hora local. La stdlib no sabe de zonas horarias, pero git sí; sin
 /// git, el día es el de UTC.
 /// ponytail: el día en que cambia el horario de verano, el corte se corre una hora.
-fn midnight(now: i64) -> i64 {
+fn local_day(now: i64) -> (i64, i64) {
     let ident = crate::update::quiet("git")
         .args(["var", "GIT_COMMITTER_IDENT"])
         // Que responda aunque git no tenga nombre ni correo configurados.
@@ -449,13 +636,16 @@ fn midnight(now: i64) -> i64 {
         .ok()
         .and_then(|o| offset(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or(0);
-    (now + zone).div_euclid(86_400) * 86_400 - zone
+    let day = (now + zone).div_euclid(86_400);
+    (day, day * 86_400 - zone)
 }
 
 /// Mantiene el informe al día desde un hilo aparte.
 #[derive(Default)]
 pub(crate) struct Monitor {
     pub(crate) report: Report,
+    pub(crate) limits: Vec<LimitProgress>,
+    alerts: LimitAlerts,
     pending: Option<Receiver<Report>>,
     asked: Option<Instant>,
     /// Los worktrees de la última lectura pedida.
@@ -463,6 +653,16 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
+    pub(crate) fn update_limits(
+        &mut self,
+        limits: &[DailyLimit],
+        prices: &[Price],
+    ) -> Option<String> {
+        self.limits = limit_progress(self.report.today.as_ref(), limits, prices);
+        self.report.today.as_ref()?;
+        self.alerts.update(self.report.day, &self.limits)
+    }
+
     /// Una vez por frame: recoge la lectura que terminó y, cada `REFRESH` (o apenas cambian los
     /// worktrees del plan), pide otra.
     pub(crate) fn poll(&mut self, ctx: &eframe::egui::Context, dirs: Vec<PathBuf>) {
@@ -498,7 +698,10 @@ impl Monitor {
                 })
                 .collect();
             let now = seconds(SystemTime::now());
-            let _ = tx.send(scan(&homes, &agents, midnight(now)));
+            let (day, midnight) = local_day(now);
+            let mut report = scan(&homes, &agents, midnight);
+            report.day = day;
+            let _ = tx.send(report);
             ctx.request_repaint();
         });
         self.pending = Some(rx);
@@ -586,6 +789,105 @@ mod tests {
         assert_eq!(mine[&key].input, 2_000_000);
         assert_eq!(mine.len(), 2); // Claude y Codex
         assert_eq!(report.today.unwrap()[&key].input, 3_000_000);
+    }
+
+    #[test]
+    fn daily_limits_use_each_scope_and_only_known_costs() {
+        let today = Tally::from([
+            (
+                (CLAUDE, "claude-opus-5-5".into()),
+                Tokens {
+                    input: 1_000_000,
+                    ..Tokens::default()
+                },
+            ),
+            (
+                (CODEX, "gpt-x".into()),
+                Tokens {
+                    output: 250_000,
+                    ..Tokens::default()
+                },
+            ),
+        ]);
+        let limits = [
+            DailyLimit {
+                tool: LimitTool::Total,
+                tokens: Some(1_250_000),
+                usd: Some(5.0),
+            },
+            DailyLimit {
+                tool: LimitTool::Codex,
+                tokens: Some(500_000),
+                usd: Some(1.0),
+            },
+            DailyLimit {
+                tool: LimitTool::Claude,
+                tokens: None,
+                usd: Some(4.0),
+            },
+        ];
+        let progress = limit_progress(Some(&today), &limits, &[]);
+        assert_eq!(
+            progress
+                .iter()
+                .map(|limit| limit.fraction)
+                .collect::<Vec<_>>(),
+            [Some(1.0), Some(0.8), Some(0.5), None, Some(1.0)]
+        );
+        assert!(progress[1].missing_prices);
+        assert!(progress[3].missing_prices);
+        assert!(!progress[4].missing_prices);
+
+        let prices = [Price {
+            model: "gpt-x".into(),
+            input: 1.0,
+            output: 4.0,
+            cache_read: None,
+            cache_write: None,
+            cache_write_1h: None,
+        }];
+        let progress = limit_progress(Some(&today), &limits, &prices);
+        assert_eq!(progress[1].fraction, Some(1.0));
+        assert_eq!(progress[3].fraction, Some(1.0));
+        assert!(!progress[1].missing_prices);
+
+        let pending = limit_progress(None, &limits, &[]);
+        assert!(pending.iter().all(|limit| limit.fraction.is_none()));
+        let empty = limit_progress(Some(&Tally::new()), &limits, &[]);
+        assert!(empty.iter().all(|limit| limit.fraction == Some(0.0)));
+    }
+
+    #[test]
+    fn daily_alerts_fire_once_at_each_threshold_and_reset_the_next_day() {
+        let mut alerts = LimitAlerts::default();
+        let mut progress = [LimitProgress {
+            tool: LimitTool::Codex,
+            unit: LimitUnit::Tokens,
+            fraction: Some(0.79),
+            amount: String::new(),
+            missing_prices: false,
+        }];
+        assert!(alerts.update(1, &progress).is_none());
+        progress[0].fraction = Some(0.8);
+        assert_eq!(
+            alerts.update(1, &progress).as_deref(),
+            Some("80 % del tope diario de Codex · tokens")
+        );
+        assert!(alerts.update(1, &progress).is_none());
+        progress[0].fraction = Some(1.0);
+        assert_eq!(
+            alerts.update(1, &progress).as_deref(),
+            Some("Tope diario alcanzado de Codex · tokens")
+        );
+        progress[0].fraction = Some(0.9);
+        assert!(alerts.update(1, &progress).is_none());
+        assert!(alerts.update(2, &progress).is_some());
+        progress[0].fraction = Some(1.1);
+        assert_eq!(
+            alerts.update(3, &progress).as_deref(),
+            Some("Tope diario alcanzado de Codex · tokens")
+        );
+        assert!(alerts.update(3, &progress).is_none());
     }
 
     #[test]

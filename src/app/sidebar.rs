@@ -13,7 +13,7 @@ use crate::blocks::Status;
 use crate::colors::{surface, theme};
 use crate::pty::{SHELLS, installed_shells};
 use crate::update::{self, State as UpdateState};
-use crate::usage;
+use crate::usage::{self, LimitLevel};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use std::path::{Path, PathBuf};
 
@@ -664,24 +664,81 @@ impl Orion {
         }
     }
 
-    /// Lo que gastaron hoy los agentes (los de un plan y los demás); al pasar el mouse, el
-    /// desglose por herramienta y modelo.
+    /// El total de hoy abre el desglose y los topes configurados.
     fn today_row(&self, ui: &egui::Ui, rect: Rect) {
         let today = self.usage.report.today.as_ref();
         let prices = &self.settings.prices;
+        let limits = &self.usage.limits;
+        let level = limits
+            .iter()
+            .map(|limit| limit.level())
+            .max()
+            .unwrap_or_default();
+        let color = match level {
+            LimitLevel::Below => theme().muted(),
+            LimitLevel::Warning => theme().ansi[3],
+            LimitLevel::Reached => theme().ansi[1],
+        };
+        let row = ui.interact(rect, ui.scope_id().with("consumo"), Sense::click());
+        if row.hovered() || row.has_focus() {
+            ui.painter().rect_filled(rect, RADIUS, theme().hover());
+        }
+        draw_icon(
+            ui,
+            Icon::Chevron,
+            pos2(rect.max.x - 14.0, rect.center().y),
+            color,
+        );
         let text = today.map_or_else(|| "calculando…".into(), |t| usage::summary(t, prices));
         label(
             ui.painter(),
-            rect.shrink2(vec2(10.0, 0.0)),
+            rect.shrink2(vec2(10.0, 0.0)).with_max_x(rect.max.x - 27.0),
             format!("Hoy: {text}"),
             FontId::proportional(11.5),
-            theme().muted(),
+            color,
         );
-        let row = ui.interact(rect, ui.scope_id().with("consumo"), Sense::hover());
-        match today.filter(|t| !t.is_empty()) {
-            Some(t) => row.on_hover_text(usage::breakdown(t, prices)),
-            None => row.on_hover_text("Consumo de hoy según Claude Code y Codex"),
-        };
+        egui::Popup::menu(&row).show(|ui| {
+            ui.set_width(270.0);
+            ui.strong("Consumo de hoy");
+            egui::ScrollArea::vertical()
+                .max_height(ui.ctx().content_rect().height() * 0.6)
+                .show(ui, |ui| {
+                    for limit in limits {
+                        ui.label(format!("{} · {}", limit.label(), limit.amount));
+                        if let Some(fraction) = limit.fraction {
+                            let fill = match limit.level() {
+                                LimitLevel::Below => theme().accent(),
+                                LimitLevel::Warning => theme().ansi[3],
+                                LimitLevel::Reached => theme().ansi[1],
+                            };
+                            let progress = fraction.min(1.0);
+                            let prefix = if limit.missing_prices { "≥ " } else { "" };
+                            ui.add(
+                                egui::ProgressBar::new(progress as f32)
+                                    .fill(fill)
+                                    .text(format!("{prefix}{:.0} %", (progress * 100.0).floor())),
+                            );
+                        }
+                    }
+                    if !limits.is_empty() {
+                        if limits.iter().any(|limit| limit.missing_prices) {
+                            ui.weak("El costo solo incluye modelos con precio.");
+                        }
+                        ui.separator();
+                    }
+                    match today.filter(|t| !t.is_empty()) {
+                        Some(t) => ui.label(usage::breakdown(t, prices).trim_end()),
+                        None => ui.weak(text.as_str()),
+                    };
+                });
+        });
+        if !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&row)) {
+            let detail = match today.filter(|t| !t.is_empty()) {
+                Some(t) => usage::breakdown(t, prices),
+                None => "Consumo de hoy según Claude Code y Codex".into(),
+            };
+            row.on_hover_text(format!("{detail}\nClic para abrir el consumo de hoy."));
+        }
     }
 
     /// The last line of the sidebar: Orion's version (a click looks for a new one) or, when

@@ -79,6 +79,10 @@ its own branch, and Orion tells you when one of them needs you.
   down by tool and model. Orion reads the session files that Claude Code and Codex keep on disk
   (no API calls); other CLIs show «sin datos». Claude prices are built in; add or override them
   with `[[price]]` in `config.toml` (USD per million tokens), which Codex models need to get a cost.
+  Set a daily budget in `config.toml` with one `[[daily_limit]]` per scope. Use
+  `tool = "total"`, `"claude"`, or `"codex"`, and set `tokens`, `usd`, or both. Click
+  «Hoy» in the sidebar to see progress. Orion warns at 80% and 100% of the local estimate,
+  based on the same daily usage report. Models without a price only count toward token limits.
 - **Alerts**: a tab shows a pulsing dot when an agent finishes or asks for permission, even if
   you're looking at another tab.
 - **`Shift+Enter`** adds a new line, for multi-line prompts.

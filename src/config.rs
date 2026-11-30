@@ -130,6 +130,22 @@ pub(crate) fn config_text(settings: &Settings) -> String {
         prices = "# [[price]]\n# model = \"gpt-5-codex\"\n# input = 1.0\n# output = 8.0\n# cache_read = 0.1\n"
             .into();
     }
+    let mut limits = String::from(
+        "\n# Topes diarios del consumo estimado. tool: total, claude o codex.\n\
+         # Configura tokens, usd o ambos por herramienta. Cada valor debe ser mayor que cero.\n",
+    );
+    if settings.daily_limits.is_empty() {
+        limits += "# [[daily_limit]]\n# tool = \"total\"\n# tokens = 1000000\n# usd = 5.0\n";
+    }
+    for limit in &settings.daily_limits {
+        limits += &format!("\n[[daily_limit]]\ntool = \"{}\"\n", limit.tool.key());
+        if let Some(tokens) = limit.tokens {
+            limits += &format!("tokens = {tokens}\n");
+        }
+        if let Some(usd) = limit.usd {
+            limits += &format!("usd = {usd:?}\n");
+        }
+    }
     // El modificador de los atajos de Orion: Cmd en Mac, Ctrl en Windows.
     let key = if cfg!(target_os = "macos") {
         "Cmd"
@@ -210,7 +226,7 @@ line_height = {:.2}
         settings.font.size, settings.font.line_height
     );
     // Los precios van primero: su explicación cierra el texto de arriba.
-    text + &prices + &themes_extra + &agents + &executors
+    text + &prices + &limits + &themes_extra + &agents + &executors
 }
 
 /// Guarda la configuración en config.toml (creando la carpeta si hace falta).
@@ -258,6 +274,37 @@ pub(crate) struct Settings {
     /// Precios por modelo ([[price]] en el archivo), sobre los de fábrica de `usage`.
     #[serde(rename = "price")]
     pub(crate) prices: Vec<Price>,
+    #[serde(rename = "daily_limit")]
+    pub(crate) daily_limits: Vec<DailyLimit>,
+}
+
+#[derive(serde::Deserialize, Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LimitTool {
+    #[default]
+    Total,
+    Claude,
+    Codex,
+}
+
+impl LimitTool {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Total => "total",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+}
+
+/// Un tope en tokens, dólares o ambos para la misma herramienta.
+#[derive(serde::Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DailyLimit {
+    #[serde(default)]
+    pub(crate) tool: LimitTool,
+    pub(crate) tokens: Option<u64>,
+    pub(crate) usd: Option<f64>,
 }
 
 /// USD por millón de tokens de un modelo. Las claves de caché son opcionales.
@@ -476,6 +523,7 @@ impl Default for Settings {
             agents: Vec::new(),
             executors: Vec::new(),
             prices: Vec::new(),
+            daily_limits: Vec::new(),
         }
     }
 }
@@ -730,6 +778,26 @@ pub(crate) fn parse_settings(text: &str) -> Result<Settings, String> {
     settings.font.line_height = settings.font.line_height.clamp(1.0, 3.0);
     settings.ui_scale = settings.ui_scale.clamp(UI_SCALE.0, UI_SCALE.1);
     settings.colors.validate()?;
+    let mut tools = std::collections::HashSet::new();
+    for limit in &settings.daily_limits {
+        let tool = limit.tool.key();
+        if !tools.insert(limit.tool) {
+            return Err(format!("daily_limit: hay más de un tope para {tool}"));
+        }
+        if limit.tokens.is_none() && limit.usd.is_none() {
+            return Err(format!("daily_limit ({tool}): indica tokens o usd"));
+        }
+        if limit.tokens == Some(0) {
+            return Err(format!(
+                "daily_limit ({tool}): tokens debe ser mayor que cero"
+            ));
+        }
+        if limit.usd.is_some_and(|usd| !usd.is_finite() || usd <= 0.0) {
+            return Err(format!(
+                "daily_limit ({tool}): usd debe ser finito y mayor que cero"
+            ));
+        }
+    }
     for custom in &settings.custom_themes {
         custom.validate()?;
     }
@@ -856,6 +924,54 @@ mod tests {
             "Acrílico"
         );
         assert!(parse_settings("backdrop = 'vidrio'").is_err());
+    }
+
+    #[test]
+    fn daily_limits_reload_and_reject_invalid_settings() {
+        let text = r#"
+[[daily_limit]]
+tokens = 1000000
+usd = 5
+
+[[daily_limit]]
+tool = "codex"
+usd = 0.25
+
+[[daily_limit]]
+tool = "claude"
+tokens = 800000
+"#;
+        let settings = parse_settings(text).unwrap();
+        assert_eq!(settings.daily_limits[0].tool, LimitTool::Total);
+        assert_eq!(settings.daily_limits[0].usd, Some(5.0));
+        assert_eq!(
+            parse_settings(&config_text(&settings))
+                .unwrap()
+                .daily_limits,
+            settings.daily_limits
+        );
+        assert!(
+            parse_settings(&config_text(&Settings::default()))
+                .unwrap()
+                .daily_limits
+                .is_empty()
+        );
+        for invalid in [
+            "",
+            "tokens = 0",
+            "tokens = -1",
+            "usd = 0",
+            "usd = nan",
+            "usd = inf",
+            "usd = -1.0",
+            "tool = 'gemini'\ntokens = 1",
+            "tokens = 1\n[[daily_limit]]\ntokens = 2",
+        ] {
+            assert!(
+                parse_settings(&format!("[[daily_limit]]\n{invalid}")).is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]
