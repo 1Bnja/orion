@@ -67,6 +67,7 @@ pub(super) enum Icon {
     ExternalLink = 37,
     /// Menú de más acciones.
     Dots = 38,
+    ChartBar = 39,
 }
 
 impl Icon {
@@ -111,6 +112,7 @@ impl Icon {
             Icon::FileDiff => include_bytes!("../../assets/icons/file-diff.png"),
             Icon::ExternalLink => include_bytes!("../../assets/icons/external-link.png"),
             Icon::Dots => include_bytes!("../../assets/icons/dots.png"),
+            Icon::ChartBar => include_bytes!("../../assets/icons/chart-bar.png"),
         }
     }
 }
@@ -128,6 +130,21 @@ fn texture(ctx: &egui::Context, icon: Icon) -> TextureHandle {
     let handle = ctx.load_texture(format!("tabler-{icon:?}"), color, Default::default());
     ctx.data_mut(|d| d.insert_temp(id, handle.clone()));
     handle
+}
+
+/// Un ícono Tabler como imagen para los botones de egui.
+pub(super) fn icon_image(ui: &egui::Ui, icon: Icon) -> egui::Image<'static> {
+    let tex = texture(ui.ctx(), icon);
+    egui::Image::new(egui::load::SizedTexture::new(tex.id(), vec2(16.0, 16.0))).tint(theme().fg)
+}
+
+/// Reserva el espacio de la barra para que el último valor nunca quede debajo del pulgar.
+pub(super) fn inset_scrollbar(ui: &mut egui::Ui) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating = false;
+    scroll.bar_width = 5.0;
+    scroll.bar_inner_margin = 8.0;
+    scroll.bar_outer_margin = 0.0;
 }
 
 /// Draws a Tabler icon centered on `c`, tinted with `color`.
@@ -644,6 +661,7 @@ mod tests {
             Icon::FileDiff,
             Icon::ExternalLink,
             Icon::Dots,
+            Icon::ChartBar,
         ] {
             let image = image::load_from_memory(icon.png()).expect("png");
             assert_eq!(image.width(), 48);

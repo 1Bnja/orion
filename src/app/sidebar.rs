@@ -262,7 +262,7 @@ impl Orion {
                         self.tab_rows(ui, &mut action);
                         self.saved_rows(ui, &mut action);
                     });
-                self.today_row(ui, today);
+                self.today_row(ui, today, &mut action);
                 self.footer(ui, footer, &mut action);
             });
         action
@@ -665,7 +665,7 @@ impl Orion {
     }
 
     /// El total de hoy abre el desglose y los topes configurados.
-    fn today_row(&self, ui: &egui::Ui, rect: Rect) {
+    fn today_row(&self, ui: &egui::Ui, rect: Rect, action: &mut Option<Action>) {
         let today = self.usage.report.today.as_ref();
         let prices = &self.settings.prices;
         let limits = &self.usage.limits;
@@ -675,7 +675,7 @@ impl Orion {
             .max()
             .unwrap_or_default();
         let color = match level {
-            LimitLevel::Below => theme().muted(),
+            LimitLevel::Below => theme().secondary(),
             LimitLevel::Warning => theme().ansi[3],
             LimitLevel::Reached => theme().ansi[1],
         };
@@ -689,56 +689,38 @@ impl Orion {
             pos2(rect.max.x - 14.0, rect.center().y),
             color,
         );
-        let text = today.map_or_else(|| "calculando…".into(), |t| usage::summary(t, prices));
-        label(
-            ui.painter(),
-            rect.shrink2(vec2(10.0, 0.0)).with_max_x(rect.max.x - 27.0),
-            format!("Hoy: {text}"),
-            FontId::proportional(11.5),
+        draw_icon(
+            ui,
+            Icon::ChartBar,
+            pos2(rect.min.x + 14.0, rect.center().y),
             color,
         );
-        egui::Popup::menu(&row).show(|ui| {
-            ui.set_width(270.0);
-            ui.strong("Consumo de hoy");
-            egui::ScrollArea::vertical()
-                .max_height(ui.ctx().content_rect().height() * 0.6)
-                .show(ui, |ui| {
-                    for limit in limits {
-                        ui.label(format!("{} · {}", limit.label(), limit.amount));
-                        if let Some(fraction) = limit.fraction {
-                            let fill = match limit.level() {
-                                LimitLevel::Below => theme().accent(),
-                                LimitLevel::Warning => theme().ansi[3],
-                                LimitLevel::Reached => theme().ansi[1],
-                            };
-                            let progress = fraction.min(1.0);
-                            let prefix = if limit.missing_prices { "≥ " } else { "" };
-                            ui.add(
-                                egui::ProgressBar::new(progress as f32)
-                                    .fill(fill)
-                                    .text(format!("{prefix}{:.0} %", (progress * 100.0).floor())),
-                            );
-                        }
-                    }
-                    if !limits.is_empty() {
-                        if limits.iter().any(|limit| limit.missing_prices) {
-                            ui.weak("El costo solo incluye modelos con precio.");
-                        }
-                        ui.separator();
-                    }
-                    match today.filter(|t| !t.is_empty()) {
-                        Some(t) => ui.label(usage::breakdown(t, prices).trim_end()),
-                        None => ui.weak(text.as_str()),
-                    };
-                });
-        });
-        if !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&row)) {
-            let detail = match today.filter(|t| !t.is_empty()) {
-                Some(t) => usage::breakdown(t, prices),
-                None => "Consumo de hoy según Claude Code y Codex".into(),
-            };
-            row.on_hover_text(format!("{detail}\nClic para abrir el consumo de hoy."));
+        let text = today.map_or_else(
+            || "Hoy · Calculando…".into(),
+            |tally| {
+                let tokens = usage::models(tally).map(|(_, tokens)| tokens.total()).sum();
+                format!("Hoy · {} tokens", usage::count(tokens))
+            },
+        );
+        label(
+            ui.painter(),
+            rect.with_min_x(rect.min.x + 28.0)
+                .with_max_x(rect.max.x - 27.0),
+            &text,
+            medium(11.5),
+            color,
+        );
+        row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+        let opened_settings = egui::Popup::menu(&row)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .gap(5.0)
+            .frame(egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(14)))
+            .show(|ui| super::usage_panel::show(ui, today, prices, limits))
+            .is_some_and(|popup| popup.inner);
+        if opened_settings {
+            *action = Some(Action::OpenUsageSettings);
         }
+        row.on_hover_text("Ver consumo de hoy y topes diarios");
     }
 
     /// The last line of the sidebar: Orion's version (a click looks for a new one) or, when

@@ -131,7 +131,7 @@ pub(crate) fn config_text(settings: &Settings) -> String {
             .into();
     }
     let mut limits = String::from(
-        "\n# Topes diarios del consumo estimado. tool: total, claude o codex.\n\
+        "\n# Topes diarios (Configuración → Consumo). tool: total, claude o codex.\n\
          # Configura tokens, usd o ambos por herramienta. Cada valor debe ser mayor que cero.\n",
     );
     if settings.daily_limits.is_empty() {
@@ -288,6 +288,16 @@ pub(crate) enum LimitTool {
 }
 
 impl LimitTool {
+    pub(crate) const ALL: [Self; 3] = [Self::Total, Self::Claude, Self::Codex];
+
+    pub(crate) const fn title(self) -> &'static str {
+        match self {
+            Self::Total => "Total",
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
+
     fn key(self) -> &'static str {
         match self {
             Self::Total => "total",

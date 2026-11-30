@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const CLAUDE: &str = "Claude Code";
-const CODEX: &str = "Codex";
+const CLAUDE: &str = LimitTool::Claude.title();
+const CODEX: &str = LimitTool::Codex.title();
 
 /// Cada cuánto se vuelve a mirar el disco.
 const REFRESH: Duration = Duration::from_secs(30);
@@ -38,7 +38,7 @@ pub(crate) struct Tokens {
 }
 
 impl Tokens {
-    fn total(&self) -> u64 {
+    pub(crate) fn total(&self) -> u64 {
         self.input + self.output + self.cache_read + self.cache_write + self.cache_write_1h
     }
 
@@ -142,7 +142,7 @@ fn price(model: &str, custom: &[Price]) -> Option<Price> {
 }
 
 /// "950", "12,3 mil", "1,2 M".
-fn count(n: u64) -> String {
+pub(crate) fn count(n: u64) -> String {
     let short = |v: f64, unit: &str| format!("{v:.1} {unit}").replace('.', ",");
     match n {
         0..1_000 => n.to_string(),
@@ -169,8 +169,52 @@ fn cost<'a>(
     (total, missing)
 }
 
-fn dollars(amount: f64) -> String {
-    format!("US$ {amount:.2}").replace('.', ",")
+pub(crate) fn dollars(amount: f64) -> String {
+    let value = if (0.0..0.0001).contains(&amount) && amount > 0.0 {
+        format!("{amount:.2e}")
+    } else if (0.0001..0.01).contains(&amount) {
+        format!("{amount:.4}")
+    } else {
+        format!("{amount:.2}")
+    };
+    format!("US$ {}", value.replace('.', ","))
+}
+
+pub(crate) struct Totals {
+    pub(crate) tokens: u64,
+    pub(crate) usd: Option<f64>,
+    pub(crate) missing_prices: bool,
+}
+
+pub(crate) fn totals<'a>(
+    models: impl Iterator<Item = (&'a str, &'a Tokens)> + Clone,
+    prices: &[Price],
+) -> Totals {
+    let tokens = models.clone().map(|(_, tokens)| tokens.total()).sum();
+    let (usd, missing_prices) = cost(models, prices);
+    Totals {
+        tokens,
+        usd,
+        missing_prices,
+    }
+}
+
+pub(crate) fn models(
+    tally: &Tally,
+) -> impl Iterator<Item = ((&'static str, &str), &Tokens)> + Clone {
+    tally
+        .iter()
+        .map(|((tool, model), tokens)| ((*tool, model.as_str()), tokens))
+}
+
+pub(crate) fn token_details(tokens: &Tokens) -> String {
+    format!(
+        "Entrada {} · Salida {}\nCaché leída {} · Caché escrita {}",
+        count(tokens.input),
+        count(tokens.output),
+        count(tokens.cache_read),
+        count(tokens.cache_write + tokens.cache_write_1h)
+    )
 }
 
 /// El costo de lo que tiene precio; si a algún modelo le falta, lo dice.
@@ -264,11 +308,7 @@ pub(crate) struct LimitProgress {
 
 impl LimitProgress {
     pub(crate) fn label(&self) -> String {
-        format!(
-            "{} · {}",
-            self.tool.usage_tool().unwrap_or("Total"),
-            self.unit.label()
-        )
+        format!("{} · {}", self.tool.title(), self.unit.label())
     }
 
     pub(crate) fn level(&self) -> LimitLevel {
@@ -278,6 +318,19 @@ impl LimitProgress {
             _ => LimitLevel::Below,
         }
     }
+}
+
+/// Usa la cifra exacta en el tope para poder contrastarla con lo escrito en Configuración.
+fn token_amount(value: u64) -> String {
+    let digits = value.to_string();
+    let mut result = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            result.push('.');
+        }
+        result.push(digit);
+    }
+    result
 }
 
 fn limit_progress(
@@ -306,8 +359,9 @@ fn limit_progress(
                 unit: LimitUnit::Tokens,
                 fraction: used.map(|used| used as f64 / max as f64),
                 amount: format!(
-                    "{} / {max}",
-                    used.map_or_else(|| "…".into(), |n| n.to_string())
+                    "{} / {}",
+                    used.map_or_else(|| "…".into(), token_amount),
+                    token_amount(max)
                 ),
                 missing_prices: false,
             });

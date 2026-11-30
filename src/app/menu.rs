@@ -29,6 +29,7 @@ pub(crate) struct SettingsMenu {
     pub(crate) section: Section,
     /// Estado de la sección Agentes (formulario y modelos de Ollama).
     pub(super) agents: super::settings_agents::AgentsPanel,
+    pub(super) usage: super::settings_usage::DailyLimitsEditor,
     /// Name typed in "Guardar como tema".
     pub(crate) theme_name: String,
     /// Last error from saving a theme, if any.
@@ -154,6 +155,9 @@ pub(crate) fn save_as_theme(settings: &mut Settings, name: &str) -> Result<(), S
 
 impl Orion {
     pub(crate) fn open_menu(&mut self) {
+        if !self.menu.open {
+            self.menu.usage = Default::default();
+        }
         if self.menu.fonts.is_empty() {
             self.menu.fonts = font_choices();
         }
@@ -163,8 +167,12 @@ impl Orion {
 
     /// Abre Configuración en la sección Agentes (y la trae al frente si ya estaba abierta).
     pub(crate) fn open_agents_settings(&mut self, ctx: &egui::Context) {
+        self.open_section_settings(ctx, Section::Agentes);
+    }
+
+    pub(super) fn open_section_settings(&mut self, ctx: &egui::Context, section: Section) {
         self.open_menu();
-        self.menu.section = Section::Agentes;
+        self.menu.section = section;
         self.menu.filter.clear(); // una búsqueda anterior podría ocultar la sección
         ctx.send_viewport_cmd_to(super::settings::viewport_id(), egui::ViewportCommand::Focus);
         ctx.request_repaint();

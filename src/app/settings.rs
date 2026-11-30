@@ -4,10 +4,10 @@ use super::MAC;
 use super::Orion;
 use super::chrome::{Icon, RADIUS, draw_icon, icon_button, medium};
 use super::menu::{self, SettingsMenu, color_table};
-use super::settings_agents;
+use super::{settings_agents, settings_usage};
 use crate::backdrop::BACKDROPS;
 use crate::colors::{THEMES, theme};
-use crate::config::{Settings, config_path};
+use crate::config::{Settings, config_path, save_settings};
 use crate::links::{Link, open};
 use crate::pty::{SHELLS, installed_shells};
 use crate::renderer;
@@ -25,17 +25,19 @@ pub(crate) enum Section {
     Fuente,
     Terminal,
     Agentes,
+    Consumo,
     Avanzado,
 }
 
 impl Section {
     /// Todas, en el orden en que se muestran.
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Apariencia,
         Self::Colores,
         Self::Fuente,
         Self::Terminal,
         Self::Agentes,
+        Self::Consumo,
         Self::Avanzado,
     ];
 
@@ -47,6 +49,7 @@ impl Section {
             Self::Fuente => "Fuente",
             Self::Terminal => "Terminal",
             Self::Agentes => "Agentes",
+            Self::Consumo => "Consumo",
             Self::Avanzado => "Avanzado",
         }
     }
@@ -59,6 +62,7 @@ impl Section {
             Self::Terminal => Icon::Terminal,
             // Columnas: varios agentes trabajando en paralelo.
             Self::Agentes => Icon::Split,
+            Self::Consumo => Icon::ChartBar,
             Self::Avanzado => Icon::Advanced,
         }
     }
@@ -100,6 +104,15 @@ impl Section {
                 "opencode",
                 "deepseek",
                 "modelo",
+            ],
+            Self::Consumo => &[
+                "tope",
+                "límites",
+                "presupuesto",
+                "tokens",
+                "costo",
+                "usd",
+                "dólares",
             ],
             Self::Avanzado => &[
                 "avanzado",
@@ -205,41 +218,7 @@ impl Orion {
                 let mut body = |ui: &mut egui::Ui| {
                     settings_title_bar(ui, &mut still_open);
                     ui.add_space(8.0);
-                    let matches = sections_matching(&menu.filter);
-                    if !matches.contains(&menu.section)
-                        && let Some(first) = matches.first()
-                    {
-                        menu.section = *first;
-                    }
-                    let height = ui.available_height();
-                    ui.horizontal_top(|ui| {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(200.0, height),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                search_field(ui, &mut menu.filter);
-                                ui.add_space(8.0);
-                                if matches.is_empty() {
-                                    ui.weak("Sin resultados");
-                                }
-                                for section in &matches {
-                                    if section_nav(ui, *section, *section == menu.section) {
-                                        menu.section = *section;
-                                    }
-                                }
-                            },
-                        );
-                        ui.separator();
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), height),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                if !matches.is_empty() {
-                                    section_content(ui, menu.section, &mut new, menu);
-                                }
-                            },
-                        );
-                    });
+                    settings_body(ui, &mut new, menu);
                 };
                 if class == ViewportClass::EmbeddedWindow {
                     egui::Window::new("Configuración")
@@ -260,7 +239,15 @@ impl Orion {
             });
         }
         self.menu.open = still_open;
-        if new != self.settings {
+        if new.daily_limits != self.settings.daily_limits {
+            match save_settings(&new) {
+                Ok(()) => {
+                    self.menu.usage.saved(&new.daily_limits);
+                    self.apply_settings(ctx, new);
+                }
+                Err(error) => self.menu.usage.save_failed(error),
+            }
+        } else if new != self.settings {
             self.change_settings(ctx, new);
         }
         // «Probar» se pide desde la ventana de ajustes, pero la pestaña se abre aquí.
@@ -268,6 +255,111 @@ impl Orion {
             self.test_agent(ctx, test);
         }
     }
+}
+
+/// La navegación se pliega antes de que las columnas del contenido se queden sin espacio.
+fn settings_body(ui: &mut egui::Ui, new: &mut Settings, menu: &mut SettingsMenu) {
+    let width = ui.available_width();
+    if width < 230.0 {
+        egui::ComboBox::from_id_salt("sección-mínima")
+            .width((width - 14.0).max(60.0))
+            .selected_text(menu.section.title())
+            .show_ui(ui, |ui| {
+                search_field(ui, &mut menu.filter);
+                let matches = sections_matching(&menu.filter);
+                if matches.is_empty() {
+                    ui.weak("Sin resultados");
+                }
+                for section in matches {
+                    if ui
+                        .selectable_value(&mut menu.section, section, section.title())
+                        .clicked()
+                    {
+                        ui.close();
+                    }
+                }
+            });
+        ui.add_space(6.0);
+        section_content(ui, menu.section, new, menu);
+        return;
+    }
+    if width < 490.0 {
+        ui.horizontal(|ui| {
+            let search_width = (width * 0.47).min(180.0);
+            ui.allocate_ui(vec2(search_width, 28.0), |ui| {
+                ui.set_width(search_width);
+                search_field(ui, &mut menu.filter);
+            });
+            let matches = matching_sections(menu);
+            if matches.is_empty() {
+                ui.weak("Sin resultados");
+            } else {
+                egui::ComboBox::from_id_salt("sección-compacta")
+                    .width((ui.available_width() - 14.0).max(60.0))
+                    .selected_text(menu.section.title())
+                    .show_ui(ui, |ui| {
+                        for section in matches {
+                            ui.selectable_value(&mut menu.section, section, section.title());
+                        }
+                    });
+            }
+        });
+        ui.add_space(8.0);
+        if !sections_matching(&menu.filter).is_empty() {
+            section_content(ui, menu.section, new, menu);
+        }
+        return;
+    }
+
+    let height = ui.available_height();
+    let nav_width = (width * 0.27).clamp(144.0, 200.0);
+    ui.horizontal_top(|ui| {
+        let matches = ui
+            .allocate_ui_with_layout(
+                vec2(nav_width, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    search_field(ui, &mut menu.filter);
+                    ui.add_space(8.0);
+                    let matches = matching_sections(menu);
+                    egui::ScrollArea::vertical()
+                        .id_salt("secciones de configuración")
+                        .show(ui, |ui| {
+                            if matches.is_empty() {
+                                ui.weak("Sin resultados");
+                            }
+                            for &section in &matches {
+                                if section_nav(ui, section, section == menu.section) {
+                                    menu.section = section;
+                                }
+                            }
+                        });
+                    matches
+                },
+            )
+            .inner;
+        ui.separator();
+        ui.add_space(6.0);
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                if !matches.is_empty() {
+                    section_content(ui, menu.section, new, menu);
+                }
+            },
+        );
+    });
+}
+
+fn matching_sections(menu: &mut SettingsMenu) -> Vec<Section> {
+    let matches = sections_matching(&menu.filter);
+    if !matches.contains(&menu.section)
+        && let Some(first) = matches.first()
+    {
+        menu.section = *first;
+    }
+    matches
 }
 
 /// El título de la sección y sus ajustes, dentro de un ScrollArea que ocupa el alto disponible.
@@ -283,7 +375,11 @@ fn section_content(
         ui.heading(section.title());
     });
     ui.add_space(6.0);
+    if section == Section::Consumo {
+        super::chrome::inset_scrollbar(ui);
+    }
     egui::ScrollArea::vertical()
+        .min_scrolled_height(0.0)
         .id_salt(("ajustes", section.title()))
         .auto_shrink([false, false])
         .show(ui, |ui| match section {
@@ -503,6 +599,7 @@ fn section_content(
                 );
             }
             Section::Agentes => settings_agents::section(ui, new, &mut menu.agents),
+            Section::Consumo => settings_usage::section(ui, &mut new.daily_limits, &mut menu.usage),
             Section::Avanzado => {
                 let active = format!("En uso: {}. Se aplica al reiniciar.", renderer::describe());
                 setting_row(ui, "Motor gráfico", &active, |ui| {
@@ -650,7 +747,10 @@ fn section_nav(ui: &mut egui::Ui, section: Section, selected: bool) -> bool {
         egui::vec2(ui.available_width(), height),
         egui::Sense::click(),
     );
-    if selected {
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, section.title())
+    });
+    if selected || response.has_focus() {
         ui.painter().rect_filled(rect, RADIUS, theme().hover());
     } else if response.hovered() {
         ui.painter()
@@ -743,6 +843,29 @@ pub(super) fn setting_row(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn consumo_cabe_al_plegar_la_navegacion() {
+        for width in [164.0, 235.0, 485.0, 540.0, 760.0] {
+            let mut settings = Settings::default();
+            let mut menu = SettingsMenu {
+                section: Section::Consumo,
+                ..Default::default()
+            };
+            let mut used = 0.0;
+            let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+                let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 520.0));
+                let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                settings_body(&mut panel, &mut settings, &mut menu);
+                used = panel.min_rect().width();
+            });
+            output.textures_delta.clear();
+            assert!(
+                used <= width + 1.0,
+                "Configuración usó {used} de {width} pt"
+            );
+        }
+    }
 
     #[test]
     fn empty_query_returns_every_section() {

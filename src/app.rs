@@ -43,8 +43,10 @@ mod review;
 mod session;
 mod settings;
 mod settings_agents;
+mod settings_usage;
 mod sidebar;
 mod titlebar;
+mod usage_panel;
 
 use crate::blocks::Status;
 use crate::colors::{surface, theme};
@@ -499,6 +501,7 @@ enum Action {
     /// Mostrar u ocultar la barra lateral de pestañas.
     ToggleSidebar,
     OpenSettings,
+    OpenUsageSettings,
     /// Abrir Configuración en la sección Agentes.
     AddAgent,
     /// Cambiar el tamaño de la letra en tantos puntos.
@@ -1359,6 +1362,7 @@ impl Orion {
                     | Action::Palette
                     | Action::ToggleSidebar
                     | Action::OpenSettings
+                    | Action::OpenUsageSettings
                     | Action::AddAgent
                     | Action::FontSize(_)
                     | Action::Theme(_)
@@ -1419,6 +1423,9 @@ impl Orion {
             Action::Palette => self.palette.toggle(),
             Action::ToggleSidebar => self.sidebar_hidden = !self.sidebar_hidden,
             Action::OpenSettings => self.open_menu(),
+            Action::OpenUsageSettings => {
+                self.open_section_settings(ctx, settings::Section::Consumo);
+            }
             Action::AddAgent => self.open_agents_settings(ctx),
             Action::FontSize(delta) => {
                 let mut new = self.settings.clone();
