@@ -320,7 +320,7 @@ impl LimitProgress {
 }
 
 /// Usa la cifra exacta en el tope para poder contrastarla con lo escrito en Configuración.
-fn token_amount(value: u64) -> String {
+pub(crate) fn token_amount(value: u64) -> String {
     let digits = value.to_string();
     let mut result = String::new();
     for (i, digit) in digits.chars().enumerate() {

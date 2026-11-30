@@ -3,7 +3,9 @@
 use super::chrome::{Icon, RADIUS, icon_image, inset_scrollbar, medium};
 use crate::colors::theme;
 use crate::config::{LimitTool, Price};
-use crate::usage::{self, LimitLevel, LimitProgress, Tally, Tokens, Totals, count, dollars};
+use crate::usage::{
+    self, LimitLevel, LimitProgress, Tally, Tokens, Totals, count, dollars, token_amount,
+};
 use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, pos2, vec2};
 
 #[derive(Clone, Default)]
@@ -237,12 +239,45 @@ fn tool_page(
     ui.add_space(4.0);
     let next = scroll_body(ui, ("consumo-modelos", tool), |ui| {
         section_heading(ui, "Modelos");
+        ui.colored_label(
+            theme().secondary(),
+            "Selecciona un modelo para ver su consumo.",
+        );
+        let mut rows: Vec<_> = models
+            .map(|(name, tokens)| (name, usage::totals(std::iter::once((name, tokens)), prices)))
+            .collect();
+        rows.sort_by(|a, b| b.1.tokens.cmp(&a.1.tokens).then_with(|| a.0.cmp(b.0)));
+        let has_prices = rows.iter().any(|(_, totals)| totals.usd.is_some());
+        let cost_heading = if has_prices { "Costo (USD)" } else { "" };
+        table_header(ui, ["Modelo", "Tokens", cost_heading]);
         let mut next = None;
-        for (name, tokens) in models {
-            let totals = usage::totals(std::iter::once((name, tokens)), prices);
-            if detail_row(ui, name, &amounts(&totals), "Ver detalle") {
-                next = Some(Page::Model(tool, name.to_owned()));
+        for (name, totals) in &rows {
+            let quantity = token_amount(totals.tokens);
+            let cost = totals.usd.map_or_else(|| "—".into(), dollars);
+            let spoken_cost = if totals.usd.is_some() {
+                cost.as_str()
+            } else {
+                "Sin precio"
+            };
+            if data_row(
+                ui,
+                [name, &quantity, if has_prices { &cost } else { "" }],
+                &format!("Ver consumo de {name}. {quantity} tokens. {spoken_cost}"),
+                RowKind::Model,
+            ) {
+                next = Some(Page::Model(tool, (*name).to_owned()));
             }
+        }
+        if rows.iter().any(|(_, totals)| totals.usd.is_none()) {
+            ui.add_space(4.0);
+            ui.colored_label(
+                theme().secondary(),
+                if has_prices {
+                    "— indica que el modelo no tiene un precio disponible."
+                } else {
+                    "El costo de estos modelos no está disponible."
+                },
+            );
         }
         next
     });
@@ -262,13 +297,30 @@ fn model_page(
         ui.label(RichText::new(name).font(medium(17.0)));
         if let Some((_, tokens)) = tool_models(today, tool).find(|(model, _)| *model == name) {
             let totals = usage::totals(std::iter::once((name, tokens)), prices);
-            ui.colored_label(theme().secondary(), amounts(&totals));
-            section_heading(ui, "Desglose de tokens");
-            for (caption, value) in usage::token_details(tokens) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(caption).font(medium(12.0)));
-                    ui.colored_label(theme().secondary(), count(value));
+            ui.add_space(6.0);
+            let total_text = token_amount(totals.tokens);
+            let cost = cost_text(&totals);
+            if ui.available_width() >= 260.0 {
+                ui.columns(2, |columns| {
+                    metric(&mut columns[0], "Tokens totales", &total_text);
+                    metric(&mut columns[1], "Costo estimado", &cost);
                 });
+            } else {
+                metric(ui, "Tokens totales", &total_text);
+                ui.add_space(3.0);
+                metric(ui, "Costo estimado", &cost);
+            }
+            section_heading(ui, "Desglose de tokens");
+            table_header(ui, ["Categoría", "Tokens", "% del total"]);
+            for (caption, value) in usage::token_details(tokens) {
+                let quantity = token_amount(value);
+                let share = token_share(value, totals.tokens);
+                data_row(
+                    ui,
+                    [caption, &quantity, &share],
+                    &format!("{caption}. {quantity} tokens. {share} del total."),
+                    RowKind::Metric,
+                );
             }
         } else {
             ui.colored_label(
@@ -278,6 +330,154 @@ fn model_page(
         }
     });
     back
+}
+
+fn token_share(value: u64, total: u64) -> String {
+    if total == 0 {
+        return "—".into();
+    }
+    let percent = 100.0 * value as f64 / total as f64;
+    if value > 0 && percent < 0.1 {
+        return "< 0,1 %".into();
+    }
+    format!("{percent:.1} %").replace('.', ",")
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RowKind {
+    Header,
+    Model,
+    Metric,
+}
+
+const TABLE_WIDTH: f32 = 300.0;
+
+fn table_header(ui: &mut egui::Ui, columns: [&str; 3]) {
+    if ui.available_width() >= TABLE_WIDTH {
+        data_row(ui, columns, "", RowKind::Header);
+    }
+}
+
+fn data_row(
+    ui: &mut egui::Ui,
+    [name, quantity, trailing]: [&str; 3],
+    description: &str,
+    kind: RowKind,
+) -> bool {
+    let width = ui.available_width();
+    let wide = width >= TABLE_WIDTH;
+    let padding = 8.0;
+    let content_width = (width - 2.0 * padding).max(1.0);
+    let number_width = content_width * 0.26;
+    let has_trailing = !trailing.is_empty();
+    let trailing_width = if has_trailing {
+        content_width * 0.30
+    } else {
+        0.0
+    };
+    let header = kind == RowKind::Header;
+    let painter = ui.painter();
+    let font = FontId::proportional(if header { 11.5 } else { 12.0 });
+    let text = theme().secondary();
+    let title_color = if header { text } else { theme().fg };
+    let title = painter.layout(
+        name.into(),
+        if header { font.clone() } else { medium(13.0) },
+        title_color,
+        if wide {
+            content_width - number_width - trailing_width - 16.0
+        } else {
+            content_width
+        },
+    );
+    let quantity = if wide {
+        quantity.to_owned()
+    } else {
+        format!("{quantity} tokens")
+    };
+    let values = if wide {
+        [
+            painter.layout(quantity, font.clone(), text, number_width - 4.0),
+            painter.layout(trailing.into(), font, text, (trailing_width - 4.0).max(1.0)),
+        ]
+    } else {
+        let amounts = if has_trailing {
+            format!("{quantity}  ·  {trailing}")
+        } else {
+            quantity
+        };
+        [
+            painter.layout(amounts, font.clone(), text, content_width),
+            painter.layout_no_wrap(String::new(), font, text),
+        ]
+    };
+    let row_height = if wide {
+        title
+            .size()
+            .y
+            .max(values[0].size().y)
+            .max(values[1].size().y)
+    } else {
+        title.size().y + 3.0 + values[0].size().y
+    };
+    let height = row_height + if header { 10.0 } else { 15.0 };
+    let sense = if kind == RowKind::Model {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
+    if !header {
+        let role = if kind == RowKind::Model {
+            egui::Role::Button
+        } else {
+            egui::Role::Label
+        };
+        response.widget_info(|| egui::WidgetInfo::labeled(role, true, description));
+    }
+    let painter = ui.painter();
+    if kind == RowKind::Model && (response.hovered() || response.has_focus()) {
+        painter.rect_filled(rect, RADIUS, theme().hover());
+        if response.has_focus() {
+            painter.rect_stroke(
+                rect,
+                RADIUS,
+                egui::Stroke::new(1.0, theme().accent()),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    let x = rect.min.x + padding;
+    let y = rect.center().y - row_height / 2.0;
+    let left_value = if wide {
+        rect.max.x - padding - trailing_width - values[0].size().x
+    } else {
+        x
+    };
+    let [value, last] = values;
+    let value_y = if wide {
+        rect.center().y - value.size().y / 2.0
+    } else {
+        y + title.size().y + 3.0
+    };
+    painter.galley(pos2(left_value, value_y), value, text);
+    if wide && has_trailing {
+        painter.galley(
+            pos2(
+                rect.max.x - padding - last.size().x,
+                rect.center().y - last.size().y / 2.0,
+            ),
+            last,
+            text,
+        );
+    }
+    painter.galley(pos2(x, y), title, title_color);
+    painter.hline(
+        rect.min.x + padding..=rect.max.x - padding,
+        rect.max.y,
+        egui::Stroke::new(1.0, theme().frame_line()),
+    );
+    response.clicked()
 }
 
 fn panel_title(ui: &mut egui::Ui) {
@@ -629,6 +829,48 @@ mod tests {
                 .iter()
                 .any(|(text, _, _, _)| text == "Tokens registrados")
         );
+    }
+
+    #[test]
+    fn las_columnas_numericas_se_alinean_y_el_desglose_indica_su_parte_del_total() {
+        assert_eq!(token_share(286, 292), "97,9 %");
+        assert_eq!(token_share(1, 2000), "< 0,1 %");
+        assert_eq!(token_share(0, 5), "0,0 %");
+        assert_eq!(token_share(0, 0), "—");
+
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(410.0);
+            table_header(ui, ["Modelo", "Tokens", "Costo (USD)"]);
+            data_row(
+                ui,
+                ["gpt-6.2-sol", "29.200.000", "US$ 2,50"],
+                "Modelo",
+                RowKind::Model,
+            );
+            data_row(
+                ui,
+                ["codex-review", "353.700", "—"],
+                "Modelo",
+                RowKind::Model,
+            );
+        });
+        output.textures_delta.clear();
+        let right = |label| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.pos.x + text.galley.size().x)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!((right("Tokens") - right("29.200.000")).abs() < 1.0);
+        assert!((right("Tokens") - right("353.700")).abs() < 1.0);
+        assert!((right("Costo (USD)") - right("US$ 2,50")).abs() < 1.0);
     }
 
     #[test]
