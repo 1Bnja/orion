@@ -43,8 +43,10 @@ mod review;
 mod session;
 mod settings;
 mod settings_agents;
+mod settings_usage;
 mod sidebar;
 mod titlebar;
+mod usage_panel;
 
 use crate::blocks::Status;
 use crate::colors::{surface, theme};
@@ -499,6 +501,7 @@ enum Action {
     /// Mostrar u ocultar la barra lateral de pestañas.
     ToggleSidebar,
     OpenSettings,
+    OpenUsageSettings,
     /// Abrir Configuración en la sección Agentes.
     AddAgent,
     /// Cambiar el tamaño de la letra en tantos puntos.
@@ -1359,6 +1362,7 @@ impl Orion {
                     | Action::Palette
                     | Action::ToggleSidebar
                     | Action::OpenSettings
+                    | Action::OpenUsageSettings
                     | Action::AddAgent
                     | Action::FontSize(_)
                     | Action::Theme(_)
@@ -1419,6 +1423,9 @@ impl Orion {
             Action::Palette => self.palette.toggle(),
             Action::ToggleSidebar => self.sidebar_hidden = !self.sidebar_hidden,
             Action::OpenSettings => self.open_menu(),
+            Action::OpenUsageSettings => {
+                self.open_section_settings(ctx, settings::Section::Consumo);
+            }
             Action::AddAgent => self.open_agents_settings(ctx),
             Action::FontSize(delta) => {
                 let mut new = self.settings.clone();
@@ -1916,6 +1923,11 @@ impl eframe::App for Orion {
             ));
         }
 
+        self.usage.poll(&ctx, self.orchestrate.worktrees());
+        let usage_alert = self
+            .usage
+            .update_limits(&self.settings.daily_limits, &self.settings.prices);
+
         // Pestañas y paneles: barra lateral y atajos.
         let shortcut = if self.menu.open {
             None
@@ -1959,6 +1971,9 @@ impl eframe::App for Orion {
         } else if self.draw_panes(ui, area) {
             self.open_menu();
         }
+        if let Some(alert) = usage_alert {
+            self.show_toast(alert);
+        }
         if let Some(toast) = &self.toast {
             render::draw_toast(ui, area, toast, self.settings.font.size);
         }
@@ -1982,7 +1997,6 @@ impl eframe::App for Orion {
             self.launch_plan(&ctx, k, subtasks);
         }
         self.advance_plan(&ctx);
-        self.usage.poll(&ctx, self.orchestrate.worktrees());
         if let Some((dir, choices, worktree)) = self.project_window(&ctx) {
             for choice in choices {
                 self.launch_project(&ctx, dir.clone(), choice, worktree);

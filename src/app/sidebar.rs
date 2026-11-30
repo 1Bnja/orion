@@ -13,7 +13,7 @@ use crate::blocks::Status;
 use crate::colors::{surface, theme};
 use crate::pty::{SHELLS, installed_shells};
 use crate::update::{self, State as UpdateState};
-use crate::usage;
+use crate::usage::{self, LimitLevel};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use std::path::{Path, PathBuf};
 
@@ -262,7 +262,7 @@ impl Orion {
                         self.tab_rows(ui, &mut action);
                         self.saved_rows(ui, &mut action);
                     });
-                self.today_row(ui, today);
+                self.today_row(ui, today, &mut action);
                 self.footer(ui, footer, &mut action);
             });
         action
@@ -664,24 +664,63 @@ impl Orion {
         }
     }
 
-    /// Lo que gastaron hoy los agentes (los de un plan y los demás); al pasar el mouse, el
-    /// desglose por herramienta y modelo.
-    fn today_row(&self, ui: &egui::Ui, rect: Rect) {
+    /// El total de hoy abre el desglose y los topes configurados.
+    fn today_row(&self, ui: &egui::Ui, rect: Rect, action: &mut Option<Action>) {
         let today = self.usage.report.today.as_ref();
         let prices = &self.settings.prices;
-        let text = today.map_or_else(|| "calculando…".into(), |t| usage::summary(t, prices));
+        let limits = &self.usage.limits;
+        let level = limits
+            .iter()
+            .map(|limit| limit.level())
+            .max()
+            .unwrap_or_default();
+        let color = match level {
+            LimitLevel::Below => theme().secondary(),
+            LimitLevel::Warning => theme().ansi[3],
+            LimitLevel::Reached => theme().ansi[1],
+        };
+        let row = ui.interact(rect, ui.scope_id().with("consumo"), Sense::click());
+        if row.hovered() || row.has_focus() {
+            ui.painter().rect_filled(rect, RADIUS, theme().hover());
+        }
+        draw_icon(
+            ui,
+            Icon::Chevron,
+            pos2(rect.max.x - 14.0, rect.center().y),
+            color,
+        );
+        draw_icon(
+            ui,
+            Icon::ChartBar,
+            pos2(rect.min.x + 14.0, rect.center().y),
+            color,
+        );
+        let text = today.map_or_else(
+            || "Hoy · Calculando…".into(),
+            |tally| {
+                let tokens = usage::models(tally).map(|(_, tokens)| tokens.total()).sum();
+                format!("Hoy · {} tokens", usage::count(tokens))
+            },
+        );
         label(
             ui.painter(),
-            rect.shrink2(vec2(10.0, 0.0)),
-            format!("Hoy: {text}"),
-            FontId::proportional(11.5),
-            theme().muted(),
+            rect.with_min_x(rect.min.x + 28.0)
+                .with_max_x(rect.max.x - 27.0),
+            &text,
+            medium(11.5),
+            color,
         );
-        let row = ui.interact(rect, ui.scope_id().with("consumo"), Sense::hover());
-        match today.filter(|t| !t.is_empty()) {
-            Some(t) => row.on_hover_text(usage::breakdown(t, prices)),
-            None => row.on_hover_text("Consumo de hoy según Claude Code y Codex"),
-        };
+        row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+        let opened_settings = egui::Popup::menu(&row)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .gap(5.0)
+            .frame(egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(14)))
+            .show(|ui| super::usage_panel::show(ui, today, prices, limits, row.clicked()))
+            .is_some_and(|popup| popup.inner);
+        if opened_settings {
+            *action = Some(Action::OpenUsageSettings);
+        }
+        row.on_hover_text("Ver consumo de hoy y topes diarios");
     }
 
     /// The last line of the sidebar: Orion's version (a click looks for a new one) or, when
