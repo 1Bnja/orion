@@ -1,22 +1,66 @@
-//! Vista del consumo de hoy. Las herramientas se abren para ver el detalle de sus modelos.
+//! Vista del consumo de hoy. El resumen abre vistas acotadas por herramienta y modelo.
 
 use super::chrome::{Icon, RADIUS, draw_icon, icon_image, inset_scrollbar, label, medium};
 use crate::colors::theme;
 use crate::config::{LimitTool, Price};
-use crate::usage::{self, LimitLevel, LimitProgress, Tally, Totals, count, dollars};
+use crate::usage::{self, LimitLevel, LimitProgress, Tally, Tokens, Totals, count, dollars};
 use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, pos2, vec2};
+
+#[derive(Clone, Default)]
+enum Page {
+    #[default]
+    Summary,
+    Tool(LimitTool),
+    Model(LimitTool, String),
+}
 
 pub(super) fn show(
     ui: &mut egui::Ui,
     today: Option<&Tally>,
     prices: &[Price],
     limits: &[LimitProgress],
+    reopened: bool,
 ) -> bool {
+    let id = ui.scope_id().with("consumo-página");
+    let page = if reopened {
+        ui.data_mut(|data| data.remove::<Page>(id));
+        Page::Summary
+    } else {
+        ui.data(|data| data.get_temp::<Page>(id))
+            .unwrap_or_default()
+    };
     let viewport = ui.ctx().content_rect();
+    // El espacio depende de la ventana, no de la página. Así el anclaje no salta al volver.
     ui.set_width((viewport.width() - 48.0).clamp(125.0, 420.0));
+    ui.set_height((viewport.height() - 90.0).clamp(80.0, 385.0));
     inset_scrollbar(ui);
     ui.spacing_mut().item_spacing.y = 4.0;
 
+    let next = match page {
+        Page::Summary => {
+            let (configure, tool) = overview(ui, today, prices, limits);
+            if configure {
+                ui.close();
+                return true;
+            }
+            tool.map(Page::Tool)
+        }
+        Page::Tool(tool) => tool_page(ui, today, prices, tool),
+        Page::Model(tool, name) => model_page(ui, today, prices, tool, &name),
+    };
+    if let Some(next) = next {
+        ui.data_mut(|data| data.insert_temp(id, next));
+        ui.request_repaint();
+    }
+    false
+}
+
+fn overview(
+    ui: &mut egui::Ui,
+    today: Option<&Tally>,
+    prices: &[Price],
+    limits: &[LimitProgress],
+) -> (bool, Option<LimitTool>) {
     let configure = if ui.available_width() >= 304.0 {
         ui.horizontal(|ui| {
             panel_title(ui);
@@ -29,50 +73,153 @@ pub(super) fn show(
         configure_button(ui)
     };
     if configure {
-        ui.close();
-        return true;
+        return (true, None);
     }
 
     ui.add_space(8.0);
     let recorded = today.filter(|tally| !tally.is_empty());
-    let fixed_summary = viewport.height() >= 350.0;
+    let fixed_summary = ui.ctx().content_rect().height() >= 350.0;
     if fixed_summary {
         summary(ui, today, prices);
     }
     if fixed_summary && recorded.is_none() && limits.is_empty() {
-        return false;
+        return (false, None);
     }
+    let tool = scroll_body(ui, "consumo-resumen", |ui| {
+        if !fixed_summary {
+            summary(ui, today, prices);
+        }
+        if !limits.is_empty() {
+            section_heading(ui, "Topes diarios");
+            for limit in limits {
+                budget(ui, limit);
+            }
+        }
+        let today = recorded?;
+        section_heading(ui, "Por herramienta");
+        let mut selected = None;
+        for tool in [LimitTool::Claude, LimitTool::Codex] {
+            let models = tool_models(Some(today), tool);
+            if models.clone().next().is_some() {
+                let amounts = amounts(&usage::totals(models, prices));
+                if detail_row(ui, tool.title(), &amounts) {
+                    selected = Some(tool);
+                }
+            }
+        }
+        selected
+    });
+    (false, tool)
+}
 
-    // La altura se calcula después de reservar el encabezado y los márgenes del popup.
-    let scroll_height = (viewport.height() - ui.min_rect().height() - 78.0).clamp(28.0, 460.0);
+fn scroll_body<R>(
+    ui: &mut egui::Ui,
+    id: impl egui::AsIdSalt,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let height = ui.available_height().max(0.0);
     egui::ScrollArea::vertical()
-        .id_salt(if fixed_summary {
-            "consumo-detalle"
-        } else {
-            "consumo-compacto"
-        })
+        .id_salt(id)
         .auto_shrink([false, true])
         .min_scrolled_height(0.0)
-        .max_height(scroll_height)
+        .max_height(height)
         .show(ui, |ui| {
             ui.add_space(4.0);
-            if !fixed_summary {
-                summary(ui, today, prices);
+            body(ui)
+        })
+        .inner
+}
+
+fn back_button(ui: &mut egui::Ui, destination: &str) -> bool {
+    let chevron = icon_image(ui, Icon::ChevronRight).rotate(std::f32::consts::PI, vec2(0.5, 0.5));
+    ui.add(egui::Button::image_and_text(chevron, destination).min_size(vec2(0.0, 27.0)))
+        .clicked()
+}
+
+fn tool_models(
+    today: Option<&Tally>,
+    tool: LimitTool,
+) -> impl Iterator<Item = (&str, &Tokens)> + Clone {
+    today
+        .into_iter()
+        .flat_map(usage::models)
+        .filter_map(move |((source, model), tokens)| {
+            (source == tool.title()).then_some((model, tokens))
+        })
+}
+
+fn amounts(totals: &Totals) -> String {
+    format!("{} tokens · {}", count(totals.tokens), cost_text(totals))
+}
+
+fn tool_page(
+    ui: &mut egui::Ui,
+    today: Option<&Tally>,
+    prices: &[Price],
+    tool: LimitTool,
+) -> Option<Page> {
+    if back_button(ui, "Consumo de hoy") {
+        return Some(Page::Summary);
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new(tool.title()).font(medium(17.0)));
+
+    let models = tool_models(today, tool);
+    if models.clone().next().is_none() {
+        ui.colored_label(
+            theme().secondary(),
+            "Todavía no hay consumo registrado hoy.",
+        );
+        return None;
+    }
+    ui.colored_label(
+        theme().secondary(),
+        amounts(&usage::totals(models.clone(), prices)),
+    );
+    ui.add_space(4.0);
+    scroll_body(ui, ("consumo-modelos", tool), |ui| {
+        section_heading(ui, "Modelos");
+        let mut next = None;
+        for (name, tokens) in models {
+            let totals = usage::totals(std::iter::once((name, tokens)), prices);
+            if detail_row(ui, name, &amounts(&totals)) {
+                next = Some(Page::Model(tool, name.to_owned()));
             }
-            if !limits.is_empty() {
-                section_heading(ui, "Topes diarios");
-                for limit in limits {
-                    budget(ui, limit);
-                }
+        }
+        next
+    })
+}
+
+fn model_page(
+    ui: &mut egui::Ui,
+    today: Option<&Tally>,
+    prices: &[Price],
+    tool: LimitTool,
+    name: &str,
+) -> Option<Page> {
+    if back_button(ui, tool.title()) {
+        return Some(Page::Tool(tool));
+    }
+    scroll_body(ui, ("consumo-modelo", tool, name), |ui| {
+        ui.label(RichText::new(name).font(medium(17.0)));
+        if let Some((_, tokens)) = tool_models(today, tool).find(|(model, _)| *model == name) {
+            let totals = usage::totals(std::iter::once((name, tokens)), prices);
+            ui.colored_label(theme().secondary(), amounts(&totals));
+            section_heading(ui, "Desglose de tokens");
+            for (caption, value) in usage::token_details(tokens) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(caption).font(medium(12.0)));
+                    ui.colored_label(theme().secondary(), count(value));
+                });
             }
-            if let Some(today) = recorded {
-                section_heading(ui, "Por herramienta");
-                for tool in [LimitTool::Claude, LimitTool::Codex] {
-                    tool_details(ui, tool.title(), today, prices);
-                }
-            }
-        });
-    false
+        } else {
+            ui.colored_label(
+                theme().secondary(),
+                "Este modelo no tiene consumo registrado hoy.",
+            );
+        }
+    });
+    None
 }
 
 fn panel_title(ui: &mut egui::Ui) {
@@ -194,26 +341,18 @@ fn budget(ui: &mut egui::Ui, limit: &LimitProgress) {
     ui.add_space(7.0);
 }
 
-fn tool_details(ui: &mut egui::Ui, tool: &str, today: &Tally, prices: &[Price]) {
-    let models = usage::models(today)
-        .filter_map(|((source, model), tokens)| (source == tool).then_some((model, tokens)));
-    if models.clone().next().is_none() {
-        return;
-    }
-    let totals = usage::totals(models.clone(), prices);
-    let subtitle = format!("{} tokens · {}", count(totals.tokens), cost_text(&totals));
-    let id = ui.make_persistent_id(("consumo-modelos", tool));
-    let mut state =
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+fn detail_row(ui: &mut egui::Ui, title_text: &str, subtitle: &str) -> bool {
     let title_font = medium(13.0);
     let subtitle_font = FontId::proportional(12.0);
     let width = ui.available_width();
-    let metrics =
-        ui.painter()
-            .layout_no_wrap(subtitle.clone(), subtitle_font.clone(), theme().secondary());
+    let metrics = ui.painter().layout_no_wrap(
+        subtitle.to_owned(),
+        subtitle_font.clone(),
+        theme().secondary(),
+    );
     let title_width = ui
         .painter()
-        .layout_no_wrap(tool.into(), title_font.clone(), theme().fg)
+        .layout_no_wrap(title_text.into(), title_font.clone(), theme().fg)
         .size()
         .x;
     let fits = title_width + metrics.size().x + 54.0 <= width;
@@ -221,26 +360,32 @@ fn tool_details(ui: &mut egui::Ui, tool: &str, today: &Tally, prices: &[Price]) 
         metrics
     } else {
         ui.painter().layout(
-            subtitle.clone(),
+            subtitle.to_owned(),
             subtitle_font,
             theme().secondary(),
             (width - 31.0).max(1.0),
         )
     };
-    let height = if fits { 30.0 } else { 29.0 + metrics.size().y };
+    let wrapped_title = (!fits).then(|| {
+        ui.painter().layout(
+            title_text.into(),
+            title_font.clone(),
+            theme().fg,
+            (width - 31.0).max(1.0),
+        )
+    });
+    let title_height = wrapped_title.as_ref().map_or(0.0, |title| title.size().y);
+    let height = if fits {
+        30.0
+    } else {
+        15.0 + title_height + metrics.size().y
+    };
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    if response.clicked() {
-        state.toggle(ui);
-    }
-    let open = state.is_open();
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,
             true,
-            format!(
-                "{} modelos de {tool}. {subtitle}",
-                if open { "Ocultar" } else { "Mostrar" }
-            ),
+            format!("Ver {title_text}. {subtitle}"),
         )
     });
     if response.hovered() || response.has_focus() {
@@ -254,64 +399,132 @@ fn tool_details(ui: &mut egui::Ui, tool: &str, today: &Tally, prices: &[Price]) 
             egui::StrokeKind::Inside,
         );
     }
-    let icon = if open {
-        Icon::Chevron
-    } else {
-        Icon::ChevronRight
-    };
     let center_y = if fits {
         rect.center().y
     } else {
-        rect.min.y + 13.0
+        rect.min.y + 6.0 + title_height / 2.0
     };
     draw_icon(
         ui,
-        icon,
+        Icon::ChevronRight,
         pos2(rect.min.x + 11.0, center_y),
         theme().secondary(),
     );
     let text = rect
         .with_min_x(rect.min.x + 24.0)
         .with_max_x(rect.max.x - 7.0);
-    let title = if fits {
-        text.with_max_x(text.max.x - metrics.size().x - 9.0)
+    if let Some(title) = wrapped_title {
+        ui.painter()
+            .galley(pos2(text.min.x, rect.min.y + 6.0), title, theme().fg);
     } else {
-        text.with_max_y(rect.min.y + 26.0)
-    };
-    label(ui.painter(), title, tool, title_font, theme().fg);
+        let title_rect = text.with_max_x(text.max.x - metrics.size().x - 9.0);
+        label(ui.painter(), title_rect, title_text, title_font, theme().fg);
+    }
     let metrics_pos = if fits {
         pos2(
             text.max.x - metrics.size().x,
             text.center().y - metrics.size().y / 2.0,
         )
     } else {
-        pos2(text.min.x, rect.min.y + 23.0)
+        pos2(text.min.x, rect.min.y + 9.0 + title_height)
     };
     ui.painter()
         .galley(metrics_pos, metrics, theme().secondary());
 
-    state.show_body_unindented(ui, |ui| {
-        ui.indent(id, |ui| {
-            for (i, (model, tokens)) in models.enumerate() {
-                if i > 0 {
-                    ui.separator();
-                }
-                let cost = usage::totals(std::iter::once((model, tokens)), prices);
-                ui.label(RichText::new(model).font(medium(12.0)));
-                ui.colored_label(
-                    theme().secondary(),
-                    format!("{} tokens · {}", count(cost.tokens), cost_text(&cost)),
-                );
-                ui.colored_label(theme().secondary(), usage::token_details(tokens));
-                ui.add_space(4.0);
-            }
-        });
-    });
+    response.clicked()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navegar_al_modelo_reemplaza_el_resumen_y_permite_volver() {
+        let tally = Tally::from([
+            (("Claude Code", "claude-opus-5-5".into()), Tokens::default()),
+            (("Codex", "codex-review".into()), Tokens::default()),
+            (("Codex", "codex-solver".into()), Tokens::default()),
+        ]);
+        let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(720.0, 480.0));
+        let ctx = egui::Context::default();
+        let bounds = std::cell::Cell::new(None);
+        let expected_bounds = std::cell::Cell::new(None);
+        let frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let row = ui.button("Hoy");
+                let popup = egui::Popup::menu(&row)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| assert!(!show(ui, Some(&tally), &[], &[], row.clicked())));
+                bounds.set(popup.map(|popup| popup.response.rect));
+            });
+            output.textures_delta.clear();
+            if let Some(expected) = expected_bounds.get() {
+                assert_eq!(bounds.get(), Some(expected));
+            }
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => {
+                        let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                        Some((text.galley.text().to_owned(), rect, shape.clip_rect))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let click = |label: &str, shapes: &[(String, egui::Rect, egui::Rect)]| {
+            let (_, rect, _) = shapes
+                .iter()
+                .find(|(text, _, _)| text == label)
+                .unwrap_or_else(|| panic!("no se encontró {label}"));
+            let pos = rect.center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+            frame(vec![button(false)]);
+            frame(Vec::new())
+        };
+        let sidebar = frame(Vec::new());
+        let summary = click("Hoy", &sidebar);
+        expected_bounds.set(bounds.get());
+        assert!(expected_bounds.get().is_some());
+        let tool = click("Codex", &summary);
+        assert!(tool.iter().any(|(text, _, _)| text == "codex-review"));
+        assert!(!tool.iter().any(|(text, _, _)| text == "Tokens registrados"));
+
+        let model = click("codex-solver", &tool);
+        for caption in ["Entrada", "Salida", "Caché leída", "Caché escrita"] {
+            let (_, rect, clip) = model.iter().find(|(text, _, _)| text == caption).unwrap();
+            assert!(
+                clip.expand(1.0).contains_rect(*rect),
+                "{caption}: {rect:?}, recorte {clip:?}"
+            );
+        }
+        assert!(!model.iter().any(|(text, _, _)| text == "codex-review"));
+        let tool = click("Codex", &model);
+        let summary = click("Consumo de hoy", &tool);
+        assert!(summary.iter().any(|(text, _, _)| text == "Claude Code"));
+
+        let tool = click("Codex", &summary);
+        expected_bounds.set(None);
+        let closed = click("Hoy", &tool);
+        let reopened = click("Hoy", &closed);
+        assert!(
+            reopened
+                .iter()
+                .any(|(text, _, _)| text == "Tokens registrados")
+        );
+    }
 
     #[test]
     fn los_totales_y_desgloses_caben_en_el_ancho_del_panel() {
@@ -329,7 +542,7 @@ mod tests {
                     ..Default::default()
                 };
                 let mut output = ctx.run_ui(input, |ui| {
-                    assert!(!show(ui, Some(&tally), &[], &[]));
+                    assert!(!show(ui, Some(&tally), &[], &[], false));
                 });
                 output.textures_delta.clear();
                 output.shapes

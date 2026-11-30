@@ -207,14 +207,13 @@ pub(crate) fn models(
         .map(|((tool, model), tokens)| ((*tool, model.as_str()), tokens))
 }
 
-pub(crate) fn token_details(tokens: &Tokens) -> String {
-    format!(
-        "Entrada {} · Salida {}\nCaché leída {} · Caché escrita {}",
-        count(tokens.input),
-        count(tokens.output),
-        count(tokens.cache_read),
-        count(tokens.cache_write + tokens.cache_write_1h)
-    )
+pub(crate) fn token_details(tokens: &Tokens) -> [(&'static str, u64); 4] {
+    [
+        ("Entrada", tokens.input),
+        ("Salida", tokens.output),
+        ("Caché leída", tokens.cache_read),
+        ("Caché escrita", tokens.cache_write + tokens.cache_write_1h),
+    ]
 }
 
 /// El costo de lo que tiene precio; si a algún modelo le falta, lo dice.

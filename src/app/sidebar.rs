@@ -715,7 +715,7 @@ impl Orion {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .gap(5.0)
             .frame(egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(14)))
-            .show(|ui| super::usage_panel::show(ui, today, prices, limits))
+            .show(|ui| super::usage_panel::show(ui, today, prices, limits, row.clicked()))
             .is_some_and(|popup| popup.inner);
         if opened_settings {
             *action = Some(Action::OpenUsageSettings);

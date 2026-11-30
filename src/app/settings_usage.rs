@@ -137,7 +137,9 @@ pub(super) fn section(
     ui.scope(|ui| {
         ui.set_width(ui.available_width().min(520.0));
         ui.label(RichText::new("Topes diarios").font(medium(15.0)));
-        ui.colored_label(theme().secondary(), "Recibirás un aviso al llegar al 80 % y al 100 %.");
+        ui.colored_label(theme().secondary(), "Cada campo fija un máximo diario. Déjalo vacío para que ese consumo quede sin tope.");
+        ui.colored_label(theme().secondary(), "Tokens acepta un entero como 1000000. USD acepta un importe como 5,50.");
+        ui.colored_label(theme().secondary(), "El total suma ambas herramientas. Orion avisa al usar el 80 % y el 100 % de cada tope. Los agentes pueden seguir trabajando.");
         ui.add_space(12.0);
 
         let mut edited = false;
@@ -193,7 +195,7 @@ pub(super) fn section(
             editor.feedback = None;
         }
         ui.add_space(8.0);
-        ui.colored_label(theme().secondary(), "Deja un campo vacío para quitar su tope. El costo en USD se estima con los precios disponibles.");
+        ui.colored_label(theme().secondary(), "El costo en USD se estima con los precios disponibles.");
         ui.add_space(12.0);
 
         let dirty = editor.initial != editor.fields;
@@ -248,6 +250,7 @@ fn limit_input(
         egui::TextEdit::singleline(value)
             .id_salt((tool, unit.title()))
             .hint_text("Sin tope")
+            .align(egui::Align2::CENTER_CENTER)
             .margin(egui::Margin::symmetric(8, 6)),
     );
     if let Some(label) = label {
@@ -281,6 +284,38 @@ fn limit_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_indicador_sin_tope_esta_centrado() {
+        let mut field = String::new();
+        let mut rect = egui::Rect::NOTHING;
+        let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+            ui.set_width(180.0);
+            rect = limit_input(
+                ui,
+                LimitTool::Total,
+                Unit::Tokens,
+                &mut field,
+                false,
+                &None,
+                false,
+            )
+            .rect;
+        });
+        output.textures_delta.clear();
+        let center = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Sin tope" => {
+                    Some(text.pos + text.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!((center.x - rect.center().x).abs() <= 1.0);
+        assert!((center.y - rect.center().y).abs() <= 1.0);
+    }
 
     #[test]
     fn el_formulario_cabe_en_columnas_angostas() {
