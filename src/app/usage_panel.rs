@@ -1,6 +1,6 @@
 //! Vista del consumo de hoy. El resumen abre vistas acotadas por herramienta y modelo.
 
-use super::chrome::{Icon, RADIUS, draw_icon, icon_image, inset_scrollbar, label, medium};
+use super::chrome::{Icon, RADIUS, icon_image, inset_scrollbar, medium};
 use crate::colors::theme;
 use crate::config::{LimitTool, Price};
 use crate::usage::{self, LimitLevel, LimitProgress, Tally, Tokens, Totals, count, dollars};
@@ -14,6 +14,30 @@ enum Page {
     Model(LimitTool, String),
 }
 
+const PAGE_FADE_SECONDS: f64 = 0.15;
+
+#[derive(Clone, Default)]
+struct Navigation {
+    page: Page,
+    fade: Option<Fade>,
+}
+
+#[derive(Clone)]
+struct Fade {
+    started: f64,
+    outgoing: std::sync::Arc<[egui::epaint::ClippedShape]>,
+}
+
+impl Fade {
+    fn opacity(&self, now: f64) -> (f32, f32) {
+        let progress = ((now - self.started) / PAGE_FADE_SECONDS).clamp(0.0, 1.0) as f32;
+        // El contenido nuevo aparece enseguida y el anterior se desvanece antes de mezclarse.
+        let incoming = 1.0 - 0.85 * (1.0 - progress).powi(3);
+        let outgoing = (1.0 - progress / 0.66).max(0.0).powi(2);
+        (incoming, outgoing)
+    }
+}
+
 pub(super) fn show(
     ui: &mut egui::Ui,
     today: Option<&Tally>,
@@ -22,13 +46,10 @@ pub(super) fn show(
     reopened: bool,
 ) -> bool {
     let id = ui.scope_id().with("consumo-página");
-    let page = if reopened {
-        ui.data_mut(|data| data.remove::<Page>(id));
-        Page::Summary
-    } else {
-        ui.data(|data| data.get_temp::<Page>(id))
-            .unwrap_or_default()
-    };
+    let mut navigation = ui
+        .data_mut(|data| data.remove_temp::<Navigation>(id))
+        .filter(|_| !reopened)
+        .unwrap_or_default();
     let viewport = ui.ctx().content_rect();
     // El espacio depende de la ventana, no de la página. Así el anclaje no salta al volver.
     ui.set_width((viewport.width() - 48.0).clamp(125.0, 420.0));
@@ -36,7 +57,33 @@ pub(super) fn show(
     inset_scrollbar(ui);
     ui.spacing_mut().item_spacing.y = 4.0;
 
-    let next = match page {
+    let animate = ui.style().animation_time > 0.0 && ui.is_visible();
+    let now = ui.input(|input| input.time);
+    if let Some(fade) = &navigation.fade {
+        if animate && now < fade.started + PAGE_FADE_SECONDS {
+            let (incoming, outgoing) = fade.opacity(now);
+            let bounds = ui.min_rect().intersect(ui.clip_rect());
+            if outgoing > 0.0 {
+                let mut painter = ui.painter().with_clip_rect(bounds);
+                painter.multiply_opacity(outgoing);
+                for shape in fade.outgoing.iter() {
+                    painter
+                        .with_clip_rect(shape.clip_rect)
+                        .add(shape.shape.clone());
+                }
+            }
+            ui.multiply_opacity(incoming);
+            ui.request_repaint();
+        } else {
+            navigation.fade = None;
+        }
+    }
+
+    let layer = ui.layer_id();
+    let first_shape = ui
+        .ctx()
+        .graphics(|graphics| graphics.get(layer).map_or(0, |paint| paint.next_idx().0));
+    let next = match &navigation.page {
         Page::Summary => {
             let (configure, tool) = overview(ui, today, prices, limits);
             if configure {
@@ -45,13 +92,26 @@ pub(super) fn show(
             }
             tool.map(Page::Tool)
         }
-        Page::Tool(tool) => tool_page(ui, today, prices, tool),
-        Page::Model(tool, name) => model_page(ui, today, prices, tool, &name),
+        Page::Tool(tool) => tool_page(ui, today, prices, *tool),
+        Page::Model(tool, name) => model_page(ui, today, prices, *tool, name),
     };
     if let Some(next) = next {
-        ui.data_mut(|data| data.insert_temp(id, next));
+        navigation.page = next;
+        // Solo se conserva el dibujo de la página saliente. Sus controles ya no reciben eventos.
+        navigation.fade = animate.then(|| Fade {
+            started: now,
+            outgoing: ui.ctx().graphics(|graphics| {
+                graphics
+                    .get(layer)
+                    .into_iter()
+                    .flat_map(|paint| paint.all_entries().skip(first_shape))
+                    .cloned()
+                    .collect()
+            }),
+        });
         ui.request_repaint();
     }
+    ui.data_mut(|data| data.insert_temp(id, navigation));
     false
 }
 
@@ -102,7 +162,7 @@ fn overview(
             let models = tool_models(Some(today), tool);
             if models.clone().next().is_some() {
                 let amounts = amounts(&usage::totals(models, prices));
-                if detail_row(ui, tool.title(), &amounts) {
+                if detail_row(ui, tool.title(), &amounts, "Ver modelos") {
                     selected = Some(tool);
                 }
             }
@@ -158,9 +218,7 @@ fn tool_page(
     prices: &[Price],
     tool: LimitTool,
 ) -> Option<Page> {
-    if back_button(ui, "Consumo de hoy") {
-        return Some(Page::Summary);
-    }
+    let back = back_button(ui, "Consumo de hoy").then_some(Page::Summary);
     ui.add_space(6.0);
     ui.label(RichText::new(tool.title()).font(medium(17.0)));
 
@@ -170,24 +228,26 @@ fn tool_page(
             theme().secondary(),
             "Todavía no hay consumo registrado hoy.",
         );
-        return None;
+        return back;
     }
     ui.colored_label(
         theme().secondary(),
         amounts(&usage::totals(models.clone(), prices)),
     );
     ui.add_space(4.0);
-    scroll_body(ui, ("consumo-modelos", tool), |ui| {
+    let next = scroll_body(ui, ("consumo-modelos", tool), |ui| {
         section_heading(ui, "Modelos");
         let mut next = None;
         for (name, tokens) in models {
             let totals = usage::totals(std::iter::once((name, tokens)), prices);
-            if detail_row(ui, name, &amounts(&totals)) {
+            if detail_row(ui, name, &amounts(&totals), "Ver detalle") {
                 next = Some(Page::Model(tool, name.to_owned()));
             }
         }
         next
-    })
+    });
+    // Se dibuja la página completa en el fotograma en que empieza el fundido.
+    back.or(next)
 }
 
 fn model_page(
@@ -197,9 +257,7 @@ fn model_page(
     tool: LimitTool,
     name: &str,
 ) -> Option<Page> {
-    if back_button(ui, tool.title()) {
-        return Some(Page::Tool(tool));
-    }
+    let back = back_button(ui, tool.title()).then_some(Page::Tool(tool));
     scroll_body(ui, ("consumo-modelo", tool, name), |ui| {
         ui.label(RichText::new(name).font(medium(17.0)));
         if let Some((_, tokens)) = tool_models(today, tool).find(|(model, _)| *model == name) {
@@ -219,7 +277,7 @@ fn model_page(
             );
         }
     });
-    None
+    back
 }
 
 fn panel_title(ui: &mut egui::Ui) {
@@ -341,95 +399,105 @@ fn budget(ui: &mut egui::Ui, limit: &LimitProgress) {
     ui.add_space(7.0);
 }
 
-fn detail_row(ui: &mut egui::Ui, title_text: &str, subtitle: &str) -> bool {
+fn detail_row(ui: &mut egui::Ui, title: &str, subtitle: &str, action: &str) -> bool {
+    let width = ui.available_width();
+    let padding = 8.0;
+    let content_width = (width - 2.0 * padding).max(1.0);
+    let gap = 10.0;
+    let painter = ui.painter();
     let title_font = medium(13.0);
     let subtitle_font = FontId::proportional(12.0);
-    let width = ui.available_width();
-    let metrics = ui.painter().layout_no_wrap(
-        subtitle.to_owned(),
-        subtitle_font.clone(),
-        theme().secondary(),
-    );
-    let title_width = ui
-        .painter()
-        .layout_no_wrap(title_text.into(), title_font.clone(), theme().fg)
-        .size()
-        .x;
-    let fits = title_width + metrics.size().x + 54.0 <= width;
-    let metrics = if fits {
-        metrics
+    let action = painter.layout_no_wrap(action.into(), medium(11.5), theme().fg);
+    let title_inline = painter.layout_no_wrap(title.into(), title_font.clone(), theme().fg);
+    let amounts_inline =
+        painter.layout_no_wrap(subtitle.into(), subtitle_font.clone(), theme().secondary());
+    let inline = title_inline.size().x + amounts_inline.size().x + action.size().x + 2.0 * gap
+        <= content_width;
+    let title_and_action = title_inline.size().x + action.size().x + gap <= content_width;
+
+    let title = if title_and_action {
+        title_inline
     } else {
-        ui.painter().layout(
-            subtitle.to_owned(),
+        painter.layout(title.into(), title_font, theme().fg, content_width)
+    };
+    let amounts = if inline {
+        amounts_inline
+    } else {
+        painter.layout(
+            subtitle.into(),
             subtitle_font,
             theme().secondary(),
-            (width - 31.0).max(1.0),
+            content_width,
         )
     };
-    let wrapped_title = (!fits).then(|| {
-        ui.painter().layout(
-            title_text.into(),
-            title_font.clone(),
-            theme().fg,
-            (width - 31.0).max(1.0),
-        )
-    });
-    let title_height = wrapped_title.as_ref().map_or(0.0, |title| title.size().y);
-    let height = if fits {
-        30.0
+    let first_line = if title_and_action {
+        title.size().y.max(action.size().y)
     } else {
-        15.0 + title_height + metrics.size().y
+        title.size().y
+    };
+    let line_gap = 3.0;
+    let height = if inline {
+        32.0_f32.max(first_line.max(amounts.size().y) + 2.0 * padding)
+    } else {
+        let action_line = if title_and_action {
+            0.0
+        } else {
+            action.size().y + line_gap
+        };
+        2.0 * padding + first_line + line_gap + amounts.size().y + action_line
     };
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,
             true,
-            format!("Ver {title_text}. {subtitle}"),
+            format!("{} de {}. {subtitle}", action.text(), title.text()),
         )
     });
+    let painter = ui.painter();
     if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, RADIUS, theme().hover());
+        painter.rect_filled(rect, RADIUS, theme().hover());
     }
     if response.has_focus() {
-        ui.painter().rect_stroke(
+        painter.rect_stroke(
             rect,
             RADIUS,
             egui::Stroke::new(1.0, theme().accent()),
             egui::StrokeKind::Inside,
         );
     }
-    let center_y = if fits {
+
+    let left = rect.min.x + padding;
+    let right = rect.max.x - padding;
+    let top = rect.min.y + padding;
+    let first_center = if inline {
         rect.center().y
     } else {
-        rect.min.y + 6.0 + title_height / 2.0
+        top + first_line / 2.0
     };
-    draw_icon(
-        ui,
-        Icon::ChevronRight,
-        pos2(rect.min.x + 11.0, center_y),
-        theme().secondary(),
+    painter.galley(
+        pos2(left, first_center - title.size().y / 2.0),
+        title,
+        theme().fg,
     );
-    let text = rect
-        .with_min_x(rect.min.x + 24.0)
-        .with_max_x(rect.max.x - 7.0);
-    if let Some(title) = wrapped_title {
-        ui.painter()
-            .galley(pos2(text.min.x, rect.min.y + 6.0), title, theme().fg);
+
+    let amounts_y = if inline {
+        rect.center().y - amounts.size().y / 2.0
     } else {
-        let title_rect = text.with_max_x(text.max.x - metrics.size().x - 9.0);
-        label(ui.painter(), title_rect, title_text, title_font, theme().fg);
-    }
-    let metrics_pos = if fits {
-        pos2(
-            text.max.x - metrics.size().x,
-            text.center().y - metrics.size().y / 2.0,
-        )
-    } else {
-        pos2(text.min.x, rect.min.y + 9.0 + title_height)
+        top + first_line + line_gap
     };
-    ui.painter()
-        .galley(metrics_pos, metrics, theme().secondary());
+    let action_y = if title_and_action {
+        first_center - action.size().y / 2.0
+    } else {
+        amounts_y + amounts.size().y + line_gap
+    };
+    let amounts_x = if inline {
+        right - action.size().x - gap - amounts.size().x
+    } else {
+        left
+    };
+    painter.galley(pos2(amounts_x, amounts_y), amounts, theme().secondary());
+    painter.galley(pos2(right - action.size().x, action_y), action, theme().fg);
 
     response.clicked()
 }
@@ -449,10 +517,13 @@ mod tests {
         let ctx = egui::Context::default();
         let bounds = std::cell::Cell::new(None);
         let expected_bounds = std::cell::Cell::new(None);
+        let clock = std::cell::Cell::new(1.0);
         let frame = |events| {
+            clock.set(clock.get() + 1.0 / 60.0);
             let input = egui::RawInput {
                 screen_rect: Some(screen),
                 events,
+                time: Some(clock.get()),
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
@@ -472,16 +543,21 @@ mod tests {
                 .filter_map(|shape| match shape.shape {
                     egui::Shape::Text(text) => {
                         let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
-                        Some((text.galley.text().to_owned(), rect, shape.clip_rect))
+                        Some((
+                            text.galley.text().to_owned(),
+                            rect,
+                            shape.clip_rect,
+                            f32::from(text.fallback_color.a()) / 255.0,
+                        ))
                     }
                     _ => None,
                 })
                 .collect::<Vec<_>>()
         };
-        let click = |label: &str, shapes: &[(String, egui::Rect, egui::Rect)]| {
-            let (_, rect, _) = shapes
+        let click = |label: &str, shapes: &[(String, egui::Rect, egui::Rect, f32)]| {
+            let (_, rect, _, _) = shapes
                 .iter()
-                .find(|(text, _, _)| text == label)
+                .find(|(text, _, _, _)| text == label)
                 .unwrap_or_else(|| panic!("no se encontró {label}"));
             let pos = rect.center();
             let button = |pressed| egui::Event::PointerButton {
@@ -498,22 +574,51 @@ mod tests {
         let summary = click("Hoy", &sidebar);
         expected_bounds.set(bounds.get());
         assert!(expected_bounds.get().is_some());
-        let tool = click("Codex", &summary);
-        assert!(tool.iter().any(|(text, _, _)| text == "codex-review"));
-        assert!(!tool.iter().any(|(text, _, _)| text == "Tokens registrados"));
-
-        let model = click("codex-solver", &tool);
+        let crossing = click("Codex", &summary);
+        for caption in ["Tokens registrados", "codex-review"] {
+            let (_, _, _, opacity) = crossing
+                .iter()
+                .find(|(text, _, _, _)| text == caption)
+                .unwrap();
+            assert!((0.0..1.0).contains(opacity), "{caption}: {opacity}");
+        }
+        let settle = || {
+            clock.set(clock.get() + PAGE_FADE_SECONDS);
+            frame(Vec::new())
+        };
+        // Se puede abrir el modelo mientras su lista aún está apareciendo.
+        click("codex-solver", &crossing);
+        let model = settle();
         for caption in ["Entrada", "Salida", "Caché leída", "Caché escrita"] {
-            let (_, rect, clip) = model.iter().find(|(text, _, _)| text == caption).unwrap();
+            let (_, rect, clip, _) = model
+                .iter()
+                .find(|(text, _, _, _)| text == caption)
+                .unwrap();
             assert!(
                 clip.expand(1.0).contains_rect(*rect),
                 "{caption}: {rect:?}, recorte {clip:?}"
             );
         }
-        assert!(!model.iter().any(|(text, _, _)| text == "codex-review"));
-        let tool = click("Codex", &model);
-        let summary = click("Consumo de hoy", &tool);
-        assert!(summary.iter().any(|(text, _, _)| text == "Claude Code"));
+        assert!(!model.iter().any(|(text, _, _, _)| text == "codex-review"));
+        click("Codex", &model);
+        let tool = settle();
+        assert!(
+            tool.iter()
+                .any(|(text, _, _, opacity)| text == "codex-review" && *opacity == 1.0)
+        );
+        assert!(
+            !tool
+                .iter()
+                .any(|(text, _, _, _)| text == "Tokens registrados")
+        );
+        let returning = click("Consumo de hoy", &tool);
+        assert!(
+            returning
+                .iter()
+                .any(|(text, _, _, _)| text == "codex-review")
+        );
+        let summary = settle();
+        assert!(summary.iter().any(|(text, _, _, _)| text == "Claude Code"));
 
         let tool = click("Codex", &summary);
         expected_bounds.set(None);
@@ -522,7 +627,7 @@ mod tests {
         assert!(
             reopened
                 .iter()
-                .any(|(text, _, _)| text == "Tokens registrados")
+                .any(|(text, _, _, _)| text == "Tokens registrados")
         );
     }
 
