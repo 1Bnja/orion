@@ -415,6 +415,8 @@ pub(crate) struct Orion {
     sidebar_hidden: bool,
     /// Aviso breve ("Salida copiada") y desde cuándo se muestra.
     toast: Option<(String, Instant)>,
+    /// La limpieza de worktrees en curso: avisa su resumen al terminar.
+    cleaning: Option<Receiver<String>>,
     /// Último título que le pusimos a la ventana (para cambiarlo solo cuando hace falta).
     window_title: String,
     /// Fecha de config.toml la última vez que lo miramos, y cuándo fue eso.
@@ -706,6 +708,7 @@ impl Orion {
             focused: true,
             sidebar_hidden: false,
             toast: None,
+            cleaning: None,
             window_title: String::new(),
             config_modified: config_modified(),
             config_checked: Instant::now(),
@@ -1034,8 +1037,10 @@ impl Orion {
 
     /// Borra los worktrees `orion/…` de los repos conocidos que ninguna pestaña usa. Los que tienen
     /// cambios sin guardar se dejan; la rama solo se borra si su trabajo ya está en la rama actual.
-    /// ponytail: corre en el hilo de la ventana; con muchos worktrees convendría un hilo aparte.
-    fn clean_worktrees(&mut self) {
+    fn clean_worktrees(&mut self, ctx: &egui::Context) {
+        if self.cleaning.is_some() {
+            return;
+        }
         let mut repos: Vec<PathBuf> = self.saved.iter().map(|s| s.dir.clone()).collect();
         repos.extend(self.tabs.iter().filter_map(|t| t.repo.clone()));
         repos.sort();
@@ -1046,24 +1051,32 @@ impl Orion {
             .filter_map(|t| t.worktree.as_deref())
             .map(same_path_key)
             .collect();
-        let (mut removed, mut kept) = (0, 0);
-        for repo in &repos {
-            for (path, branch) in crate::agents::orion_worktrees(repo) {
-                if in_use.contains(&same_path_key(&path)) {
-                    continue;
-                }
-                match crate::agents::remove_worktree(repo, &path, &branch) {
-                    Ok(_) => removed += 1,
-                    Err(_) => kept += 1,
+        // En su hilo: son varios git por worktree y borrar carpetas; con muchos, la ventana se congelaba.
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let (mut removed, mut kept) = (0, 0);
+            for repo in &repos {
+                for (path, branch) in crate::agents::orion_worktrees(repo) {
+                    if in_use.contains(&same_path_key(&path)) {
+                        continue;
+                    }
+                    match crate::agents::remove_worktree(repo, &path, &branch) {
+                        Ok(_) => removed += 1,
+                        Err(_) => kept += 1,
+                    }
                 }
             }
-        }
-        let kept = if kept > 0 {
-            format!(" ({kept} con cambios sin guardar, se dejaron)")
-        } else {
-            String::new()
-        };
-        self.show_toast(format!("Worktrees limpiados: {removed}{kept}"));
+            let kept = if kept > 0 {
+                format!(" ({kept} con cambios sin guardar, se dejaron)")
+            } else {
+                String::new()
+            };
+            let _ = tx.send(format!("Worktrees limpiados: {removed}{kept}"));
+            ctx.request_repaint();
+        });
+        self.cleaning = Some(rx);
+        self.show_toast("Limpiando worktrees…");
     }
 
     /// Pone al día `AGENTS.md` en el repo de la pestaña `i`: la estructura entre los marcadores y
@@ -1393,7 +1406,7 @@ impl Orion {
                     self.launch_agent(ctx, Some(repo), "terminal", false, |_| String::new());
                 }
             }
-            Action::CleanWorktrees => self.clean_worktrees(),
+            Action::CleanWorktrees => self.clean_worktrees(ctx),
             Action::OpenSaved(i) => self.open_saved(ctx, i),
             Action::Review(i) => self.open_review(i),
             Action::Graph(i) => self.open_graph(i),
@@ -1801,6 +1814,16 @@ impl eframe::App for Orion {
             self.close_pane(ctx, t, id);
             if self.tabs.is_empty() {
                 return;
+            }
+        }
+        if let Some(rx) = &self.cleaning {
+            match rx.try_recv() {
+                Ok(text) => {
+                    self.cleaning = None;
+                    self.show_toast(text);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.cleaning = None,
             }
         }
         // Una terminal suelta que hizo cd a un repo pasa a agruparse bajo él (y al revés).

@@ -519,6 +519,24 @@ pub(crate) fn orion_worktrees(repo: &Path) -> Vec<(PathBuf, String)> {
     found
 }
 
+/// Si `branch` está abierta en un worktree de Orion, lo quita para que git deje borrar la rama.
+/// Sin `--force`: con cambios sin guardar falla y no toca nada. Los worktrees ajenos no se tocan.
+pub(crate) fn free_branch(repo: &Path, branch: &str) -> Result<(), String> {
+    let Some((path, _)) = orion_worktrees(repo).into_iter().find(|(_, b)| b == branch) else {
+        return Ok(());
+    };
+    // Con `status.showUntrackedFiles=no`, git borraría los archivos sin seguimiento sin avisar.
+    let target = path.to_string_lossy();
+    let args = [
+        "-c",
+        "status.showUntrackedFiles=normal",
+        "worktree",
+        "remove",
+        &target,
+    ];
+    git(repo, &args).map(|_| ())
+}
+
 /// Quita un worktree y su rama. Sin `--force`: si hay cambios sin guardar, falla y no toca nada.
 /// Devuelve si también se borró la rama (solo si está `integrated`; si no, se conserva).
 /// En Windows la carpeta puede seguir bloqueada un momento tras cerrar su shell: reintenta.
@@ -1172,6 +1190,19 @@ no-existe
         // Con HEAD suelto, ni siquiera sobre la propia punta de la rama.
         git(&repo, &["checkout", "-q", "--detach", "orion/a-1"]).unwrap();
         assert!(!integrated(&repo, "orion/a-1"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn free_branch_removes_a_clean_worktree_but_not_a_dirty_one() {
+        let (base, repo, wt) = repo_with_agent("free-branch");
+        std::fs::write(wt.join("nuevo.txt"), "sin guardar\n").unwrap();
+        assert!(free_branch(&repo, "orion/a-1").is_err());
+        assert!(wt.join("nuevo.txt").exists());
+        std::fs::remove_file(wt.join("nuevo.txt")).unwrap();
+        free_branch(&repo, "orion/a-1").unwrap();
+        assert!(!wt.exists());
+        git(&repo, &["branch", "-d", "orion/a-1"]).unwrap();
         let _ = std::fs::remove_dir_all(&base);
     }
 
