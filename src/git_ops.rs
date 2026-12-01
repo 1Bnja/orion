@@ -717,6 +717,13 @@ pub fn compare_url(repo: &Path, base: &str, head: &str) -> Option<String> {
     ))
 }
 
+/// La página del repo en GitHub (`https://github.com/OWNER/REPO`); `None` si `origin` no es de
+/// GitHub.
+pub fn github_url(repo: &Path) -> Option<String> {
+    let url = read(repo, &["remote", "get-url", "origin"]).ok()?;
+    github_slug(url.trim()).map(|slug| format!("https://github.com/{slug}"))
+}
+
 /// `OWNER/REPO` de la URL de un remoto de GitHub (https o ssh).
 fn github_slug(url: &str) -> Option<String> {
     let (host, path) = match url.split_once("://") {
@@ -1193,6 +1200,17 @@ mod tests {
         assert_eq!(url("ssh://git@github.com/o/r"), expected);
         assert_eq!(url("https://gitlab.com/o/r.git"), None);
         assert_eq!(url("git@example.com:o/r.git"), None);
+        // La página del repo, para las insignias de PR del Grafo.
+        git(
+            &repo,
+            &["remote", "set-url", "origin", "git@github.com:o/r.git"],
+        );
+        assert_eq!(github_url(&repo).as_deref(), Some("https://github.com/o/r"));
+        git(
+            &repo,
+            &["remote", "set-url", "origin", "https://gitlab.com/o/r.git"],
+        );
+        assert_eq!(github_url(&repo), None);
     }
 
     #[test]

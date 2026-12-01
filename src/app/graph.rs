@@ -74,6 +74,17 @@ fn compare_on_click(
     (from != clicked).then(|| (from, clicked.to_string()))
 }
 
+/// Si el asunto termina en «(#N)», como deja un squash merge de GitHub: el asunto sin eso y N.
+fn pr_suffix(subject: &str) -> Option<(&str, u32)> {
+    let rest = subject.trim_end().strip_suffix(')')?;
+    let (text, n) = rest.rsplit_once("(#")?;
+    let n: u32 = n
+        .parse()
+        .ok()
+        .filter(|_| n.bytes().all(|b| b.is_ascii_digit()))?;
+    Some((text.trim_end(), n))
+}
+
 /// El estado de la vista.
 pub(super) struct GraphView {
     /// El grafo que se ve: cada rama plegada ocupa una sola fila.
@@ -92,6 +103,9 @@ pub(super) struct GraphView {
     /// Dos commits que se comparan (desde, hasta), por hash: Ctrl+clic en un segundo commit o
     /// «Comparar con la rama actual». Mientras haya, el detalle muestra su diff.
     pub(super) compare: Option<(String, String)>,
+    /// La página del repo en GitHub: con ella, el «(#N)» de un squash merge es una insignia
+    /// que abre su PR.
+    pub(super) github: Option<String>,
     pub(super) filter: String,
     pub(super) show_remotes: bool,
     pub(super) show_tags: bool,
@@ -668,6 +682,7 @@ impl GraphView {
             graph,
             selected: None,
             compare: None,
+            github: None,
             filter: String::new(),
             show_remotes: true,
             show_tags: true,
@@ -1212,13 +1227,57 @@ impl GraphView {
             t.fg
         };
         let font = FontId::proportional(13.0);
-        label(
-            &painter,
-            column(cols.message),
-            &commit.subject,
-            font,
-            subject,
-        );
+        let message = column(cols.message);
+        // Un squash merge termina en «(#N)»: en un repo de GitHub, eso va como insignia que abre
+        // el PR. En otro remoto, el texto queda tal cual.
+        let pr = self.github.as_ref().and_then(|github| {
+            let (text, n) = pr_suffix(&commit.subject)?;
+            Some((text, n, format!("{github}/pull/{n}")))
+        });
+        let text = pr
+            .as_ref()
+            .map_or(commit.subject.as_str(), |(text, ..)| text);
+        let mut text_rect = message;
+        if let Some((_, n, url)) = &pr {
+            let badge_font = FontId::proportional(11.5);
+            let badge_text = format!("#{n}");
+            let badge_w = painter
+                .layout_no_wrap(badge_text.clone(), badge_font.clone(), t.accent())
+                .size()
+                .x
+                + 10.0;
+            let text_w = (painter.layout_no_wrap(text.to_string(), font.clone(), subject))
+                .size()
+                .x;
+            // Pegada al texto; si el texto no cabe, al borde de la columna y el texto se corta.
+            let x = (message.min.x + text_w + 6.0).min(message.max.x - badge_w);
+            if x > message.min.x + 24.0 {
+                let badge = Rect::from_min_size(pos2(x, y - 9.0), vec2(badge_w, 18.0));
+                text_rect.max.x = x - 6.0;
+                let id = ui.make_persistent_id(("pr", i));
+                let response = ui.interact(badge.intersect(clip), id, Sense::click());
+                let fill = if response.hovered() {
+                    t.accent().gamma_multiply(0.30)
+                } else {
+                    t.accent().gamma_multiply(0.16)
+                };
+                painter.rect_filled(badge, 9.0, fill);
+                painter.text(
+                    badge.center(),
+                    Align2::CENTER_CENTER,
+                    badge_text,
+                    badge_font,
+                    t.accent(),
+                );
+                if response.clicked() {
+                    crate::links::open(crate::links::Link::Url(url.clone()));
+                }
+                let _ = response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("Abrir el PR #{n}\n{url}"));
+            }
+        }
+        label(&painter, text_rect, text, font, subject);
         if let Some(date) = cols.date {
             painter.with_clip_rect(column(date).intersect(clip)).text(
                 pos2(date.max, y),
@@ -1274,6 +1333,8 @@ const FINGERPRINT_UNFOCUSED: Duration = Duration::from_secs(15);
 struct Loaded {
     print: String,
     graph: Graph,
+    /// La página del repo en GitHub, para las insignias de PR; `None` si no es de GitHub.
+    github: Option<String>,
     refs: Refs,
     /// Estado, tracking y último asunto, para las acciones.
     state: graph_actions::State,
@@ -1286,13 +1347,16 @@ fn load_all(repo: &Path, branch: Option<&str>, limit: usize) -> Result<Loaded, S
     // El resto, a la vez.
     std::thread::scope(|s| {
         let refs = s.spawn(|| git_graph::refs(repo));
+        let github = s.spawn(|| crate::git_ops::github_url(repo));
         let state = s.spawn(|| graph_actions::load(repo));
         let graph = git_graph::load_rev(repo, branch, limit);
         // Sin refs o sin estado el grafo igual sirve.
         let (refs, state) = (git_graph::joined(refs), git_graph::joined(state));
+        let github = github.join().ok().flatten();
         graph.map(|graph| Loaded {
             print,
             graph,
+            github,
             refs: refs.unwrap_or_default(),
             state,
         })
@@ -1407,9 +1471,13 @@ impl GraphTab {
                     self.actions.set_state(loaded.state, &loaded.refs);
                     self.panels.refs = loaded.refs;
                     match &mut self.view {
-                        Some(view) => view.replace(loaded.graph),
+                        Some(view) => {
+                            view.replace(loaded.graph);
+                            view.github = loaded.github;
+                        }
                         None => {
                             let mut view = GraphView::new(loaded.graph);
+                            view.github = loaded.github;
                             view.refs_w = self.prefs.refs_w.clamp(REFS_MIN, REFS_MAX);
                             view.graph_w = self.prefs.graph_w.clamp(GRAPH_MIN, GRAPH_MAX);
                             view.show_remotes = self.prefs.show_remotes;
@@ -1558,6 +1626,25 @@ impl GraphTab {
 pub(super) mod tests {
     use super::*;
     use eframe::egui::Shape;
+
+    #[test]
+    fn a_squash_merge_subject_gives_its_pr_number() {
+        assert_eq!(
+            pr_suffix("feat: grafo con agentes (#118)"),
+            Some(("feat: grafo con agentes", 118))
+        );
+        assert_eq!(pr_suffix("fix: algo (#7) "), Some(("fix: algo", 7)));
+        // Solo al final, y solo con un número.
+        for plain in [
+            "fix (#12) y más",
+            "nota (#abc)",
+            "nota (#)",
+            "nota (#+3)",
+            "(#9",
+        ] {
+            assert_eq!(pr_suffix(plain), None, "{plain}");
+        }
+    }
 
     #[test]
     fn ctrl_click_compares_from_the_chosen_commit() {
