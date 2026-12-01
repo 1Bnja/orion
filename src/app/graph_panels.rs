@@ -25,6 +25,11 @@ fn is_wip(id: &str) -> bool {
     id == WIP || id == STAGED
 }
 
+/// En los cachés, una comparación va como «desde..hasta» (ningún hash tiene dos puntos).
+fn compare_key(from: &str, to: &str) -> String {
+    format!("{from}..{to}")
+}
+
 /// Si la rama local `name` es de un agente, con qué logo se muestra: la de un plan en curso, el
 /// de su ejecutor; `claude/…` (Claude Code) y `codex/…`, el suyo; otra `orion/…` (de un plan ya
 /// terminado o de un agente abierto en un worktree), el genérico. `None` = es tuya.
@@ -218,7 +223,10 @@ impl Panels {
             id.to_string(),
         );
         std::thread::spawn(move || {
-            let details = git_graph::details(&repo, &id);
+            let details = match id.split_once("..") {
+                Some((from, to)) => git_graph::compare(&repo, from, to),
+                None => git_graph::details(&repo, &id),
+            };
             let _ = tx.send(Reply::Details(id, details));
             ctx.request_repaint();
         });
@@ -234,6 +242,8 @@ impl Panels {
             let (id, path) = &key;
             let diff = if is_wip(id) {
                 git_ops::wip_diff(&repo, path, id == STAGED)
+            } else if let Some((from, to)) = id.split_once("..") {
+                git_graph::compare_diff(&repo, from, to, path)
             } else {
                 git_graph::diff(&repo, id, path)
             };
@@ -246,6 +256,7 @@ impl Panels {
 
     /// Elige el commit `hash` y lleva la lista hasta él; si no está cargado, lo avisa.
     fn select(&mut self, view: &mut GraphView, hash: &str) {
+        view.compare = None;
         view.reveal(hash);
         match view.graph.commits.iter().position(|c| c.id == hash) {
             Some(i) => {
@@ -271,14 +282,18 @@ impl Panels {
         branch: Option<&str>,
         actions: &mut Actions,
     ) -> Option<Option<String>> {
-        let (mut change, mut clicked) = (None, None);
+        let (mut change, mut clicked, mut compare) = (None, None, None);
+        // La punta de la rama actual, para «Comparar con la rama actual» (sin rama, no se ofrece).
+        let head = (self.refs.local.iter())
+            .find(|item| item.current)
+            .map(|item| (item.name.clone(), item.target.clone()));
         // El panel cede ante la lista y, con un commit o el WIP abierto, también ante el
         // detalle: se achica hasta su mínimo y, si ni así cabe, se oculta. El detalle solo
         // flota cuando ni la lista y él juntos caben.
         // ponytail: oculto, se pierde también «Todas las ramas» del filtro; vuelve al cerrar el
         // detalle (Esc o clic en el commit) o al agrandar la ventana.
         let avail = ui.available_width();
-        let detail = view.selected.is_some() || self.wip_open;
+        let detail = view.selected.is_some() || view.compare.is_some() || self.wip_open;
         let mut max = (avail - LIST_MIN).min(LEFT_MAX);
         if detail && avail >= LIST_MIN + RIGHT_MIN {
             max = max.min(avail - LIST_MIN - RIGHT_MIN);
@@ -490,6 +505,23 @@ impl Panels {
                                             change = Some(Some(item.name.clone()));
                                             ui.close();
                                         }
+                                        if let Some((current, tip)) = &head
+                                            && *tip != item.target
+                                            && icon_text_button(
+                                                ui,
+                                                Icon::FileDiff,
+                                                "Comparar con la rama actual",
+                                                true,
+                                            )
+                                            .on_hover_text(format!(
+                                                "Lo que cambia de {current} a {}",
+                                                item.name
+                                            ))
+                                            .clicked()
+                                        {
+                                            compare = Some((tip.clone(), item.target.clone()));
+                                            ui.close();
+                                        }
                                         if in_plan
                                             && icon_text_button(
                                                 ui,
@@ -532,35 +564,60 @@ impl Panels {
         if let Some(hash) = clicked {
             self.select(view, &hash);
         }
+        if let Some((from, to)) = compare {
+            // Si la punta está cargada, queda elegida en la lista; el detalle muestra el diff.
+            view.reveal(&to);
+            view.selected = view.graph.commits.iter().position(|c| c.id == to);
+            view.compare = Some((from, to));
+            self.wip_open = false;
+            self.notice = None;
+        }
         change
     }
 
     /// El panel del commit elegido o del WIP; si no hay ninguno, no se dibuja.
     pub(super) fn right(&mut self, ui: &mut egui::Ui, view: &mut GraphView, actions: &mut Actions) {
-        if view.selected.is_some() {
+        let compare = view.compare.clone();
+        if view.selected.is_some() || compare.is_some() {
             self.wip_open = false;
         }
-        let commit = view
-            .selected
+        // Comparando, el detalle es el de la comparación y no el del commit elegido.
+        let commit = (view.selected)
             .and_then(|i| view.graph.commits.get(i))
+            .filter(|_| compare.is_none())
             .cloned();
-        if commit.is_none() && !self.wip_open {
+        if commit.is_none() && compare.is_none() && !self.wip_open {
             return;
         }
         let ctx = ui.ctx().clone();
-        let id = commit.as_ref().map_or(WIP, |c| c.id.as_str()).to_string();
+        let id = match (&compare, &commit) {
+            (Some((from, to)), _) => compare_key(from, to),
+            (None, Some(commit)) => commit.id.clone(),
+            (None, None) => WIP.to_string(),
+        };
+        let wip = commit.is_none() && compare.is_none();
         // Cambió el commit: el diff abierto era de otro.
-        let same = |of: &str| of == id || (commit.is_none() && is_wip(of));
+        let same = |of: &str| of == id || (wip && is_wip(of));
         if self.file.as_ref().is_some_and(|(of, _)| !same(of)) {
             self.file = None;
         }
-        let files = match &commit {
-            Some(_) => {
+        // Para la cabecera de la comparación: el asunto de cada punta, si está cargada.
+        let subject = |hash: &str| {
+            (view.graph.commits.iter())
+                .find(|c| c.id == hash)
+                .map(|c| c.subject.clone())
+        };
+        let ends = compare
+            .as_ref()
+            .map(|(from, to)| [(from.clone(), subject(from)), (to.clone(), subject(to))]);
+        let mut stop_comparing = false;
+        let files = match (&commit, &compare) {
+            (None, None) => Some(self.wip.clone()),
+            _ => {
                 self.fetch_details(&ctx, &id);
                 let details = self.details[&id].as_ref().and_then(|d| d.as_ref().ok());
                 details.map(|d| d.files.clone())
             }
-            None => Some(self.wip.clone()),
         };
         let mut select = None;
         // Lo que se mira antes de armar el contenido, que toma prestados `self` y `actions`.
@@ -579,6 +636,14 @@ impl Panels {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.add_space(6.0);
+                    if let Some(ends) = &ends {
+                        stop_comparing = self.compare_info(ui, &id, ends);
+                        ui.add_space(8.0);
+                        if let Some(files) = &files {
+                            self.file_list(ui, &id, files);
+                        }
+                        return;
+                    }
                     match &commit {
                         Some(commit) => {
                             select = self.commit_info(ui, commit);
@@ -643,13 +708,60 @@ impl Panels {
                 });
             if esc {
                 view.selected = None;
+                view.compare = None;
                 self.wip_open = false;
                 view.wip_open = false;
             }
         }
+        if stop_comparing {
+            view.compare = None;
+        }
         if let Some(hash) = select {
             self.select(view, &hash);
         }
+    }
+
+    /// La cabecera de una comparación: de qué commit a cuál, y un botón para dejar de comparar
+    /// (que devuelve true). `id` es su clave en los cachés.
+    fn compare_info(
+        &self,
+        ui: &mut egui::Ui,
+        id: &str,
+        ends: &[(String, Option<String>); 2],
+    ) -> bool {
+        let mut stop = false;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Comparando")
+                    .font(medium(13.0))
+                    .color(theme().fg),
+            );
+            let rect = egui::Rect::from_center_size(
+                pos2(ui.max_rect().max.x - 11.0, ui.min_rect().center().y),
+                vec2(22.0, 22.0),
+            );
+            let close = icon_button(
+                ui,
+                rect,
+                ui.make_persistent_id("dejar-de-comparar"),
+                Icon::Close,
+            );
+            stop = close.on_hover_text("Dejar de comparar").clicked();
+        });
+        for ((hash, subject), arrow) in ends.iter().zip(["Desde", "Hasta"]) {
+            ui.horizontal(|ui| {
+                ui.weak(arrow);
+                ui.label(RichText::new(short(hash)).monospace());
+                if let Some(subject) = subject {
+                    ui.label(subject);
+                }
+            });
+        }
+        if let Some(Some(Err(e))) = self.details.get(id) {
+            let error = ui.visuals().error_fg_color;
+            ui.colored_label(error, format!("No pude compararlos: {e}"));
+        }
+        stop
     }
 
     /// Hash, autor, fecha, mensaje y padres. Devuelve el padre pulsado, si alguno.
@@ -941,6 +1053,47 @@ mod tests {
     use super::*;
     use crate::app::graph::tests::sample;
     use eframe::egui::Shape;
+
+    #[test]
+    fn comparing_shows_both_ends_and_the_files_between_them() {
+        let mut view = GraphView::new(sample());
+        let (from, to) = (
+            view.graph.commits[2].id.clone(),
+            view.graph.commits[0].id.clone(),
+        );
+        view.selected = Some(0);
+        view.compare = Some((from.clone(), to.clone()));
+        let mut panels = Panels::new(PathBuf::from("."), &Prefs::default());
+        // Ya guardado: no se lanza git.
+        let details = Details {
+            message: String::new(),
+            files: vec![FileChange {
+                path: "src/comparado.rs".into(),
+                added: Some(3),
+                removed: Some(1),
+            }],
+        };
+        let key = compare_key(&from, &to);
+        panels.details.insert(key, Some(Ok(details)));
+        let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+            let mut actions = Actions::new(PathBuf::from("."));
+            panels.right(ui, &mut view, &mut actions);
+        });
+        output.textures_delta.clear();
+        let texts: Vec<String> = (output.shapes.iter())
+            .filter_map(|s| match &s.shape {
+                Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["Comparando", "Desde", "Hasta", &short(&from), &short(&to)] {
+            assert!(texts.iter().any(|t| t == expected), "{expected}: {texts:?}");
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("comparado.rs")),
+            "{texts:?}"
+        );
+    }
 
     #[test]
     fn agent_branches_get_their_own_logo_and_yours_none() {

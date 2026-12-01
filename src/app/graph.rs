@@ -59,6 +59,21 @@ const GAP: f32 = 10.0;
 /// Colores ANSI para los carriles: sin negros, grises ni blancos (0, 7, 8 y 15).
 const LANE_COLORS: [usize; 12] = [4, 2, 5, 3, 6, 1, 12, 10, 13, 11, 14, 9];
 
+/// Qué se compara tras un clic en el commit `clicked`: con Ctrl, desde el que ya se comparaba
+/// (o, si no, desde el elegido) hasta él; sin Ctrl, o sobre el mismo commit, nada.
+fn compare_on_click(
+    command: bool,
+    comparing: Option<(String, String)>,
+    selected: Option<String>,
+    clicked: &str,
+) -> Option<(String, String)> {
+    if !command {
+        return None;
+    }
+    let from = comparing.map(|(from, _)| from).or(selected)?;
+    (from != clicked).then(|| (from, clicked.to_string()))
+}
+
 /// El estado de la vista.
 pub(super) struct GraphView {
     /// El grafo que se ve: cada rama plegada ocupa una sola fila.
@@ -74,6 +89,9 @@ pub(super) struct GraphView {
     hidden: HashMap<String, Vec<Commit>>,
     /// Índice en `graph.commits`. Al recargar el grafo se vuelve a ubicar por id (ver `replace`).
     pub(super) selected: Option<usize>,
+    /// Dos commits que se comparan (desde, hasta), por hash: Ctrl+clic en un segundo commit o
+    /// «Comparar con la rama actual». Mientras haya, el detalle muestra su diff.
+    pub(super) compare: Option<(String, String)>,
     pub(super) filter: String,
     pub(super) show_remotes: bool,
     pub(super) show_tags: bool,
@@ -649,6 +667,7 @@ impl GraphView {
             hidden: HashMap::new(),
             graph,
             selected: None,
+            compare: None,
             filter: String::new(),
             show_remotes: true,
             show_tags: true,
@@ -847,6 +866,7 @@ impl GraphView {
     /// Elige la fila `i` y, si no está a la vista, desplaza la lista hasta ella.
     fn go_to(&mut self, i: usize) {
         self.selected = Some(i);
+        self.compare = None;
         // El margen: las filas de las puntas pueden verse a medias.
         if i <= self.visible.start || i + 2 >= self.visible.end {
             self.scroll_to = Some(i);
@@ -994,11 +1014,24 @@ impl GraphView {
         with_initials: bool,
         actions: &mut Actions,
     ) -> Option<String> {
-        let selected = self.selected == Some(i);
+        // El commit desde el que se compara también se ve elegido.
+        let base =
+            (self.compare.as_ref()).is_some_and(|(from, _)| *from == self.graph.commits[i].id);
+        let selected = self.selected == Some(i) || base;
         let (rect, response) = selectable_row(ui, ROW, selected);
         // La punta de la rama que se pidió plegar o desplegar.
         let mut toggled = None;
         if response.clicked() {
+            // Ctrl+clic (Cmd en Mac) en otro commit: compara el elegido con este.
+            let command = ui.input(|i| i.modifiers.command);
+            self.compare = compare_on_click(
+                command,
+                self.compare.take(),
+                self.selected
+                    .and_then(|s| self.graph.commits.get(s))
+                    .map(|c| c.id.clone()),
+                &self.graph.commits[i].id,
+            );
             self.selected = Some(i);
             let id = &self.graph.commits[i].id;
             toggled = self.hidden.contains_key(id).then(|| id.clone());
@@ -1091,6 +1124,7 @@ impl GraphView {
             );
             if response.clicked() {
                 self.selected = Some(i);
+                self.compare = None;
             }
             if let Some(Target::Local(branch)) = label.target()
                 && response.double_clicked()
@@ -1524,6 +1558,27 @@ impl GraphTab {
 pub(super) mod tests {
     use super::*;
     use eframe::egui::Shape;
+
+    #[test]
+    fn ctrl_click_compares_from_the_chosen_commit() {
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        let a = Some("a".to_string());
+        // Sin Ctrl, un clic deja de comparar.
+        assert_eq!(
+            compare_on_click(false, pair("a", "b"), a.clone(), "c"),
+            None
+        );
+        // Con Ctrl, desde el elegido hasta el pulsado.
+        assert_eq!(compare_on_click(true, None, a.clone(), "b"), pair("a", "b"));
+        // Comparando, otro Ctrl+clic cambia solo el «hasta».
+        assert_eq!(
+            compare_on_click(true, pair("a", "b"), Some("b".into()), "c"),
+            pair("a", "c")
+        );
+        // Sobre el mismo commit, o sin ninguno elegido, no hay nada que comparar.
+        assert_eq!(compare_on_click(true, None, a, "a"), None);
+        assert_eq!(compare_on_click(true, None, None, "a"), None);
+    }
 
     /// Datos de ejemplo: `main` con una rama lateral que se fusiona.
     pub(in crate::app) fn sample() -> Graph {
