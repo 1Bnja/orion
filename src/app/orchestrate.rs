@@ -2,8 +2,10 @@
 //! revisas y editas las subtareas, sus modelos y sus dependencias, y con un clic se abre una pestaña
 //! de agente por cada una.
 //! Las que dependen de otras (`after`) esperan: arrancan, desde las ramas de aquellas, cuando sus
-//! agentes terminan (los cierras con /exit) y dejaron commits, y tú los apruebas: la tarjeta pasa
-//! a «Por revisar» con sus commits y su `diff --stat`, y puedes aprobar, pedir cambios o descartar.
+//! agentes terminan (los cierras con /exit) y dejaron commits. Si el repo tiene `.orion/check`, la
+//! comprobación corre antes; luego la tarjeta pasa a «Por revisar» con sus commits y su
+//! `diff --stat`, y puedes aprobar, pedir cambios o descartar. Al aprobarlas todas, «Integrar»
+//! fusiona sus ramas en una `feat/…` nueva, por rondas.
 //! Hay un orquestador por proyecto (repo raíz), cada uno con su tarea, su planificación y su plan;
 //! todos avanzan en cada frame aunque la ventana muestre uno solo, y arriba de ella una pestaña
 //! por proyecto deja cambiar de uno a otro.
@@ -127,10 +129,7 @@ impl Run {
         match self {
             Run::Blocked(_) | Run::Closed { .. } | Run::CheckFailed { .. } => true,
             Run::Done { .. } => matches!(gate(&[("", self.dep())]), Gate::Blocked(_)),
-            Run::Waiting
-            | Run::Working { .. }
-            | Run::Review { .. }
-            | Run::Checking { .. } => false,
+            Run::Waiting | Run::Working { .. } | Run::Review { .. } | Run::Checking { .. } => false,
         }
     }
 
@@ -153,7 +152,9 @@ impl Run {
             }
             // Una comprobación fallida vuelve a comprobar y, si ahora hay commits, a revisión:
             // su pestaña sigue abierta y es la que «Pedir cambios» usa.
-            Run::CheckFailed { pane, branch, base, .. } => {
+            Run::CheckFailed {
+                pane, branch, base, ..
+            } => {
                 let commits = commits(base, branch);
                 let (branch, base) = (std::mem::take(branch), std::mem::take(base));
                 *self = if commits {
@@ -171,10 +172,7 @@ impl Run {
                     }
                 };
             }
-            Run::Waiting
-            | Run::Working { .. }
-            | Run::Review { .. }
-            | Run::Checking { .. } => {}
+            Run::Waiting | Run::Working { .. } | Run::Review { .. } | Run::Checking { .. } => {}
         }
     }
 
@@ -638,15 +636,7 @@ impl Orchestrate {
     /// «comprobando» y corre el comando en su worktree, en un hilo aparte (puede tardar minutos).
     /// Al pasar, vuelve a «por revisar»: la comprobación no reemplaza la mirada humana.
     fn start_check(&mut self, ctx: &egui::Context, i: usize) {
-        let Some((
-            _,
-            Run::Review {
-                pane,
-                branch,
-                base,
-            },
-        )) = self.plan.get(i)
-        else {
+        let Some((_, Run::Review { pane, branch, base })) = self.plan.get(i) else {
             return;
         };
         let Some(command) = project_check(&self.dir) else {
@@ -661,11 +651,7 @@ impl Orchestrate {
             ctx.request_repaint();
         });
         self.checks.insert(branch.clone(), rx);
-        self.plan[i].1 = Run::Checking {
-            pane,
-            branch,
-            base,
-        };
+        self.plan[i].1 = Run::Checking { pane, branch, base };
     }
 
     /// Recoge las comprobaciones que terminaron y devuelve un aviso por cada una que falló.
@@ -683,11 +669,7 @@ impl Orchestrate {
             self.checks.remove(branch.as_str());
             let (pane, branch, base) = (*pane, std::mem::take(branch), std::mem::take(base));
             *run = match result {
-                Ok(()) => Run::Review {
-                    pane,
-                    branch,
-                    base,
-                },
+                Ok(()) => Run::Review { pane, branch, base },
                 Err(output) => {
                     news.push(format!("«{}» no pasó la comprobación", s.title));
                     Run::CheckFailed {

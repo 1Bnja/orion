@@ -1247,6 +1247,7 @@ fn status(run: &Run, title: &str) -> (&'static str, Color32, Option<String>) {
         ),
         Run::Waiting => ("En espera", dim_text(), None),
         Run::Working { .. } => ("Trabajando", theme().fg, None),
+        Run::Checking { .. } => ("Comprobando", theme().fg, None),
         Run::Review { .. } => ("Por revisar", theme().ansi[3], None),
         _ => ("Lista", theme().fg, None),
     }
@@ -1272,6 +1273,7 @@ fn waiting_text<'a>(deps: impl IntoIterator<Item = (usize, &'a Run, Option<Durat
                     None => "trabajando".into(),
                 },
                 Run::Waiting => "en espera".into(),
+                Run::Checking { .. } => "comprobando".into(),
                 Run::Review { .. } => "por revisar".into(),
                 Run::Blocked(_) => "bloqueada".into(),
                 _ => "necesita atención".into(),
@@ -1447,7 +1449,7 @@ fn running(
     );
     note(
         ui,
-        "Al final, integra tú las ramas: Orion no las fusiona en tu rama principal.",
+        "Al final, «Integrar» fusiona las ramas en una feat/… nueva: no toca tu rama principal.",
     );
     ui.add_space(4.0);
 
@@ -1495,17 +1497,20 @@ fn running(
                         }
                         // «Reintentar» solo vuelve a lanzar una bloqueada. A una que ya terminó o se
                         // cerró no la ejecuta de nuevo: mira otra vez sus commits, y así se llama.
-                        let (text, tip) = if matches!(run, Run::Blocked(_)) {
-                            (
+                        let (text, tip) = match run {
+                            Run::Blocked(_) => (
                                 "Reintentar",
                                 "Intenta arrancarla de nuevo cuando estén listas las que necesita",
-                            )
-                        } else {
-                            (
+                            ),
+                            Run::CheckFailed { .. } => (
+                                "Reintentar",
+                                "Vuelve a correr la comprobación y, si pasa, a revisión",
+                            ),
+                            _ => (
                                 "Revisar commits",
                                 "No vuelve a ejecutar el agente: da por bueno su cierre y comprueba si \
                                  su rama tiene commits",
-                            )
+                            ),
                         };
                         if run.can_retry()
                             && Button::new(text, Kind::Secondary)
@@ -1572,6 +1577,8 @@ fn running(
                     let detail = match run {
                         Run::Working { branch, .. }
                         | Run::Review { branch, .. }
+                        | Run::Checking { branch, .. }
+                        | Run::CheckFailed { branch, .. }
                         | Run::Done { branch, .. }
                         | Run::Closed { branch, .. } => Some(branch.clone()),
                         Run::Waiting if !s.after.is_empty() => {
