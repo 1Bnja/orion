@@ -287,7 +287,20 @@ pub(crate) const INSTRUCTIONS_FILE: &str = ".orion/instructions.md";
 /// ponytail: viaja entero en la línea de comandos (los shims .cmd cortan cerca de 8000
 /// caracteres); si alguien escribe tanto, habrá que pedirle al agente que lea el archivo.
 pub(crate) fn project_instructions(repo: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(repo.join(INSTRUCTIONS_FILE)).ok()?;
+    read_trimmed(&repo.join(INSTRUCTIONS_FILE))
+}
+
+/// El comando que comprueba el trabajo de cada subtarea (p. ej. `cargo clippy --all-targets -- -D
+/// warnings && cargo test`), relativo a la raíz del repo. Sin archivo no se comprueba nada.
+pub(crate) const CHECK_FILE: &str = ".orion/check";
+
+/// Lo que dice `CHECK_FILE`; `None` si no está o está vacío.
+pub(crate) fn project_check(repo: &Path) -> Option<String> {
+    read_trimmed(&repo.join(CHECK_FILE))
+}
+
+fn read_trimmed(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
     // El Bloc de notas puede dejar un BOM, que `trim` no quita.
     let text = text.trim_start_matches('\u{feff}').trim();
     (!text.is_empty()).then(|| text.to_string())
@@ -777,6 +790,8 @@ pub(crate) enum Dep {
     Done { code: Option<i32>, commits: bool },
     /// Se cerró su pestaña antes de que el agente terminara.
     Closed,
+    /// Su comprobación falló.
+    CheckFailed,
     /// No pudo arrancar (y lo que dependa de ella tampoco).
     Blocked,
 }
@@ -808,6 +823,7 @@ pub(crate) fn gate(deps: &[(&str, Dep)]) -> Gate {
             } => format!("«{title}» terminó sin hacer commit en su rama"),
             Dep::Done { code: Some(c), .. } => format!("«{title}» terminó con error (código {c})"),
             Dep::Closed => format!("se cerró la pestaña de «{title}» antes de que terminara"),
+            Dep::CheckFailed => format!("«{title}» no pasó la comprobación"),
             Dep::Blocked => format!("«{title}» quedó bloqueada"),
         };
         return Gate::Blocked(why);
@@ -904,6 +920,45 @@ pub(crate) fn conflict_note(conflict: &Conflict) -> String {
         );
     }
     note + " Recién entonces sigue con la tarea:"
+}
+
+/// Corre `command` con la shell del sistema dentro de `dir`. Si falla, el final de su salida:
+/// lo que importa (el error) queda al pie.
+/// ponytail: sin tope de tiempo; un comando colgado deja la tarjeta «comprobando» hasta cerrar Orion.
+pub(crate) fn run_check(dir: &Path, command: &str) -> Result<(), String> {
+    let (shell, flag) = if cfg!(windows) {
+        ("cmd", "/C")
+    } else {
+        ("sh", "-c")
+    };
+    let out = Command::new(shell)
+        .args([flag, command])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("no pude correr «{command}»: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Err(tail(&text, 8))
+}
+
+/// Las últimas `n` líneas con texto.
+fn tail(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(n)..].join(
+        "
+",
+    )
 }
 
 /// Si `branch` tiene commits que no están en `base`. Ante un error de git, no.
@@ -1518,6 +1573,25 @@ executor = "mi-agente --interactive {prompt}"
         // Sin mapa en el repo, no se le pide leer nada.
         let sin = agent_command(&SHELLS[0], &s, &all, None);
         assert!(!sin.contains("AGENTS.md"), "{sin}");
+    }
+
+    #[test]
+    fn a_failing_check_returns_the_end_of_its_output() {
+        let dir = std::env::temp_dir();
+        assert_eq!(run_check(&dir, "echo ok"), Ok(()));
+        let err = run_check(&dir, "echo uno && echo dos && exit 1").unwrap_err();
+        assert!(err.contains("uno") && err.ends_with("dos"), "{err}");
+        assert_eq!(
+            tail(
+                "a
+
+b
+c
+", 2
+            ),
+            "b
+c"
+        );
     }
 
     #[test]
