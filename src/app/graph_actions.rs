@@ -1309,10 +1309,13 @@ impl Actions {
                     let n = name.clone();
                     self.dialog = Some(confirm(
                         format!("Borrar la rama {name}"),
-                        "Se borra la rama local (la del remoto queda).",
+                        "Se borra la rama local (la del remoto queda). Si está abierta en un \
+                         worktree de un agente sin cambios sin guardar, también se quita.",
                         "Borrar",
                         Box::new(move |r: &Path| {
-                            let result = git_ops::delete_branch(r, &n, false);
+                            // ponytail: si después `-d` falla por no fusionada, el worktree ya se fue; la rama queda.
+                            let result = crate::agents::free_branch(r, &n)
+                                .and_then(|_| git_ops::delete_branch(r, &n, false));
                             Done::DeleteBranch(n, result)
                         }),
                     ));
