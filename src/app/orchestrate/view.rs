@@ -1293,7 +1293,15 @@ fn waiting_text<'a>(deps: impl IntoIterator<Item = (usize, &'a Run, Option<Durat
 
 /// Lo que hay para revisar en una subtarea cuyo agente terminó: sus commits, el `diff --stat` y
 /// las tres acciones. El mensaje de «Pedir cambios» vive en la memoria de egui, por subtarea.
-fn review_card(ui: &mut Ui, i: usize, summary: Option<&BranchSummary>, out: &mut Vec<Intent>) {
+/// Si no pasó la comprobación (`failed`) no se aprueba, y «Pedir cambios» ya lleva el error: el
+/// mensaje es opcional.
+fn review_card(
+    ui: &mut Ui,
+    i: usize,
+    summary: Option<&BranchSummary>,
+    failed: bool,
+    out: &mut Vec<Intent>,
+) {
     if let Some(summary) = summary {
         for line in summary
             .commits
@@ -1321,11 +1329,12 @@ fn review_card(ui: &mut Ui, i: usize, summary: Option<&BranchSummary>, out: &mut
     let mut message: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
     ui.horizontal(|ui| {
         ui.add_space(32.0);
-        if Button::new("Aprobar", Kind::Primary)
-            .small()
-            .show(ui)
-            .on_hover_text("Da por buena su rama: las subtareas que dependen de ella arrancan")
-            .clicked()
+        if !failed
+            && Button::new("Aprobar", Kind::Primary)
+                .small()
+                .show(ui)
+                .on_hover_text("Da por buena su rama: las subtareas que dependen de ella arrancan")
+                .clicked()
         {
             out.push(Intent::Approve(i));
         }
@@ -1340,10 +1349,14 @@ fn review_card(ui: &mut Ui, i: usize, summary: Option<&BranchSummary>, out: &mut
     });
     ui.horizontal(|ui| {
         ui.add_space(32.0);
-        let hint = "Qué debería cambiar…";
+        let hint = if failed {
+            "Algo más que deba cambiar (opcional)…"
+        } else {
+            "Qué debería cambiar…"
+        };
         let edit = egui::TextEdit::singleline(&mut message).hint_text(hint);
         ui.add(edit.desired_width(ui.available_width() - 130.0));
-        let ready = !message.trim().is_empty();
+        let ready = failed || !message.trim().is_empty();
         let ask = ui.add_enabled_ui(ready, |ui| {
             Button::new("Pedir cambios", Kind::Secondary)
                 .small()
@@ -1508,8 +1521,8 @@ fn running(
                             ),
                             _ => (
                                 "Revisar commits",
-                                "No vuelve a ejecutar el agente: da por bueno su cierre y comprueba si \
-                                 su rama tiene commits",
+                                "No vuelve a ejecutar el agente: mira si su rama tiene commits y, si \
+                                 los tiene, la pasa a comprobación y revisión",
                             ),
                         };
                         if run.can_retry()
@@ -1606,8 +1619,9 @@ fn running(
                         ui.add(egui::Label::new(text).truncate());
                     });
                 }
-                if let Run::Review { branch, .. } = run {
-                    review_card(ui, i, o.reviews.get(branch), out);
+                if let Run::Review { branch, .. } | Run::CheckFailed { branch, .. } = run {
+                    let failed = matches!(run, Run::CheckFailed { .. });
+                    review_card(ui, i, o.reviews.get(branch), failed, out);
                 }
                 if let Some(branch) = run.branch() {
                     let dir = crate::agents::worktree_path(&o.dir, branch);
@@ -1649,7 +1663,8 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                         && Button::new("Integrar", Kind::Secondary)
                             .show(ui)
                             .on_hover_text(
-                                "Crea feat/<plan> desde la rama actual y fusiona las ramas del plan                                  en orden de rondas. Con un conflicto se detiene.",
+                                "Crea feat/<plan> desde la rama actual y fusiona las ramas del plan \
+                                 en orden de rondas. Con un conflicto se detiene.",
                             )
                             .clicked()
                     {

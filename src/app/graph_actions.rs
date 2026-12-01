@@ -883,7 +883,8 @@ impl Actions {
                             let name = op_name(op).to_lowercase();
                             self.dialog = Some(confirm(
                                 format!("Abortar el {name}"),
-                                "Todo vuelve a como estaba antes de empezar: se pierden los                                  conflictos que ya resolviste. No se puede deshacer.",
+                                "Todo vuelve a como estaba antes de empezar: se pierden los \
+                                 conflictos que ya resolviste. No se puede deshacer.",
                                 "Abortar",
                                 text(move |r| git_ops::abort(r, op)),
                             ));

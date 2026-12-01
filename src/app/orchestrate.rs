@@ -64,9 +64,10 @@ enum Run {
         commits: bool,
     },
     /// Su agente terminó bien y dejó commits, pero nadie revisó su trabajo: las que dependen de
-    /// ella esperan a «Aprobar». `pane` es su pestaña, para «Pedir cambios».
+    /// ella esperan a «Aprobar». `pane` es su pestaña, para «Pedir cambios»; `None` si ya no la
+    /// tiene (se cerró, o el plan se leyó del disco y los ids de pestaña empezaron de nuevo).
     Review {
-        pane: u64,
+        pane: Option<u64>,
         branch: String,
         base: String,
     },
@@ -75,14 +76,14 @@ enum Run {
     /// Terminó bien y su comprobación (`.orion/check`) corre en un hilo. `pane` es su pestaña, para
     /// la revisión que viene después.
     Checking {
-        pane: u64,
+        pane: Option<u64>,
         branch: String,
         base: String,
     },
     /// Su comprobación falló, con el final de su salida. Bloquea a las que dependen de ella; al
-    /// reintentar, la pestaña `pane` vuelve a comprobar y a revisión.
+    /// reintentar, vuelve a comprobar y a revisión; con «Pedir cambios», su agente la corrige.
     CheckFailed {
-        pane: u64,
+        pane: Option<u64>,
         branch: String,
         base: String,
         output: String,
@@ -107,7 +108,11 @@ impl Run {
     /// Terminó su agente: a revisión si salió bien y dejó commits, si no `Done` (que bloquea).
     fn finished(pane: u64, branch: String, base: String, code: Option<i32>, commits: bool) -> Run {
         if matches!(code, Some(0) | None) && commits {
-            Run::Review { pane, branch, base }
+            Run::Review {
+                pane: Some(pane),
+                branch,
+                base,
+            }
         } else {
             Run::Done {
                 branch,
@@ -133,46 +138,39 @@ impl Run {
         }
     }
 
-    /// «Reintentar». Una bloqueada vuelve a esperar a sus dependencias. Una que terminó o se
-    /// cerró se da por buena (su código ya no cuenta) y se vuelve a mirar si su rama tiene
-    /// commits: pueden haber llegado después, por ejemplo si el agente se cortó y el commit
-    /// se hizo a mano. `commits(base, rama)` es `has_commits`.
+    /// «Reintentar». Una bloqueada vuelve a esperar a sus dependencias. Una que terminó, se
+    /// cerró o no pasó la comprobación se da por terminada (su código ya no cuenta) y se vuelve
+    /// a mirar si su rama tiene commits: pueden haber llegado después, por ejemplo si el agente
+    /// se cortó y el commit se hizo a mano. Con commits va a revisión (y `start_check` la
+    /// comprueba antes): nunca se aprueba sola. `commits(base, rama)` es `has_commits`.
     fn retry(&mut self, commits: impl FnOnce(&str, &str) -> bool) {
-        match self {
-            Run::Blocked(_) => *self = Run::Waiting,
-            Run::Done { branch, base, .. } | Run::Closed { branch, base } => {
-                let commits = commits(base, branch);
-                let (branch, base) = (std::mem::take(branch), std::mem::take(base));
-                *self = Run::Done {
+        let pane = match self {
+            Run::Blocked(_) => {
+                *self = Run::Waiting;
+                return;
+            }
+            Run::Done { .. } | Run::Closed { .. } => None,
+            Run::CheckFailed { pane, .. } => *pane,
+            Run::Waiting | Run::Working { .. } | Run::Review { .. } | Run::Checking { .. } => {
+                return;
+            }
+        };
+        if let Run::Done { branch, base, .. }
+        | Run::Closed { branch, base }
+        | Run::CheckFailed { branch, base, .. } = self
+        {
+            let commits = commits(base, branch);
+            let (branch, base) = (std::mem::take(branch), std::mem::take(base));
+            *self = if commits {
+                Run::Review { pane, branch, base }
+            } else {
+                Run::Done {
                     branch,
                     base,
                     code: None,
                     commits,
-                };
-            }
-            // Una comprobación fallida vuelve a comprobar y, si ahora hay commits, a revisión:
-            // su pestaña sigue abierta y es la que «Pedir cambios» usa.
-            Run::CheckFailed {
-                pane, branch, base, ..
-            } => {
-                let commits = commits(base, branch);
-                let (branch, base) = (std::mem::take(branch), std::mem::take(base));
-                *self = if commits {
-                    Run::Review {
-                        pane: *pane,
-                        branch,
-                        base,
-                    }
-                } else {
-                    Run::Done {
-                        branch,
-                        base,
-                        code: None,
-                        commits,
-                    }
-                };
-            }
-            Run::Waiting | Run::Working { .. } | Run::Review { .. } | Run::Checking { .. } => {}
+                }
+            };
         }
     }
 
@@ -197,13 +195,9 @@ impl Run {
             Run::Review { .. } => ("por revisar".into(), false),
             Run::Blocked(why) => (format!("bloqueada: {why}"), true),
             Run::Checking { .. } => ("comprobando".into(), false),
-            Run::CheckFailed { output, .. } => (
-                format!(
-                    "no pasó la comprobación:
-{output}"
-                ),
-                true,
-            ),
+            Run::CheckFailed { output, .. } => {
+                (format!("no pasó la comprobación:\n{output}"), true)
+            }
             // Terminó o se cerró: el mismo motivo que verían las que dependen de ella.
             finished => match gate(&[(title, finished.dep())]) {
                 Gate::Blocked(why) => (why, true),
@@ -351,7 +345,8 @@ fn integrate_plan(o: &Orchestrate) -> String {
     let name = subtasks.first().map_or("plan", |s| s.title.as_str());
     match crate::agents::integrate(&o.dir, name, &branches) {
         Ok(branch) => format!(
-            "{} integradas en {branch}, que quedó activa. Falta correr la comprobación,              hacer push y abrir el PR; después, «Limpiar».",
+            "{} integradas en {branch}, que quedó activa. Falta correr la comprobación, \
+             hacer push y abrir el PR; después, «Limpiar».",
             branches.len()
         ),
         Err(e) => format!("No pude integrar: {e}"),
@@ -366,6 +361,10 @@ fn interrupted(mut plan: Vec<(Subtask, Run)>) -> Vec<(Subtask, Run)> {
                 branch: std::mem::take(branch),
                 base: std::mem::take(base),
             };
+        }
+        // Los ids de pestaña vuelven a empezar al abrir Orion: el viejo podría ser el de otro agente.
+        if let Run::Review { pane, .. } | Run::CheckFailed { pane, .. } = run {
+            *pane = None;
         }
     }
     plan
@@ -1098,7 +1097,7 @@ impl Orion {
         }
         let o = &mut self.orchestrate.list[k];
         for (_, run) in &o.plan {
-            if let Run::Review { branch, .. } = run
+            if let Run::Review { branch, .. } | Run::CheckFailed { branch, .. } = run
                 && !o.reviews.contains_key(branch)
             {
                 let tree = crate::agents::worktree_path(&o.dir, branch);
@@ -1201,10 +1200,13 @@ impl Orion {
     }
 
     /// «Descartar»: borra el worktree y la rama de la subtarea `i` (aunque no esté fusionada: la
-    /// revisión dijo que no sirve) y la marca bloqueada, con lo que bloquea a las que dependen.
+    /// revisión o la comprobación dijeron que no sirve) y la marca bloqueada, con lo que bloquea
+    /// a las que dependen.
     fn discard(&mut self, ctx: &egui::Context, k: usize, i: usize) {
         let o = &self.orchestrate.list[k];
-        let Some(Run::Review { branch, .. }) = o.plan.get(i).map(|(_, run)| run) else {
+        let Some(Run::Review { branch, .. } | Run::CheckFailed { branch, .. }) =
+            o.plan.get(i).map(|(_, run)| run)
+        else {
             return;
         };
         let (repo, branch) = (o.dir.clone(), branch.clone());
@@ -1235,40 +1237,80 @@ impl Orion {
         }
     }
 
-    /// «Pedir cambios»: vuelve a lanzar el agente de la subtarea `i` en su misma pestaña, con
-    /// lo que pediste. Es un proceso nuevo (el anterior salió con /exit): no recuerda la
-    /// conversación, así que el prompt le cuenta qué rama revisar.
+    /// «Pedir cambios»: vuelve a lanzar el agente de la subtarea `i` con lo que pediste y, si no
+    /// pasó la comprobación, con el final de su salida. Va en su misma pestaña o, si ya no está,
+    /// en una nueva en su worktree. Es un proceso nuevo (el anterior salió con /exit): no recuerda
+    /// la conversación, así que el prompt le cuenta qué rama revisar.
     /// ponytail: solo PowerShell y zsh avisan cuándo termina; en cmd y WSL hay que «Marcar terminada».
     fn request_changes(&mut self, ctx: &egui::Context, k: usize, i: usize, message: &str) {
         let o = &self.orchestrate.list[k];
-        let Some((s, Run::Review { pane, branch, base })) = o.plan.get(i) else {
-            return;
+        let (s, pane, branch, base, failed) = match o.plan.get(i) {
+            Some((s, Run::Review { pane, branch, base })) => (s, *pane, branch, base, None),
+            Some((
+                s,
+                Run::CheckFailed {
+                    pane,
+                    branch,
+                    base,
+                    output,
+                },
+            )) => (s, *pane, branch, base, Some(output.clone())),
+            _ => return,
         };
-        let (pane, branch, base, repo) = (*pane, branch.clone(), base.clone(), o.dir.clone());
+        let (branch, base, repo) = (branch.clone(), base.clone(), o.dir.clone());
         let mut s = s.clone();
         s.start_here = String::new();
+        let mut asked = String::new();
+        if let Some(output) = failed {
+            let command = project_check(&repo).unwrap_or_default();
+            asked += &format!(
+                "La comprobación del proyecto ({command}) falló en tu rama con esta salida: {output}. \
+                 Corrígelo y vuelve a correrla antes del commit. "
+            );
+        }
+        if !message.is_empty() {
+            asked += &format!("Revisaron tu trabajo en esta rama y piden cambios: {message}. ");
+        }
         s.prompt = format!(
-            "Revisaron tu trabajo en esta rama y piden cambios: {message}. Ajusta lo que haga falta              y vuelve a hacer commit. La tarea original era: {}",
+            "{asked}Ajusta lo que haga falta y vuelve a hacer commit. La tarea original era: {}",
             s.prompt
         );
         let catalog = crate::orchestrator::catalog(&self.settings);
         let map = crate::project_map::find(&repo);
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.agent_run == Some(pane)) else {
-            self.show_toast(
-                "La pestaña de ese agente ya no está: descarta la subtarea o apruébala",
-            );
-            return;
+        let found = pane.and_then(|pane| {
+            let tab = self.tabs.iter_mut().find(|t| t.agent_run == Some(pane))?;
+            tab.panes_mut()?.get_mut(pane)?;
+            Some(tab)
+        });
+        let pane = match (found, pane) {
+            (Some(tab), Some(pane)) => {
+                let session = tab.panes_mut().and_then(|p| p.get_mut(pane)).unwrap();
+                let shell = &crate::pty::SHELLS[session.kind];
+                let command = agent_command(shell, &s, &catalog, map);
+                let input = crate::agents::launch_input(shell, None, &command);
+                session.write(input.as_bytes());
+                session.agent = Some(AgentWatch::new(0));
+                tab.agent_command = Some(command);
+                tab.started = Some(Instant::now());
+                pane
+            }
+            // Sin su pestaña (se cerró, u Orion se volvió a abrir): una nueva en su worktree.
+            _ => {
+                let path = crate::agents::worktree_path(&repo, &branch);
+                let command =
+                    |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog, map);
+                if !self.launch_agent(ctx, Some(path.clone()), &s.title, false, command) {
+                    self.show_toast("No pude abrir una pestaña para su agente");
+                    return;
+                }
+                let tab = &mut self.tabs[self.active];
+                (tab.repo, tab.worktree) = (Some(repo), Some(path));
+                tab.branch = Some(branch.clone());
+                tab.task = Some(s.title.clone());
+                tab.model = Some(view::display_name(&s.executor));
+                tab.agent_run.unwrap_or(tab.focus)
+            }
         };
-        let Some(session) = tab.panes_mut().and_then(|p| p.get_mut(pane)) else {
-            return;
-        };
-        let shell = &crate::pty::SHELLS[session.kind];
-        let command = agent_command(shell, &s, &catalog, map);
-        let input = crate::agents::launch_input(shell, None, &command);
-        session.write(input.as_bytes());
-        session.agent = Some(AgentWatch::new(0));
-        tab.agent_command = Some(command);
-        tab.started = Some(Instant::now());
         let o = &mut self.orchestrate.list[k];
         o.reviews.remove(&branch);
         o.committed.remove(&branch);
@@ -1382,7 +1424,7 @@ mod tests {
         // Bien y con commits: a revisión, y quien depende de ella sigue esperando.
         for code in [None, Some(0)] {
             let run = finish(code, true);
-            assert!(matches!(run, Run::Review { pane: 7, .. }));
+            assert!(matches!(run, Run::Review { pane: Some(7), .. }));
             assert_eq!(gate(&[("a", run.dep())]), Gate::Wait);
             assert!(!run.succeeded() && !run.can_retry());
         }
@@ -1404,21 +1446,16 @@ mod tests {
             true
         });
         assert_eq!(asked, Some(("abc".into(), "orion/a-1".into())));
-        // Se da por buena: ya no bloquea a las que dependen de ella.
-        assert_eq!(
-            run.dep(),
-            Dep::Done {
-                code: None,
-                commits: true
-            }
-        );
-        assert!(!run.can_retry());
+        // Ya no bloquea, pero tampoco se aprueba sola: pasa a revisión, sin pestaña conocida.
+        assert!(matches!(run, Run::Review { pane: None, .. }));
+        assert_eq!(gate(&[("a", run.dep())]), Gate::Wait);
+        assert!(!run.can_retry() && !run.succeeded());
     }
 
     #[test]
     fn a_failed_check_blocks_dependents_until_retried() {
         let mut run = Run::CheckFailed {
-            pane: 7,
+            pane: Some(7),
             branch: "orion/a-1".into(),
             base: "abc".into(),
             output: "error: boom".into(),
@@ -1432,14 +1469,59 @@ mod tests {
         // Reintentar con commits vuelve a «por revisar»; `start_check` lo pasa a «comprobando»
         // y, si pasa, otra vez a «por revisar», sin perder la pestaña de «Pedir cambios».
         run.retry(|_, _| true);
-        assert!(matches!(run, Run::Review { pane: 7, .. }));
+        assert!(matches!(run, Run::Review { pane: Some(7), .. }));
         // Mientras comprueba, las que dependen de ella esperan.
         let checking = Run::Checking {
-            pane: 7,
+            pane: Some(7),
             branch: "b".into(),
             base: "c".into(),
         };
         assert_eq!(gate(&[("a", checking.dep())]), Gate::Wait);
+    }
+
+    #[test]
+    fn a_reloaded_plan_forgets_tab_ids_it_cannot_trust() {
+        let subtask = Subtask {
+            title: "a".into(),
+            ..Subtask::default()
+        };
+        let (branch, base) = (String::from("orion/a-1"), String::from("abc"));
+        let plan = interrupted(vec![
+            (
+                subtask.clone(),
+                Run::Review {
+                    pane: Some(3),
+                    branch: branch.clone(),
+                    base: base.clone(),
+                },
+            ),
+            (
+                subtask.clone(),
+                Run::CheckFailed {
+                    pane: Some(4),
+                    branch: branch.clone(),
+                    base: base.clone(),
+                    output: "boom".into(),
+                },
+            ),
+            (
+                subtask,
+                Run::Checking {
+                    pane: Some(5),
+                    branch,
+                    base,
+                },
+            ),
+        ]);
+        // Al abrir Orion de nuevo el id 3 puede ser la pestaña de otro agente.
+        assert!(matches!(plan[0].1, Run::Review { pane: None, .. }));
+        assert!(matches!(plan[1].1, Run::CheckFailed { pane: None, .. }));
+        // Una comprobación cortada queda cerrada y, al reintentar, vuelve a revisión.
+        assert!(matches!(plan[2].1, Run::Closed { .. }));
+        // Un plan guardado antes de este cambio (con el id como número) se sigue leyendo.
+        let old = r#"{"Review":{"pane":7,"branch":"b","base":"c"}}"#;
+        let run: Run = serde_json::from_str(old).unwrap();
+        assert!(matches!(run, Run::Review { pane: Some(7), .. }));
     }
 
     #[test]
@@ -1458,13 +1540,7 @@ mod tests {
         };
         assert!(closed.can_retry());
         closed.retry(|_, _| true);
-        assert_eq!(
-            closed.dep(),
-            Dep::Done {
-                code: None,
-                commits: true
-            }
-        );
+        assert!(matches!(closed, Run::Review { pane: None, .. }));
 
         let mut blocked = Run::Blocked("«a» terminó sin hacer commit en su rama".into());
         assert!(blocked.can_retry());

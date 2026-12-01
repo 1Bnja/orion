@@ -316,9 +316,8 @@ fn instructions(
 ) -> String {
     let answer = schema.map_or_else(String::new, |s| {
         format!(
-            "Responde SOLO con un objeto JSON, sin texto ni bloques de código alrededor, que cumpla              este esquema:
-{s}
-"
+            "Responde SOLO con un objeto JSON, sin texto ni bloques de código alrededor, que cumpla \
+             este esquema:\n{s}\n"
         )
     });
     let models: Vec<String> = (executors.iter())
@@ -955,10 +954,7 @@ fn tail(text: &str, n: usize) -> String {
         .map(str::trim_end)
         .filter(|l| !l.is_empty())
         .collect();
-    lines[lines.len().saturating_sub(n)..].join(
-        "
-",
-    )
+    lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
 /// Si `branch` tiene commits que no están en `base`. Ante un error de git, no.
@@ -1581,17 +1577,7 @@ executor = "mi-agente --interactive {prompt}"
         assert_eq!(run_check(&dir, "echo ok"), Ok(()));
         let err = run_check(&dir, "echo uno && echo dos && exit 1").unwrap_err();
         assert!(err.contains("uno") && err.ends_with("dos"), "{err}");
-        assert_eq!(
-            tail(
-                "a
-
-b
-c
-", 2
-            ),
-            "b
-c"
-        );
+        assert_eq!(tail("a\n\nb\nc\n", 2), "b\nc");
     }
 
     #[test]
