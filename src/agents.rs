@@ -641,7 +641,7 @@ pub(crate) struct BranchSummary {
 }
 
 /// Resume la rama `branch` de un worktree: sus commits desde el merge-base con la rama del repo.
-/// ponytail: corre en el hilo de la ventana (git tarda poco); en ramas enormes convendría un hilo aparte.
+/// Es lento con ramas grandes: el orquestador lo llama desde un hilo.
 pub(crate) fn branch_summary(
     repo: &Path,
     worktree: &Path,

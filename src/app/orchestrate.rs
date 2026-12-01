@@ -242,13 +242,19 @@ pub(super) struct Orchestrate {
     /// La búsqueda de esos commits en camino, y cuándo se pidió la última.
     checking: Option<Receiver<Vec<String>>>,
     checked: Instant,
+    /// La subtarea cuyo worktree se está armando en un hilo, y por dónde llega.
+    starting: Option<(usize, Receiver<Result<Prepared, String>>)>,
     /// Desde cuándo trabaja el agente de cada panel. No se guarda: un plan recuperado no la tiene.
     since: HashMap<u64, Instant>,
     /// «Limpiar» pedido: lo que se va a hacer, a la espera de que confirmes.
     cleanup: Option<cleanup::Cleanup>,
     /// Los commits y el `diff --stat` de cada rama por revisar, por nombre de rama.
-    /// ponytail: se calculan una vez, en el hilo de la ventana (git tarda poco).
+    /// Se calculan una vez por rama, en un hilo (ver `summarizing`).
     reviews: HashMap<String, BranchSummary>,
+    /// Los resúmenes que se están armando en un hilo, por rama.
+    summarizing: HashMap<String, Receiver<BranchSummary>>,
+    /// «Integrar» en curso: su aviso llega por acá.
+    integrating: Option<Receiver<String>>,
     /// Las comprobaciones en curso, por rama: cada hilo manda su resultado por su canal.
     checks: HashMap<String, Receiver<Result<(), String>>>,
 }
@@ -273,9 +279,12 @@ impl Default for Orchestrate {
             committed: HashSet::new(),
             checking: None,
             checked: Instant::now(),
+            starting: None,
             since: HashMap::new(),
             cleanup: None,
             reviews: HashMap::new(),
+            summarizing: HashMap::new(),
+            integrating: None,
             checks: HashMap::new(),
         }
     }
@@ -334,7 +343,8 @@ fn stored_path() -> Option<PathBuf> {
 /// «Integrar»: fusiona las ramas del plan en `feat/<primera subtarea>`, por rondas y, dentro de
 /// cada una, en el orden del plan. Devuelve lo que hay que avisar.
 /// ponytail: el plan no guarda un nombre; se usa el título de su primera subtarea.
-fn integrate_plan(o: &Orchestrate) -> String {
+/// Corre en un hilo: son varias fusiones y con ramas grandes tardan.
+fn integrate_plan(o: &Orchestrate, ctx: &egui::Context) -> Receiver<String> {
     let subtasks: Vec<&Subtask> = o.plan.iter().map(|(s, _)| s).collect();
     let rounds = view::rounds(&subtasks);
     let mut order: Vec<usize> = (0..o.plan.len()).collect();
@@ -342,15 +352,25 @@ fn integrate_plan(o: &Orchestrate) -> String {
     let branches: Vec<String> = (order.iter())
         .filter_map(|&i| o.plan[i].1.branch().map(String::from))
         .collect();
-    let name = subtasks.first().map_or("plan", |s| s.title.as_str());
-    match crate::agents::integrate(&o.dir, name, &branches) {
-        Ok(branch) => format!(
-            "{} integradas en {branch}, que quedó activa. Falta correr la comprobación, \
-             hacer push y abrir el PR; después, «Limpiar».",
-            branches.len()
-        ),
-        Err(e) => format!("No pude integrar: {e}"),
-    }
+    let name = subtasks
+        .first()
+        .map_or("plan", |s| s.title.as_str())
+        .to_string();
+    let (tx, rx) = mpsc::channel();
+    let (dir, ctx) = (o.dir.clone(), ctx.clone());
+    std::thread::spawn(move || {
+        let text = match crate::agents::integrate(&dir, &name, &branches) {
+            Ok(branch) => format!(
+                "{} integradas en {branch}, que quedó activa. Falta correr la comprobación, \
+                 hacer push y abrir el PR; después, «Limpiar».",
+                branches.len()
+            ),
+            Err(e) => format!("No pude integrar: {e}"),
+        };
+        let _ = tx.send(text);
+        ctx.request_repaint();
+    });
+    rx
 }
 
 /// Un plan leído del disco: los agentes que estaban trabajando ya no tienen pestaña.
@@ -622,6 +642,7 @@ impl Orchestrate {
     /// abierta, lista para otra tarea. El archivo se pone al día al final del frame (`advance_plan`).
     fn forget(&mut self) {
         (self.plan, self.paused) = (Vec::new(), false);
+        self.starting = None;
         self.cleanup = None;
         (self.expanded, self.linking) = (None, None);
         self.set(Step::Writing);
@@ -847,10 +868,11 @@ impl Orion {
                 }
                 Intent::Forget => o.forget(),
                 Intent::Resume => o.paused = false,
-                Intent::Integrate => {
-                    let text = integrate_plan(o);
-                    self.show_toast(text);
+                Intent::Integrate if o.integrating.is_none() => {
+                    o.integrating = Some(integrate_plan(o, ctx));
+                    self.show_toast("Integrando las ramas del plan…");
                 }
+                Intent::Integrate => {} // ya hay una integración en curso
                 Intent::Clean => self.ask_clean_plan(),
                 Intent::CancelClean => o.cleanup = None,
                 Intent::ConfirmClean => self.clean_plan(ctx),
@@ -1001,6 +1023,7 @@ impl Orion {
         o.plan = subtasks.into_iter().map(|s| (s, Run::Waiting)).collect();
         o.paused = false;
         o.committed.clear();
+        o.starting = None;
         self.advance_plan(ctx);
     }
 
@@ -1011,7 +1034,18 @@ impl Orion {
         let many = self.orchestrate.list.len() > 1;
         let mut news = Vec::new();
         for k in 0..self.orchestrate.list.len() {
-            let mine = self.advance_one(ctx, k);
+            let mut mine = self.advance_one(ctx, k);
+            let o = &mut self.orchestrate.list[k];
+            if let Some(rx) = &o.integrating {
+                match rx.try_recv() {
+                    Ok(text) => {
+                        o.integrating = None;
+                        mine.push(text);
+                    }
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => o.integrating = None,
+                }
+            }
             if many && !mine.is_empty() {
                 // Con varios proyectos, el aviso dice de cuál es.
                 let name = folder_name(&self.orchestrate.list[k].dir);
@@ -1064,16 +1098,44 @@ impl Orion {
                             news.push(format!("«{title}» quedó bloqueada: {why}"));
                             Some(Run::Blocked(why))
                         }
+                        // Su worktree (crearlo, fusionar dependencias, copiar archivos) se arma en un
+                        // hilo: con varias a la vez eran segundos con la ventana congelada. De a una
+                        // por proyecto, para que dos `git worktree add` no se pisen.
                         Gate::Ready => {
-                            let (run, notice) = self.start_subtask(ctx, k, i, &branches);
-                            news.extend(notice);
-                            match &run {
-                                Run::Blocked(why) => {
-                                    news.push(format!("«{title}» no arrancó: {why}"))
+                            let o = &mut self.orchestrate.list[k];
+                            let done = match &o.starting {
+                                Some((j, rx)) if *j == i => match rx.try_recv() {
+                                    Ok(prepared) => Some(prepared),
+                                    Err(TryRecvError::Empty) => None,
+                                    Err(TryRecvError::Disconnected) => {
+                                        Some(Err("se cortó la preparación de su worktree".into()))
+                                    }
+                                },
+                                Some(_) => None,
+                                None => {
+                                    let (tx, rx) = mpsc::channel();
+                                    let (repo, ctx) = (o.dir.clone(), ctx.clone());
+                                    let name = title.clone();
+                                    std::thread::spawn(move || {
+                                        let _ = tx.send(prepare_worktree(&repo, &name, &branches));
+                                        ctx.request_repaint();
+                                    });
+                                    o.starting = Some((i, rx));
+                                    None
                                 }
-                                _ => launched.push(title),
-                            }
-                            Some(run)
+                            };
+                            done.map(|prepared| {
+                                self.orchestrate.list[k].starting = None;
+                                let (run, notice) = self.start_subtask(ctx, k, i, prepared);
+                                news.extend(notice);
+                                match &run {
+                                    Run::Blocked(why) => {
+                                        news.push(format!("«{title}» no arrancó: {why}"))
+                                    }
+                                    _ => launched.push(title),
+                                }
+                                run
+                            })
                         }
                     }
                 }
@@ -1096,13 +1158,38 @@ impl Orion {
             news.insert(0, text);
         }
         let o = &mut self.orchestrate.list[k];
+        // El resumen de cada rama por revisar (commits y `diff --stat`) se arma en un hilo. Si
+        // falla queda vacío: no se reintenta en cada frame.
         for (_, run) in &o.plan {
-            if let Run::Review { branch, .. } | Run::CheckFailed { branch, .. } = run
-                && !o.reviews.contains_key(branch)
-            {
-                let tree = crate::agents::worktree_path(&o.dir, branch);
-                if let Ok(summary) = crate::agents::branch_summary(&o.dir, &tree, branch) {
+            let (Run::Review { branch, .. } | Run::CheckFailed { branch, .. }) = run else {
+                continue;
+            };
+            if o.reviews.contains_key(branch) {
+                continue;
+            }
+            match o.summarizing.get(branch).map(Receiver::try_recv) {
+                Some(Err(TryRecvError::Empty)) => {}
+                Some(result) => {
+                    o.summarizing.remove(branch);
+                    let summary = result.unwrap_or_else(|_| BranchSummary {
+                        commits: Vec::new(),
+                        stat: String::new(),
+                        dirty: false,
+                    });
                     o.reviews.insert(branch.clone(), summary);
+                }
+                None => {
+                    let (tx, rx) = mpsc::channel();
+                    let (repo, branch, ctx) = (o.dir.clone(), branch.clone(), ctx.clone());
+                    let tree = crate::agents::worktree_path(&repo, &branch);
+                    o.summarizing.insert(branch.clone(), rx);
+                    std::thread::spawn(move || {
+                        let summary = crate::agents::branch_summary(&repo, &tree, &branch);
+                        if let Ok(summary) = summary {
+                            let _ = tx.send(summary);
+                        }
+                        ctx.request_repaint();
+                    });
                 }
             }
         }
@@ -1327,11 +1414,11 @@ impl Orion {
         ctx: &egui::Context,
         k: usize,
         i: usize,
-        branches: &[String],
+        prepared: Result<Prepared, String>,
     ) -> (Run, Option<String>) {
         let mut s = self.orchestrate.list[k].plan[i].0.clone();
         let repo = self.orchestrate.list[k].dir.clone();
-        let prepared = match prepare_worktree(&repo, &s.title, branches) {
+        let prepared = match prepared {
             Ok(ready) => ready,
             Err(e) => return (Run::Blocked(e), None),
         };

@@ -21,8 +21,10 @@ use std::time::Duration;
 
 /// Una vuelta del destello.
 const SWEEP: f32 = 1.6;
-/// Cada cuánto se repinta mientras el destello corre (30 fps: se ve fluido sin gastar de más).
-pub(super) const FRAME: Duration = Duration::from_millis(33);
+/// Cada cuánto se repinta mientras el destello corre. Repintar es rehacer la ventana entera
+/// (todas las terminales visibles) y con agentes trabajando dura horas: 12 fps alcanzan para
+/// un destello suave.
+pub(super) const FRAME: Duration = Duration::from_millis(80);
 /// Alto de la línea de arriba (quién, cómo, dónde) y de la de la tarea.
 const HEAD: f32 = 26.0;
 const TEXT: f32 = 18.0;

@@ -26,7 +26,7 @@ use std::time::Duration;
 
 pub(super) const WIDTH: f32 = 720.0;
 /// Cada cuánto se repinta mientras algo gira: la ventana entera, así que no al máximo.
-const SPINNER_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
+const SPINNER_FRAME: std::time::Duration = super::super::agentbar::FRAME;
 /// Una vuelta del destello que recorre el título de una subtarea en marcha.
 const SWEEP: f32 = 1.6;
 const PAD: i8 = 20;

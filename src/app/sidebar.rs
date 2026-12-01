@@ -494,8 +494,7 @@ impl Orion {
             let ring = theme().accent().gamma_multiply(0.35 * (1.0 - pulse));
             painter.circle_filled(dot, 4.0 + 4.0 * pulse, ring);
             painter.circle_filled(dot, 4.0, theme().accent());
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(50));
+            ui.ctx().request_repaint_after(agentbar::FRAME);
         } else {
             draw_status(painter, dot, session.and_then(|s| s.activity()));
         }

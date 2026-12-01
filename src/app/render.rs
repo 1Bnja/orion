@@ -37,7 +37,10 @@ use eframe::egui::text::ByteIndex;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::text::LayoutSection;
 use eframe::egui::text::TextFormat;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Medio ciclo de parpadeo (encendido o apagado), el mismo valor que usa Windows por defecto.
@@ -88,6 +91,19 @@ fn fit_gap(
     gap.min((spare / gaps as f32).floor()).max(0.0)
 }
 
+/// Las celdas de una fila de la pantalla (contando el scroll), sin copiar las demás como hace
+/// `visible_rows`. Para buscar de abajo hacia arriba se suele parar en las primeras filas.
+fn screen_row<T: alacritty_terminal::event::EventListener>(
+    term: &alacritty_terminal::Term<T>,
+    row: usize,
+) -> Vec<&Cell> {
+    use alacritty_terminal::grid::Dimensions;
+    let grid = term.grid();
+    let line = Line(row as i32 - grid.display_offset() as i32);
+    let cells = &grid[line];
+    (0..grid.columns()).map(|col| &cells[Column(col)]).collect()
+}
+
 /// ¿La celda no pinta nada? (un espacio sin fondo ni líneas).
 fn is_blank(cell: &Cell) -> bool {
     cell.c == ' '
@@ -109,6 +125,12 @@ fn glyph_fit(advance: f32, slot: f32) -> Option<(f32, f32)> {
     }
 }
 
+/// El ancho de cada glifo no ASCII ya medido, por fuente. Se vacía si cambia el estilo.
+pub(super) type GlyphWidths = HashMap<(u64, char), f32>;
+
+/// Las formas ya armadas de cada fila, por el hash de lo que muestra (ver `build_row`).
+pub(super) type PaintedRows = HashMap<u64, Arc<Vec<egui::Shape>>>;
+
 /// Un glifo que se dibuja aparte, en su propia columna.
 struct LooseGlyph {
     c: char,
@@ -127,6 +149,7 @@ struct LooseGlyph {
 /// dibujarlos aparte, achicados si no caben.
 fn push_cell(
     ctx: &egui::Context,
+    widths: &mut GlyphWidths,
     job: &mut LayoutJob,
     c: char,
     format: TextFormat,
@@ -137,7 +160,12 @@ fn push_cell(
     let fit = if c.is_ascii() {
         None
     } else {
-        let advance = ctx.fonts_mut(|fonts| fonts.glyph_width(&format.font_id, c));
+        // Medirlo toma el candado de las fuentes, y la interfaz de un agente tiene cientos de `─`.
+        // `FontId` no es `Eq` (lleva un f32): va su hash.
+        let mut font = DefaultHasher::new();
+        format.font_id.hash(&mut font);
+        let advance = *(widths.entry((font.finish(), c)))
+            .or_insert_with(|| ctx.fonts_mut(|fonts| fonts.glyph_width(&format.font_id, c)));
         glyph_fit(advance, cells as f32 * cell_w)
     };
     let Some((scale, dx)) = fit else {
@@ -157,6 +185,112 @@ fn push_cell(
         dx,
         scaled: scale < 1.0,
     })
+}
+
+/// Lo que cambia cómo se dibuja cualquier fila: si cambia, lo guardado ya no sirve.
+fn paint_style(settings: &FontSettings, ppp: f32, cell: egui::Vec2, text_dy: f32) -> u64 {
+    let mut h = DefaultHasher::new();
+    settings.family.hash(&mut h);
+    for f in [settings.size, ppp, cell.x, cell.y, text_dy] {
+        f.to_bits().hash(&mut h);
+    }
+    // El fondo del tema decide qué celdas pintan el suyo.
+    theme().bg.hash(&mut h);
+    h.finish()
+}
+
+/// La medida y las fuentes con que se arma una fila.
+struct RowStyle<'a> {
+    cell: egui::Vec2,
+    text_dy: f32,
+    font: &'a egui::FontId,
+    bold_font: &'a egui::FontId,
+}
+
+/// Las formas de una fila (fondos, bloques, texto y glifos sueltos) con su esquina en (0, 0).
+/// `colors` son el frente y el fondo de cada celda, ya resueltos (con la selección).
+fn build_row(
+    ctx: &egui::Context,
+    cells: &[&Cell],
+    colors: &[(egui::Color32, egui::Color32)],
+    style: RowStyle,
+    widths: &mut GlyphWidths,
+) -> Vec<egui::Shape> {
+    let RowStyle {
+        cell,
+        text_dy,
+        font,
+        bold_font,
+    } = style;
+    let ppp = ctx.pixels_per_point();
+    let mut shapes = Vec::new();
+    let mut text = LayoutJob::default();
+    let mut loose = Vec::new();
+    for (col, (c, &(fg, bg))) in cells.iter().zip(colors).enumerate() {
+        let width = if c.flags.contains(Flags::WIDE_CHAR) {
+            2
+        } else {
+            1
+        };
+        let min = egui::pos2(col as f32 * cell.x, 0.0);
+        let slot = egui::Rect::from_min_size(min, egui::vec2(width as f32 * cell.x, cell.y));
+        if bg != theme().bg {
+            shapes.push(egui::Shape::rect_filled(slot, 0.0, bg));
+        }
+        if is_spacer(c) {
+            continue;
+        }
+        let line = |on: bool| {
+            if on {
+                egui::Stroke::new(1.0, fg)
+            } else {
+                egui::Stroke::NONE
+            }
+        };
+        let format = TextFormat {
+            font_id: if c.flags.contains(Flags::BOLD) {
+                bold_font.clone()
+            } else {
+                font.clone()
+            },
+            color: fg,
+            italics: c.flags.contains(Flags::ITALIC),
+            // ponytail: los 5 tipos de subrayado (doble, ondulado…) se ven como uno simple.
+            underline: line(c.flags.intersects(Flags::ALL_UNDERLINES)),
+            strikethrough: line(c.flags.contains(Flags::STRIKEOUT)),
+            ..Default::default()
+        };
+        let blocks = block_rects(c.c, slot);
+        if !blocks.is_empty() {
+            for rect in blocks {
+                shapes.push(egui::Shape::rect_filled(rect.round_to_pixels(ppp), 0.0, fg));
+            }
+            for _ in 0..width {
+                push_char(&mut text, ' ', format.clone());
+            }
+            continue;
+        }
+        let glyph = push_cell(ctx, widths, &mut text, c.c, format, width, cell.x);
+        loose.extend(glyph.map(|glyph| (col, glyph)));
+    }
+    let galley = ctx.fonts_mut(|f| f.layout_job(text));
+    shapes.push(egui::Shape::galley(
+        egui::pos2(0.0, text_dy),
+        galley,
+        theme().fg,
+    ));
+    for (col, glyph) in loose {
+        let galley = ctx.fonts_mut(|f| f.layout_no_wrap(glyph.c.into(), glyph.font, glyph.color));
+        // El achicado se centra en la fila; el resto va a la altura del texto.
+        let dy = if glyph.scaled {
+            ((cell.y - galley.size().y) / 2.0).round()
+        } else {
+            text_dy
+        };
+        let pos = egui::pos2(col as f32 * cell.x + glyph.dx, dy);
+        shapes.push(egui::Shape::galley(pos, galley, glyph.color));
+    }
+    shapes
 }
 
 /// Qué fila hay en la altura `y`. El aire entre bloques cuenta como parte de la fila de arriba.
@@ -509,9 +643,10 @@ impl Session {
                 }
                 let offset = self.term.grid().display_offset();
                 let cursor_row = self.term.grid().cursor.point.line.0 + offset as i32;
-                let last_text = visible_rows(&self.term)
-                    .iter()
-                    .rposition(|cells| !cells.iter().all(|c| is_blank(c)));
+                let last_text = (0..rows).rev().find(|&row| {
+                    let cells = screen_row(&self.term, row);
+                    !cells.iter().all(|c| is_blank(c))
+                });
                 let last_cursor = usize::try_from(cursor_row).ok().filter(|&r| r < rows);
                 let last_used = last_text.max(last_cursor).unwrap_or(0);
                 let gap = fit_gap(
@@ -620,8 +755,8 @@ impl Session {
                     .and_then(|pos| {
                         let row = row_at(&tops, pos.y);
                         let col = ((pos.x - rect.min.x) / cell.x) as usize;
-                        let screen = visible_rows(&self.term);
-                        let cells = screen.get(row).filter(|c| col < c.len())?;
+                        let cells = screen_row(&self.term, row);
+                        let cells = Some(&cells).filter(|c| col < c.len())?;
                         let (cols, link) = crate::links::link_at(cells, col, self.cwd.as_deref())?;
                         Some((row, cols, link))
                     });
@@ -695,16 +830,32 @@ impl Session {
                     painter.rect_filled(bar, 1.5, status_color(status));
                 }
 
+                // Cada fila se arma una vez y se reusa mientras no cambie: lo que se dibuja depende
+                // solo de sus caracteres, sus colores ya resueltos, la selección y el estilo. Así un
+                // frame en que solo gira un spinner no rehace las otras filas. Las formas se guardan
+                // con la fila en (0, 0) y se mueven a su lugar; van por contenido, así que sirven
+                // también cuando la fila sube al hacer scroll.
+                let style = paint_style(settings, ppp, cell, text_dy);
+                // Cuando el atlas de glifos se llena, egui lo vacía y lo vuelve a armar: las filas
+                // guardadas apuntarían a glifos que ya no están ahí. Se nota en que se vació.
+                let fill = ui.ctx().fonts_mut(|f| f.font_atlas_fill_ratio());
+                let atlas_reset = fill < self.atlas_fill;
+                self.atlas_fill = fill;
+                if style != self.paint_style || atlas_reset {
+                    self.paint_style = style;
+                    self.painted_rows.clear();
+                    self.glyph_widths.clear();
+                }
+                let mut painted = HashMap::with_capacity(rows);
                 let screen = visible_rows(&self.term);
+                let mut resolved = Vec::new();
                 for (row, cells) in screen.iter().enumerate() {
                     if hidden[row] {
                         continue; // salida de un bloque colapsado
                     }
-                    // Cada fila se dibuja en su posición: fila * alto de celda + el aire de los bloques de arriba.
-                    let origin = egui::pos2(rect.min.x, tops[row]);
-                    let mut text = LayoutJob::default();
-                    let mut loose = Vec::new();
-
+                    resolved.clear();
+                    let mut key = DefaultHasher::new();
+                    style.hash(&mut key);
                     for (col, c) in cells.iter().enumerate() {
                         let (mut fg, mut bg) = cell_colors(c, colors);
                         let point = Point::new(Line(row as i32 - offset as i32), Column(col));
@@ -712,79 +863,38 @@ impl Session {
                             bg = theme().selection;
                             fg = readable(fg, bg);
                         }
-                        let width = if c.flags.contains(Flags::WIDE_CHAR) {
-                            2
-                        } else {
-                            1
-                        };
-                        if bg != theme().bg {
-                            let min = origin + egui::vec2(col as f32 * cell.x, 0.0);
-                            let size = egui::vec2(width as f32 * cell.x, cell.y);
-                            painter.rect_filled(egui::Rect::from_min_size(min, size), 0.0, bg);
-                        }
-                        if is_spacer(c) {
-                            continue;
-                        }
-                        let line = |on: bool| {
-                            if on {
-                                egui::Stroke::new(1.0, fg)
-                            } else {
-                                egui::Stroke::NONE
-                            }
-                        };
-                        let format = TextFormat {
-                            font_id: if c.flags.contains(Flags::BOLD) {
-                                bold_font.clone()
-                            } else {
-                                font.clone()
-                            },
-                            color: fg,
-                            italics: c.flags.contains(Flags::ITALIC),
-                            // ponytail: los 5 tipos de subrayado (doble, ondulado…) se ven como uno simple.
-                            underline: line(c.flags.intersects(Flags::ALL_UNDERLINES)),
-                            strikethrough: line(c.flags.contains(Flags::STRIKEOUT)),
-                            ..Default::default()
-                        };
-                        let min = origin + egui::vec2(col as f32 * cell.x, 0.0);
-                        let blocks = block_rects(
-                            c.c,
-                            egui::Rect::from_min_size(
-                                min,
-                                egui::vec2(width as f32 * cell.x, cell.y),
-                            ),
-                        );
-                        if !blocks.is_empty() {
-                            for rect in blocks {
-                                painter.rect_filled(
-                                    rect.round_to_pixels(painter.pixels_per_point()),
-                                    0.0,
-                                    fg,
-                                );
-                            }
-                            for _ in 0..width {
-                                push_char(&mut text, ' ', format.clone());
-                            }
-                            continue;
-                        }
-                        let glyph = push_cell(ui.ctx(), &mut text, c.c, format, width, cell.x);
-                        loose.extend(glyph.map(|glyph| (col, glyph)));
+                        (c.c, fg, bg, c.flags.bits()).hash(&mut key);
+                        resolved.push((fg, bg));
                     }
-
-                    let text_pos = origin + egui::vec2(0.0, text_dy);
-                    painter.galley(text_pos, painter.layout_job(text), theme().fg);
-                    for (col, glyph) in loose {
-                        let galley =
-                            painter.layout_no_wrap(glyph.c.into(), glyph.font, glyph.color);
-                        // El achicado se centra en la fila; el resto va a la altura del texto.
-                        let dy = if glyph.scaled {
-                            ((cell.y - galley.size().y) / 2.0).round()
-                        } else {
-                            text_dy
-                        };
-                        let pos = origin + egui::vec2(col as f32 * cell.x + glyph.dx, dy);
-                        painter.galley(pos, galley, glyph.color);
-                    }
+                    let key = key.finish();
+                    let shapes = match self.painted_rows.remove(&key) {
+                        Some(shapes) => shapes,
+                        None => match painted.get(&key) {
+                            Some(shapes) => Arc::clone(shapes),
+                            None => Arc::new(build_row(
+                                ui.ctx(),
+                                cells,
+                                &resolved,
+                                RowStyle {
+                                    cell,
+                                    text_dy,
+                                    font: &font,
+                                    bold_font: &bold_font,
+                                },
+                                &mut self.glyph_widths,
+                            )),
+                        },
+                    };
+                    // Cada fila va en su posición: fila * alto de celda + el aire de los bloques de arriba.
+                    let shift = egui::vec2(rect.min.x, tops[row]);
+                    painter.extend(shapes.iter().map(|shape| {
+                        let mut shape = shape.clone();
+                        shape.translate(shift);
+                        shape
+                    }));
+                    painted.insert(key, shapes);
                 }
+                self.painted_rows = painted;
                 if let Some((row, cols)) = underline {
                     let x = |c: usize| rect.min.x + c as f32 * cell.x;
                     let y = tops[row] + text_dy + text_height;
@@ -1016,7 +1126,15 @@ mod tests {
             let format = TextFormat::simple(font.clone(), egui::Color32::WHITE);
             let mut loose = 0;
             for (c, cells) in [('⏵', 1), ('漢', 2), ('😀', 2), ('a', 1)] {
-                let glyph = push_cell(ui.ctx(), &mut job, c, format.clone(), cells, cell_w);
+                let glyph = push_cell(
+                    ui.ctx(),
+                    &mut GlyphWidths::new(),
+                    &mut job,
+                    c,
+                    format.clone(),
+                    cells,
+                    cell_w,
+                );
                 loose += usize::from(glyph.is_some());
             }
             assert!(loose > 0); // alguno no mide lo que su hueco

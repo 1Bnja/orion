@@ -49,6 +49,14 @@ pub(super) struct Session {
     pub(super) context_block: Option<usize>,
     /// Bloque marcado al navegar con Ctrl+↑/↓ (se resalta y Ctrl+C copia su salida).
     pub(super) marked_block: Option<usize>,
+    /// Las filas ya armadas del último frame, para no rehacer las que no cambiaron.
+    pub(super) painted_rows: super::render::PaintedRows,
+    /// Con qué estilo se armaron (`render::paint_style`): si cambia, se tiran.
+    pub(super) paint_style: u64,
+    /// Cuán lleno estaba el atlas de glifos de egui: si baja, se vació y lo guardado no sirve.
+    pub(super) atlas_fill: f32,
+    /// Anchos de glifos no ASCII ya medidos.
+    pub(super) glyph_widths: super::render::GlyphWidths,
     /// Título que pone la shell (OSC 0). La integración pone el nombre de la carpeta actual.
     title: Rc<RefCell<Option<String>>>,
     /// Aviso pendiente ("Salida copiada"); la app lo toma y lo muestra.
@@ -111,9 +119,10 @@ fn asks(row: &str) -> bool {
 /// aguantan las pausas de un modelo entre una herramienta y la siguiente.
 const QUIET: Duration = Duration::from_secs(2);
 
-/// Tiempo máximo por frame para procesar salida de la shell. El resto queda para el próximo frame.
-/// A ~60 MB/s son unos 600 KB por frame: de sobra para cualquier uso normal.
-const OUTPUT_BUDGET: Duration = Duration::from_millis(10);
+/// Tiempo máximo por frame para procesar la salida de *todas* las shells juntas. El resto queda
+/// para el próximo frame. A ~60 MB/s son unos 600 KB por frame: de sobra para cualquier uso normal.
+/// Es uno solo y no uno por panel: con tres agentes escribiendo, tres topes eran 30 ms por frame.
+pub(super) const OUTPUT_BUDGET: Duration = Duration::from_millis(10);
 
 /// Próximo `id` de panel.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -164,6 +173,10 @@ impl Session {
             blocks: Blocks::default(),
             context_block: None,
             marked_block: None,
+            painted_rows: Default::default(),
+            paint_style: 0,
+            atlas_fill: 0.0,
+            glyph_widths: Default::default(),
             title,
             toast: None,
             kind,
@@ -201,7 +214,13 @@ impl Session {
     /// Procesa lo que la shell imprimió desde el último frame (sin bloquear).
     /// Con mucha salida (un `cat` de un archivo enorme) para a los `OUTPUT_BUDGET`:
     /// así la ventana se sigue dibujando y Ctrl+C llega. Devuelve true si quedó salida pendiente.
+    #[cfg(all(test, windows))] // lo usan los tests con una shell real, que son de Windows
     pub(super) fn process_output(&mut self) -> bool {
+        self.process_output_until(Instant::now() + OUTPUT_BUDGET)
+    }
+
+    /// Procesa la salida que llegó hasta `deadline`. Devuelve si quedó salida por procesar.
+    pub(super) fn process_output_until(&mut self, deadline: Instant) -> bool {
         let start = Instant::now();
         // try_recv no bloquea: si no hay nada (o el lector terminó), se sale del while.
         while let Ok(chunk) = self.rx.try_recv() {
@@ -237,7 +256,7 @@ impl Session {
             {
                 self.marked_block = None;
             }
-            if start.elapsed() > OUTPUT_BUDGET {
+            if Instant::now() >= deadline {
                 return true;
             }
         }
