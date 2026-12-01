@@ -379,6 +379,47 @@ pub fn diff(repo: &Path, id: &str, path: &str) -> Result<String, String> {
     )
 }
 
+/// Lo que cambia de `from` a `to` (dos commits, ramas o tags): sus archivos con sus líneas, como
+/// el detalle de un commit pero sin mensaje.
+pub fn compare(repo: &Path, from: &str, to: &str) -> Result<Details, String> {
+    let numstat = crate::agents::git(
+        repo,
+        &[
+            "diff",
+            "--numstat",
+            "--no-renames",
+            "-z",
+            "--end-of-options",
+            from,
+            to,
+            "--",
+        ],
+    )?;
+    Ok(Details {
+        message: String::new(),
+        files: parse_numstat(&numstat),
+    })
+}
+
+/// El diff de un archivo de `from` a `to`. `path` es relativo a la raíz del repo.
+pub fn compare_diff(repo: &Path, from: &str, to: &str, path: &str) -> Result<String, String> {
+    let path = format!(":(top,literal){path}");
+    crate::agents::git(
+        repo,
+        &[
+            "diff",
+            "--no-renames",
+            "--no-color",
+            "--no-ext-diff",
+            "--end-of-options",
+            from,
+            to,
+            "--",
+            &path,
+        ],
+    )
+}
+
 /// Un texto que cambia si cambian HEAD, alguna ref o el WIP; sirve para saber cuándo recargar.
 /// Se pide cada pocos segundos, así que son solo dos `git`, a la vez. `repo` es la raíz del repo.
 pub fn fingerprint(repo: &Path) -> Result<String, String> {
@@ -866,6 +907,35 @@ mod tests {
 
     fn head(repo: &Path) -> String {
         crate::agents::git(repo, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    #[test]
+    fn compare_da_los_archivos_y_el_diff_entre_dos_ramas() {
+        let (base, repo) = temp_repo("compare");
+        run(&repo, &["checkout", "-q", "-b", "agente"]);
+        add_commit(&repo, "nuevo.txt", "uno\ndos\n", "agrega");
+        add_commit(&repo, "raiz.txt", "raiz cambiada\n", "cambia");
+
+        let details = compare(&repo, "main", "agente").unwrap();
+        assert_eq!(details.message, "");
+        let files: Vec<(&str, Option<u32>, Option<u32>)> = (details.files.iter())
+            .map(|f| (f.path.as_str(), f.added, f.removed))
+            .collect();
+        assert_eq!(
+            files,
+            vec![
+                ("nuevo.txt", Some(2), Some(0)),
+                ("raiz.txt", Some(1), Some(1))
+            ]
+        );
+        let diff = compare_diff(&repo, "main", "agente", "raiz.txt").unwrap();
+        assert!(diff.contains("-raiz\n+raiz cambiada"), "{diff}");
+        // Al revés, lo agregado se ve quitado.
+        let back = compare_diff(&repo, "agente", "main", "nuevo.txt").unwrap();
+        assert!(back.contains("-uno"), "{back}");
+        assert!(compare(&repo, "main", "no-existe").is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

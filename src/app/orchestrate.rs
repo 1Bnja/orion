@@ -756,6 +756,39 @@ fn after_text(after: &[usize]) -> String {
 }
 
 impl Orion {
+    /// Las ramas de los planes en curso, por repo (`same_path_key`), con el logo del ejecutor de
+    /// su subtarea: el Grafo las muestra en «Agentes» con un botón a su tarjeta.
+    pub(super) fn plan_branches(&self) -> Vec<(String, HashMap<String, crate::logo::Logo>)> {
+        let catalog = crate::orchestrator::catalog(&self.settings);
+        let logo = |executor: &str| {
+            let command = catalog.iter().find(|e| e.id == executor);
+            // Fuera del catálogo, el ejecutor es un modelo de Claude (ver `agent_command`).
+            command.map_or(crate::logo::Logo::Claude, |e| {
+                crate::agents::logo_for(&e.command)
+            })
+        };
+        (self.orchestrate.list.iter())
+            .filter(|o| !o.plan.is_empty())
+            .map(|o| {
+                let branches = (o.plan.iter())
+                    .filter_map(|(s, run)| Some((run.branch()?.to_string(), logo(&s.executor))))
+                    .collect();
+                (same_path_key(&o.dir), branches)
+            })
+            .collect()
+    }
+
+    /// Abre el orquestador del plan en curso que tiene la rama `branch`.
+    pub(super) fn open_plan_of(&mut self, branch: &str) {
+        let has = |o: &Orchestrate| o.plan.iter().any(|(_, run)| run.branch() == Some(branch));
+        if let Some(dir) = (self.orchestrate.list.iter())
+            .find(|o| has(o))
+            .map(|o| o.dir.clone())
+        {
+            self.orchestrate.show(dir);
+        }
+    }
+
     /// Abre la ventana en el orquestador del repo de la pestaña actual (lo crea si no hay). Si la
     /// pestaña no está en un repo pero ya hay orquestadores, vuelve al último que se vio.
     pub(super) fn open_orchestrate(&mut self) {

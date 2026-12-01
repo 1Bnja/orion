@@ -1941,11 +1941,17 @@ impl eframe::App for Orion {
         }
         // Pestañas Grafo y Mapa de archivos: recoger lo que terminó, recargar la que vuelve a estar activa y vigilar el repo.
         let mut terminals = Vec::new();
+        let mut open_plan = None;
+        let plans = self.plan_branches();
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             match &mut tab.content {
                 Content::Graph(graph) => {
                     graph.poll(ctx, i == self.active);
                     terminals.extend(graph.take_terminal());
+                    open_plan = graph.take_open_plan().or(open_plan);
+                    let key = same_path_key(graph.repo());
+                    let mine = plans.iter().find(|(repo, _)| *repo == key);
+                    graph.set_plan_branches(mine.map(|(_, b)| b.clone()).unwrap_or_default());
                 }
                 Content::FileGraph(fg) => {
                     fg.poll(ctx, i == self.active);
@@ -1956,6 +1962,9 @@ impl eframe::App for Orion {
         // "Abrir una terminal aquí" en un worktree: igual que "Terminal en la carpeta del repo".
         for dir in terminals {
             self.launch_agent(ctx, Some(dir), "terminal", false, |_| String::new());
+        }
+        if let Some(branch) = open_plan {
+            self.open_plan_of(&branch);
         }
         self.watch_config(ctx);
         self.collect_alerts(ctx);

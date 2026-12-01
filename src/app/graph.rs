@@ -59,6 +59,32 @@ const GAP: f32 = 10.0;
 /// Colores ANSI para los carriles: sin negros, grises ni blancos (0, 7, 8 y 15).
 const LANE_COLORS: [usize; 12] = [4, 2, 5, 3, 6, 1, 12, 10, 13, 11, 14, 9];
 
+/// Qué se compara tras un clic en el commit `clicked`: con Ctrl, desde el que ya se comparaba
+/// (o, si no, desde el elegido) hasta él; sin Ctrl, o sobre el mismo commit, nada.
+fn compare_on_click(
+    command: bool,
+    comparing: Option<(String, String)>,
+    selected: Option<String>,
+    clicked: &str,
+) -> Option<(String, String)> {
+    if !command {
+        return None;
+    }
+    let from = comparing.map(|(from, _)| from).or(selected)?;
+    (from != clicked).then(|| (from, clicked.to_string()))
+}
+
+/// Si el asunto termina en «(#N)», como deja un squash merge de GitHub: el asunto sin eso y N.
+fn pr_suffix(subject: &str) -> Option<(&str, u32)> {
+    let rest = subject.trim_end().strip_suffix(')')?;
+    let (text, n) = rest.rsplit_once("(#")?;
+    let n: u32 = n
+        .parse()
+        .ok()
+        .filter(|_| n.bytes().all(|b| b.is_ascii_digit()))?;
+    Some((text.trim_end(), n))
+}
+
 /// El estado de la vista.
 pub(super) struct GraphView {
     /// El grafo que se ve: cada rama plegada ocupa una sola fila.
@@ -74,6 +100,12 @@ pub(super) struct GraphView {
     hidden: HashMap<String, Vec<Commit>>,
     /// Índice en `graph.commits`. Al recargar el grafo se vuelve a ubicar por id (ver `replace`).
     pub(super) selected: Option<usize>,
+    /// Dos commits que se comparan (desde, hasta), por hash: Ctrl+clic en un segundo commit o
+    /// «Comparar con la rama actual». Mientras haya, el detalle muestra su diff.
+    pub(super) compare: Option<(String, String)>,
+    /// La página del repo en GitHub: con ella, el «(#N)» de un squash merge es una insignia
+    /// que abre su PR.
+    pub(super) github: Option<String>,
     pub(super) filter: String,
     pub(super) show_remotes: bool,
     pub(super) show_tags: bool,
@@ -256,6 +288,8 @@ pub(super) struct Prefs {
     show_tags: bool,
     /// Las secciones abiertas del panel izquierdo.
     pub(super) sections: [bool; 5],
+    /// Si la sección «Agentes» está abierta.
+    pub(super) agents_open: bool,
     /// Anchos de los paneles de refs y de detalle.
     pub(super) left_w: f32,
     pub(super) right_w: f32,
@@ -269,6 +303,7 @@ impl Default for Prefs {
             show_remotes: true,
             show_tags: true,
             sections: [true, true, false, false, false],
+            agents_open: true,
             left_w: 210.0,
             right_w: 380.0,
         }
@@ -646,6 +681,8 @@ impl GraphView {
             hidden: HashMap::new(),
             graph,
             selected: None,
+            compare: None,
+            github: None,
             filter: String::new(),
             show_remotes: true,
             show_tags: true,
@@ -844,6 +881,7 @@ impl GraphView {
     /// Elige la fila `i` y, si no está a la vista, desplaza la lista hasta ella.
     fn go_to(&mut self, i: usize) {
         self.selected = Some(i);
+        self.compare = None;
         // El margen: las filas de las puntas pueden verse a medias.
         if i <= self.visible.start || i + 2 >= self.visible.end {
             self.scroll_to = Some(i);
@@ -991,11 +1029,24 @@ impl GraphView {
         with_initials: bool,
         actions: &mut Actions,
     ) -> Option<String> {
-        let selected = self.selected == Some(i);
+        // El commit desde el que se compara también se ve elegido.
+        let base =
+            (self.compare.as_ref()).is_some_and(|(from, _)| *from == self.graph.commits[i].id);
+        let selected = self.selected == Some(i) || base;
         let (rect, response) = selectable_row(ui, ROW, selected);
         // La punta de la rama que se pidió plegar o desplegar.
         let mut toggled = None;
         if response.clicked() {
+            // Ctrl+clic (Cmd en Mac) en otro commit: compara el elegido con este.
+            let command = ui.input(|i| i.modifiers.command);
+            self.compare = compare_on_click(
+                command,
+                self.compare.take(),
+                self.selected
+                    .and_then(|s| self.graph.commits.get(s))
+                    .map(|c| c.id.clone()),
+                &self.graph.commits[i].id,
+            );
             self.selected = Some(i);
             let id = &self.graph.commits[i].id;
             toggled = self.hidden.contains_key(id).then(|| id.clone());
@@ -1088,6 +1139,7 @@ impl GraphView {
             );
             if response.clicked() {
                 self.selected = Some(i);
+                self.compare = None;
             }
             if let Some(Target::Local(branch)) = label.target()
                 && response.double_clicked()
@@ -1175,13 +1227,57 @@ impl GraphView {
             t.fg
         };
         let font = FontId::proportional(13.0);
-        label(
-            &painter,
-            column(cols.message),
-            &commit.subject,
-            font,
-            subject,
-        );
+        let message = column(cols.message);
+        // Un squash merge termina en «(#N)»: en un repo de GitHub, eso va como insignia que abre
+        // el PR. En otro remoto, el texto queda tal cual.
+        let pr = self.github.as_ref().and_then(|github| {
+            let (text, n) = pr_suffix(&commit.subject)?;
+            Some((text, n, format!("{github}/pull/{n}")))
+        });
+        let text = pr
+            .as_ref()
+            .map_or(commit.subject.as_str(), |(text, ..)| text);
+        let mut text_rect = message;
+        if let Some((_, n, url)) = &pr {
+            let badge_font = FontId::proportional(11.5);
+            let badge_text = format!("#{n}");
+            let badge_w = painter
+                .layout_no_wrap(badge_text.clone(), badge_font.clone(), t.accent())
+                .size()
+                .x
+                + 10.0;
+            let text_w = (painter.layout_no_wrap(text.to_string(), font.clone(), subject))
+                .size()
+                .x;
+            // Pegada al texto; si el texto no cabe, al borde de la columna y el texto se corta.
+            let x = (message.min.x + text_w + 6.0).min(message.max.x - badge_w);
+            if x > message.min.x + 24.0 {
+                let badge = Rect::from_min_size(pos2(x, y - 9.0), vec2(badge_w, 18.0));
+                text_rect.max.x = x - 6.0;
+                let id = ui.make_persistent_id(("pr", i));
+                let response = ui.interact(badge.intersect(clip), id, Sense::click());
+                let fill = if response.hovered() {
+                    t.accent().gamma_multiply(0.30)
+                } else {
+                    t.accent().gamma_multiply(0.16)
+                };
+                painter.rect_filled(badge, 9.0, fill);
+                painter.text(
+                    badge.center(),
+                    Align2::CENTER_CENTER,
+                    badge_text,
+                    badge_font,
+                    t.accent(),
+                );
+                if response.clicked() {
+                    crate::links::open(crate::links::Link::Url(url.clone()));
+                }
+                let _ = response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("Abrir el PR #{n}\n{url}"));
+            }
+        }
+        label(&painter, text_rect, text, font, subject);
         if let Some(date) = cols.date {
             painter.with_clip_rect(column(date).intersect(clip)).text(
                 pos2(date.max, y),
@@ -1237,6 +1333,8 @@ const FINGERPRINT_UNFOCUSED: Duration = Duration::from_secs(15);
 struct Loaded {
     print: String,
     graph: Graph,
+    /// La página del repo en GitHub, para las insignias de PR; `None` si no es de GitHub.
+    github: Option<String>,
     refs: Refs,
     /// Estado, tracking y último asunto, para las acciones.
     state: graph_actions::State,
@@ -1249,13 +1347,16 @@ fn load_all(repo: &Path, branch: Option<&str>, limit: usize) -> Result<Loaded, S
     // El resto, a la vez.
     std::thread::scope(|s| {
         let refs = s.spawn(|| git_graph::refs(repo));
+        let github = s.spawn(|| crate::git_ops::github_url(repo));
         let state = s.spawn(|| graph_actions::load(repo));
         let graph = git_graph::load_rev(repo, branch, limit);
         // Sin refs o sin estado el grafo igual sirve.
         let (refs, state) = (git_graph::joined(refs), git_graph::joined(state));
+        let github = github.join().ok().flatten();
         graph.map(|graph| Loaded {
             print,
             graph,
+            github,
             refs: refs.unwrap_or_default(),
             state,
         })
@@ -1370,9 +1471,13 @@ impl GraphTab {
                     self.actions.set_state(loaded.state, &loaded.refs);
                     self.panels.refs = loaded.refs;
                     match &mut self.view {
-                        Some(view) => view.replace(loaded.graph),
+                        Some(view) => {
+                            view.replace(loaded.graph);
+                            view.github = loaded.github;
+                        }
                         None => {
                             let mut view = GraphView::new(loaded.graph);
+                            view.github = loaded.github;
                             view.refs_w = self.prefs.refs_w.clamp(REFS_MIN, REFS_MAX);
                             view.graph_w = self.prefs.graph_w.clamp(GRAPH_MIN, GRAPH_MAX);
                             view.show_remotes = self.prefs.show_remotes;
@@ -1424,6 +1529,21 @@ impl GraphTab {
     /// La carpeta donde se pidió abrir una terminal (menú de un worktree), si alguna.
     pub(super) fn take_terminal(&mut self) -> Option<PathBuf> {
         self.actions.terminal.take()
+    }
+
+    /// La rama cuya tarjeta del orquestador se pidió ver, si alguna.
+    pub(super) fn take_open_plan(&mut self) -> Option<String> {
+        self.panels.open_plan.take()
+    }
+
+    /// El repo que muestra.
+    pub(super) fn repo(&self) -> &Path {
+        &self.repo
+    }
+
+    /// Las ramas de los planes en curso en este repo, con el logo de su ejecutor.
+    pub(super) fn set_plan_branches(&mut self, plans: HashMap<String, crate::logo::Logo>) {
+        self.panels.plan_branches = plans;
     }
 
     /// La segunda línea de su fila en la barra lateral.
@@ -1480,6 +1600,7 @@ impl GraphTab {
             show_remotes: view.show_remotes,
             show_tags: view.show_tags,
             sections: self.panels.sections,
+            agents_open: self.panels.agents_open,
             left_w: self.panels.left_w,
             right_w: self.panels.right_w,
         };
@@ -1505,6 +1626,46 @@ impl GraphTab {
 pub(super) mod tests {
     use super::*;
     use eframe::egui::Shape;
+
+    #[test]
+    fn a_squash_merge_subject_gives_its_pr_number() {
+        assert_eq!(
+            pr_suffix("feat: grafo con agentes (#118)"),
+            Some(("feat: grafo con agentes", 118))
+        );
+        assert_eq!(pr_suffix("fix: algo (#7) "), Some(("fix: algo", 7)));
+        // Solo al final, y solo con un número.
+        for plain in [
+            "fix (#12) y más",
+            "nota (#abc)",
+            "nota (#)",
+            "nota (#+3)",
+            "(#9",
+        ] {
+            assert_eq!(pr_suffix(plain), None, "{plain}");
+        }
+    }
+
+    #[test]
+    fn ctrl_click_compares_from_the_chosen_commit() {
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        let a = Some("a".to_string());
+        // Sin Ctrl, un clic deja de comparar.
+        assert_eq!(
+            compare_on_click(false, pair("a", "b"), a.clone(), "c"),
+            None
+        );
+        // Con Ctrl, desde el elegido hasta el pulsado.
+        assert_eq!(compare_on_click(true, None, a.clone(), "b"), pair("a", "b"));
+        // Comparando, otro Ctrl+clic cambia solo el «hasta».
+        assert_eq!(
+            compare_on_click(true, pair("a", "b"), Some("b".into()), "c"),
+            pair("a", "c")
+        );
+        // Sobre el mismo commit, o sin ninguno elegido, no hay nada que comparar.
+        assert_eq!(compare_on_click(true, None, a, "a"), None);
+        assert_eq!(compare_on_click(true, None, None, "a"), None);
+    }
 
     /// Datos de ejemplo: `main` con una rama lateral que se fusiona.
     pub(in crate::app) fn sample() -> Graph {
