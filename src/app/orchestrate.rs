@@ -170,6 +170,8 @@ pub(super) struct Orchestrate {
     /// La búsqueda de esos commits en camino, y cuándo se pidió la última.
     checking: Option<Receiver<Vec<String>>>,
     checked: Instant,
+    /// La subtarea cuyo worktree se está armando en un hilo, y por dónde llega.
+    starting: Option<(usize, Receiver<Result<Prepared, String>>)>,
     /// Desde cuándo trabaja el agente de cada panel. No se guarda: un plan recuperado no la tiene.
     since: HashMap<u64, Instant>,
     /// «Limpiar» pedido: lo que se va a hacer, a la espera de que confirmes.
@@ -196,6 +198,7 @@ impl Default for Orchestrate {
             committed: HashSet::new(),
             checking: None,
             checked: Instant::now(),
+            starting: None,
             since: HashMap::new(),
             cleanup: None,
         }
@@ -517,6 +520,7 @@ impl Orchestrate {
     /// abierta, lista para otra tarea. El archivo se pone al día al final del frame (`advance_plan`).
     fn forget(&mut self) {
         (self.plan, self.paused) = (Vec::new(), false);
+        self.starting = None;
         self.cleanup = None;
         (self.expanded, self.linking) = (None, None);
         self.set(Step::Writing);
@@ -823,6 +827,7 @@ impl Orion {
         o.plan = subtasks.into_iter().map(|s| (s, Run::Waiting)).collect();
         o.paused = false;
         o.committed.clear();
+        o.starting = None;
         self.advance_plan(ctx);
     }
 
@@ -885,16 +890,44 @@ impl Orion {
                             news.push(format!("«{title}» quedó bloqueada: {why}"));
                             Some(Run::Blocked(why))
                         }
+                        // Su worktree (crearlo, fusionar dependencias, copiar archivos) se arma en un
+                        // hilo: con varias a la vez eran segundos con la ventana congelada. De a una
+                        // por proyecto, para que dos `git worktree add` no se pisen.
                         Gate::Ready => {
-                            let (run, notice) = self.start_subtask(ctx, k, i, &branches);
-                            news.extend(notice);
-                            match &run {
-                                Run::Blocked(why) => {
-                                    news.push(format!("«{title}» no arrancó: {why}"))
+                            let o = &mut self.orchestrate.list[k];
+                            let done = match &o.starting {
+                                Some((j, rx)) if *j == i => match rx.try_recv() {
+                                    Ok(prepared) => Some(prepared),
+                                    Err(TryRecvError::Empty) => None,
+                                    Err(TryRecvError::Disconnected) => {
+                                        Some(Err("se cortó la preparación de su worktree".into()))
+                                    }
+                                },
+                                Some(_) => None,
+                                None => {
+                                    let (tx, rx) = mpsc::channel();
+                                    let (repo, ctx) = (o.dir.clone(), ctx.clone());
+                                    let name = title.clone();
+                                    std::thread::spawn(move || {
+                                        let _ = tx.send(prepare_worktree(&repo, &name, &branches));
+                                        ctx.request_repaint();
+                                    });
+                                    o.starting = Some((i, rx));
+                                    None
                                 }
-                                _ => launched.push(title),
-                            }
-                            Some(run)
+                            };
+                            done.map(|prepared| {
+                                self.orchestrate.list[k].starting = None;
+                                let (run, notice) = self.start_subtask(ctx, k, i, prepared);
+                                news.extend(notice);
+                                match &run {
+                                    Run::Blocked(why) => {
+                                        news.push(format!("«{title}» no arrancó: {why}"))
+                                    }
+                                    _ => launched.push(title),
+                                }
+                                run
+                            })
                         }
                     }
                 }
@@ -1015,11 +1048,11 @@ impl Orion {
         ctx: &egui::Context,
         k: usize,
         i: usize,
-        branches: &[String],
+        prepared: Result<Prepared, String>,
     ) -> (Run, Option<String>) {
         let mut s = self.orchestrate.list[k].plan[i].0.clone();
         let repo = self.orchestrate.list[k].dir.clone();
-        let prepared = match prepare_worktree(&repo, &s.title, branches) {
+        let prepared = match prepared {
             Ok(ready) => ready,
             Err(e) => return (Run::Blocked(e), None),
         };

@@ -67,7 +67,7 @@ impl Tokens {
 pub(crate) type Tally = BTreeMap<(&'static str, String), Tokens>;
 
 /// Una respuesta de un modelo: cuándo (segundos desde 1970) y qué gastó.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Record {
     at: i64,
     tool: &'static str,
@@ -581,17 +581,88 @@ fn logs(dir: &Path, since: i64, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn claude_records(dir: &Path, since: i64) -> HashMap<String, Record> {
+/// Lo ya leído de cada sesión de Claude Code, para no releer el día entero cada `REFRESH`: Claude
+/// solo agrega líneas al final, así que de cada archivo se lee lo nuevo.
+#[derive(Default)]
+pub(crate) struct ClaudeCache {
+    files: HashMap<PathBuf, ClaudeFile>,
+}
+
+#[derive(Default)]
+struct ClaudeFile {
+    /// Hasta qué byte se leyó (siempre el fin de una línea completa).
+    read: u64,
+    /// La carpeta de `projects` a la que pertenece: el proyecto, por la ruta del repo.
+    folder: String,
+    /// Las respuestas, en el orden del archivo (la misma puede repetirse: cuenta la última).
+    records: Vec<(String, Record)>,
+}
+
+impl ClaudeFile {
+    /// Lee lo que se agregó desde la última vez. Si el archivo se achicó, lo relee entero.
+    fn catch_up(&mut self, path: &Path) {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return;
+        };
+        let len = file.metadata().map_or(0, |m| m.len());
+        if len < self.read {
+            (self.read, self.records) = (0, Vec::new());
+        }
+        if len == self.read || file.seek(SeekFrom::Start(self.read)).is_err() {
+            return;
+        }
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() {
+            return;
+        }
+        // Las líneas completas se leen ya. La última, sin salto de línea, solo si ya es un JSON
+        // entero: si está a medio escribir, se lee la próxima vez, completa.
+        let lines = bytes
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |end| end + 1);
+        let text = String::from_utf8_lossy(&bytes[..lines]);
+        self.records.extend(text.lines().filter_map(claude_line));
+        let tail = claude_line(&String::from_utf8_lossy(&bytes[lines..]));
+        let read = if tail.is_some() { bytes.len() } else { lines };
+        self.records.extend(tail);
+        self.read += read as u64;
+    }
+}
+
+/// Las respuestas de Claude Code en sesiones tocadas desde `since`, cada una con la carpeta de su
+/// proyecto. Lee solo lo nuevo de cada archivo (ver `ClaudeCache`) y olvida los que ya no cuentan.
+fn claude_records<'a>(
+    projects: &Path,
+    since: i64,
+    cache: &'a mut ClaudeCache,
+) -> HashMap<&'a str, (&'a str, &'a Record)> {
     let mut files = Vec::new();
-    logs(dir, since, &mut files);
+    logs(projects, since, &mut files);
     files.sort();
+    cache.files.retain(|path, _| files.contains(path));
+    for path in &files {
+        let entry = cache
+            .files
+            .entry(path.clone())
+            .or_insert_with(|| ClaudeFile {
+                folder: (path.strip_prefix(projects).ok())
+                    .and_then(|rel| rel.components().next())
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                ..ClaudeFile::default()
+            });
+        entry.catch_up(path);
+    }
     let mut records = HashMap::new();
-    for file in files {
-        let Ok(bytes) = std::fs::read(file) else {
+    for path in &files {
+        let Some(file) = cache.files.get(path) else {
             continue;
         };
-        let text = String::from_utf8_lossy(&bytes);
-        records.extend(text.lines().filter_map(claude_line));
+        for (id, record) in &file.records {
+            records.insert(id.as_str(), (file.folder.as_str(), record));
+        }
     }
     records
 }
@@ -631,7 +702,12 @@ fn path_key(path: &str) -> String {
 
 /// `agents` son los worktrees a mirar y desde cuándo cuenta cada uno; `midnight`, el comienzo
 /// de hoy.
-fn scan(homes: &Homes, agents: &[(PathBuf, i64)], midnight: i64) -> Report {
+fn scan(
+    homes: &Homes,
+    agents: &[(PathBuf, i64)],
+    midnight: i64,
+    cache: &mut ClaudeCache,
+) -> Report {
     let projects = homes.claude.join("projects");
     let oldest = agents.iter().map(|a| a.1).fold(midnight, i64::min);
     let mut files = Vec::new();
@@ -641,16 +717,20 @@ fn scan(homes: &Homes, agents: &[(PathBuf, i64)], midnight: i64) -> Report {
         .map(|bytes| codex_session(&String::from_utf8_lossy(&bytes)))
         .collect();
 
-    let claude = claude_records(&projects, midnight);
-    let all = claude.values().chain(codex.iter().flat_map(|s| &s.1));
+    // Una sola lectura para el total del día y para cada agente: se separan por carpeta.
+    let claude = claude_records(&projects, oldest, cache);
+    let all = (claude.values().map(|&(_, r)| r)).chain(codex.iter().flat_map(|s| &s.1));
     let today = tally(all, midnight);
 
     let agents = (agents.iter())
         .map(|(dir, since)| {
-            let own = claude_records(&projects.join(project_folder(dir)), *since);
+            let folder = project_folder(dir);
+            let own = (claude.values())
+                .filter(|&&(f, _)| f == folder)
+                .map(|&(_, r)| r);
             let key = path_key(&dir.to_string_lossy());
             let sessions = codex.iter().filter(|(cwd, _)| path_key(cwd) == key);
-            let records = own.values().chain(sessions.flat_map(|s| &s.1));
+            let records = own.chain(sessions.flat_map(|s| &s.1));
             (dir.clone(), tally(records, *since))
         })
         .collect();
@@ -703,6 +783,8 @@ pub(crate) struct Monitor {
     asked: Option<Instant>,
     /// Los worktrees de la última lectura pedida.
     dirs: Vec<PathBuf>,
+    /// Lo ya leído de las sesiones de Claude Code: cada lectura sigue desde ahí.
+    claude: std::sync::Arc<std::sync::Mutex<ClaudeCache>>,
 }
 
 impl Monitor {
@@ -739,7 +821,7 @@ impl Monitor {
         let Some(homes) = Homes::find() else { return };
         (self.asked, self.dirs) = (Some(Instant::now()), dirs.clone());
         let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
+        let (ctx, claude) = (ctx.clone(), self.claude.clone());
         std::thread::spawn(move || {
             // Un worktree que reusa el nombre de uno borrado no hereda su consumo: solo cuenta
             // lo posterior a la creación de su carpeta.
@@ -752,7 +834,8 @@ impl Monitor {
                 .collect();
             let now = seconds(SystemTime::now());
             let (day, midnight) = local_day(now);
-            let mut report = scan(&homes, &agents, midnight);
+            let mut cache = claude.lock().unwrap_or_else(|e| e.into_inner());
+            let mut report = scan(&homes, &agents, midnight, &mut cache);
             report.day = day;
             let _ = tx.send(report);
             ctx.request_repaint();
@@ -802,6 +885,38 @@ mod tests {
     }
 
     #[test]
+    fn a_session_is_read_only_from_where_it_left_off() {
+        let root = std::env::temp_dir().join(format!("orion-usage-inc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let projects = root.join("projects");
+        let dir = projects.join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("1.jsonl");
+        let at = "2026-11-29T10:00:00Z";
+        let output = |cache: &mut ClaudeCache| -> u64 {
+            let records = claude_records(&projects, 0, cache);
+            records.values().map(|(_, r)| r.tokens.output).sum()
+        };
+        let mut cache = ClaudeCache::default();
+        // Una línea entera y otra a medio escribir: la segunda espera.
+        let half = claude("b", at, 20);
+        std::fs::write(&file, format!("{}\n{}", claude("a", at, 1), &half[..10])).unwrap();
+        assert_eq!(output(&mut cache), 1);
+        // Se completa y llega otra; la primera no se vuelve a leer (ni a contar dos veces).
+        std::fs::write(
+            &file,
+            format!("{}\n{half}\n{}\n", claude("a", at, 1), claude("c", at, 300)),
+        )
+        .unwrap();
+        assert_eq!(output(&mut cache), 321);
+        assert_eq!(cache.files[&file].folder, "p");
+        // Si el archivo se achica (se reescribió), se relee desde el principio.
+        std::fs::write(&file, format!("{}\n", claude("d", at, 7))).unwrap();
+        assert_eq!(output(&mut cache), 7);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn each_worktree_gets_its_own_usage_since_it_was_created() {
         let root = std::env::temp_dir().join(format!("orion-usage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -833,7 +948,8 @@ mod tests {
         std::fs::write(sessions.join("r.jsonl"), CODEX_LOG).unwrap();
 
         let day = epoch("2026-11-29T00:00:00Z").unwrap();
-        let report = scan(&homes, &[(wt.clone(), day)], day);
+        let mut cache = ClaudeCache::default();
+        let report = scan(&homes, &[(wt.clone(), day)], day, &mut cache);
         std::fs::remove_dir_all(&root).unwrap();
 
         let key = (CLAUDE, "claude-opus-5-5".to_string());

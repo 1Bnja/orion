@@ -417,6 +417,10 @@ pub(crate) struct Orion {
     toast: Option<(String, Instant)>,
     /// La limpieza de worktrees en curso: avisa su resumen al terminar.
     cleaning: Option<Receiver<String>>,
+    /// Por qué panel empieza a procesar salida este frame (ver `OUTPUT_BUDGET`).
+    output_turn: usize,
+    /// Pestañas de agente que esperan a que su worktree termine de crearse.
+    worktree_jobs: Vec<WorktreeJob>,
     /// Último título que le pusimos a la ventana (para cambiarlo solo cuando hace falta).
     window_title: String,
     /// Fecha de config.toml la última vez que lo miramos, y cuándo fue eso.
@@ -550,6 +554,14 @@ enum Action {
     Merge(usize),
     /// Borrar el worktree y la rama de esa pestaña, y cerrarla.
     Discard(usize),
+}
+
+/// Un agente esperando su worktree: su panel, por dónde llega la carpeta, y qué lanzar ahí.
+struct WorktreeJob {
+    pane: u64,
+    rx: Receiver<Result<PathBuf, String>>,
+    name: String,
+    command: String,
 }
 
 /// Un agente que se puede elegir para un proyecto: uno de los que Orion detecta solo, o un
@@ -709,6 +721,8 @@ impl Orion {
             sidebar_hidden: false,
             toast: None,
             cleaning: None,
+            output_turn: 0,
+            worktree_jobs: Vec::new(),
             window_title: String::new(),
             config_modified: config_modified(),
             config_checked: Instant::now(),
@@ -867,21 +881,26 @@ impl Orion {
         let repo = cwd
             .as_deref()
             .and_then(|d| crate::agents::repo_root(d).ok());
-        let mut dir = cwd;
-        if worktree {
-            let Some(cwd) = dir else {
+        // El worktree se crea en un hilo (`git worktree add` y copiar lo de `.worktreeinclude`
+        // tardan): la pestaña se abre ya en el repo y el agente se escribe cuando esté listo.
+        let pending = match (worktree, &cwd, &repo) {
+            (false, ..) => None,
+            (true, Some(cwd), Some(_)) => {
+                let (tx, rx) = mpsc::channel();
+                let (cwd, name, ctx) = (cwd.clone(), name.to_string(), ctx.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::agents::create_worktree(&cwd, &name, None));
+                    ctx.request_repaint();
+                });
+                Some(rx)
+            }
+            (true, ..) => {
                 let tip = "abre el agente desde una pestaña de PowerShell dentro del repo";
                 self.show_toast(format!("No sé en qué repo estás: {tip}"));
                 return false;
-            };
-            match crate::agents::create_worktree(&cwd, name, None) {
-                Ok(path) => dir = Some(path),
-                Err(e) => {
-                    self.show_toast(format!("No pude crear el worktree: {e}"));
-                    return false;
-                }
             }
-        }
+        };
+        let dir = cwd;
         let tabs = self.tabs.len();
         self.new_tab(ctx, None);
         if self.tabs.len() == tabs {
@@ -894,6 +913,16 @@ impl Orion {
         };
         let shell = &crate::pty::SHELLS[session.kind];
         let command = command(shell);
+        if let Some(rx) = pending {
+            let job = WorktreeJob {
+                pane: session.id,
+                rx,
+                name: name.to_string(),
+                command,
+            };
+            self.worktree_jobs.push(job);
+            return true;
+        }
         let input = crate::agents::launch_input(shell, dir.as_deref(), &command);
         session.write(input.as_bytes());
         // Una terminal sola (sin comando) no es un agente. Con carpeta, `launch_input` escribe
@@ -904,14 +933,54 @@ impl Orion {
         }
         tab.agent = agent.then(|| name.to_string());
         tab.agent_command = agent.then_some(command);
-        tab.worktree = if worktree { dir.clone() } else { None };
-        tab.branch = tab
-            .worktree
-            .as_deref()
-            .and_then(crate::agents::worktree_branch);
         tab.started = agent.then(Instant::now);
         tab.agent_run = agent.then_some(tab.focus);
         true
+    }
+
+    /// Los worktrees que terminaron de crearse: su pestaña entra y lanza el agente. Si falló, la
+    /// pestaña queda como una terminal en el repo y se avisa.
+    fn finish_worktrees(&mut self) {
+        let mut i = 0;
+        while i < self.worktree_jobs.len() {
+            let result = match self.worktree_jobs[i].rx.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    i += 1;
+                    continue;
+                }
+                Ok(result) => result,
+                Err(TryRecvError::Disconnected) => Err("se cortó al crearlo".into()),
+            };
+            let job = self.worktree_jobs.swap_remove(i);
+            let path = match result {
+                Ok(path) => path,
+                Err(e) => {
+                    self.show_toast(format!("No pude crear el worktree: {e}"));
+                    continue;
+                }
+            };
+            let found = (self.tabs.iter_mut())
+                .find(|t| t.panes().is_some_and(|p| p.get(job.pane).is_some()));
+            let Some(tab) = found else {
+                continue; // cerraste la pestaña mientras tanto; el worktree queda para «Limpiar»
+            };
+            let Some(session) = tab.panes_mut().and_then(|p| p.get_mut(job.pane)) else {
+                continue;
+            };
+            let shell = &crate::pty::SHELLS[session.kind];
+            let input = crate::agents::launch_input(shell, Some(&path), &job.command);
+            session.write(input.as_bytes());
+            let agent = !job.command.is_empty();
+            if agent {
+                session.agent = Some(AgentWatch::new(1)); // antes va el `cd`
+            }
+            tab.agent = agent.then_some(job.name);
+            tab.agent_command = agent.then_some(job.command);
+            tab.branch = crate::agents::worktree_branch(&path);
+            tab.worktree = Some(path);
+            tab.started = agent.then(Instant::now);
+            tab.agent_run = agent.then_some(job.pane);
+        }
     }
 
     /// Si ya hay una pestaña abierta en ese repo.
@@ -1784,13 +1853,21 @@ impl eframe::App for Orion {
             return;
         }
         // Todos los paneles de todas las pestañas: los de atrás siguen recibiendo su salida.
+        // Un solo tope para todos; cada frame empieza por otro panel, así ninguno se queda atrás.
+        // Cada panel procesa al menos un trozo aunque el tope ya se haya ido.
         let mut pending = false;
         let mut copied = None;
-        for tab in &mut self.tabs {
-            for session in tab.panes_mut().into_iter().flat_map(Split::leaves_mut) {
-                pending |= session.process_output();
-                copied = session.take_copied().or(copied);
-            }
+        let deadline = Instant::now() + session::OUTPUT_BUDGET;
+        let mut sessions: Vec<&mut Session> = (self.tabs.iter_mut())
+            .flat_map(|tab| tab.panes_mut().into_iter().flat_map(Split::leaves_mut))
+            .collect();
+        if !sessions.is_empty() {
+            self.output_turn = (self.output_turn + 1) % sessions.len();
+            sessions.rotate_left(self.output_turn);
+        }
+        for session in sessions {
+            pending |= session.process_output_until(deadline);
+            copied = session.take_copied().or(copied);
         }
         // Un programa copió algo (OSC 52, ej. "copiar respuesta" en un agente): al portapapeles.
         if let Some(text) = copied {
@@ -2020,6 +2097,7 @@ impl eframe::App for Orion {
             self.launch_plan(&ctx, k, subtasks);
         }
         self.advance_plan(&ctx);
+        self.finish_worktrees();
         if let Some((dir, choices, worktree)) = self.project_window(&ctx) {
             for choice in choices {
                 self.launch_project(&ctx, dir.clone(), choice, worktree);
