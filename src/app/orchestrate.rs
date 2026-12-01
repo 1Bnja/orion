@@ -2,7 +2,8 @@
 //! revisas y editas las subtareas, sus modelos y sus dependencias, y con un clic se abre una pestaña
 //! de agente por cada una.
 //! Las que dependen de otras (`after`) esperan: arrancan, desde las ramas de aquellas, cuando sus
-//! agentes terminan (los cierras con /exit después de revisar) y dejaron commits.
+//! agentes terminan (los cierras con /exit) y dejaron commits, y tú los apruebas: la tarjeta pasa
+//! a «Por revisar» con sus commits y su `diff --stat`, y puedes aprobar, pedir cambios o descartar.
 //! Hay un orquestador por proyecto (repo raíz), cada uno con su tarea, su planificación y su plan;
 //! todos avanzan en cada frame aunque la ventana muestre uno solo, y arriba de ella una pestaña
 //! por proyecto deja cambiar de uno a otro.
@@ -13,7 +14,8 @@ mod graph;
 mod view;
 
 use super::overlay;
-use super::{AgentStatus, Orion, Tab, folder_name, same_path_key};
+use super::{AgentStatus, AgentWatch, Orion, Tab, folder_name, same_path_key};
+use crate::agents::BranchSummary;
 use crate::file_graph::FileGraph;
 use crate::orchestrator::{
     Dep, Gate, MAX_SUBTASKS, PLANNERS, Planner, Prepared, Subtask, add_subtask, agent_command,
@@ -58,6 +60,13 @@ enum Run {
         code: Option<i32>,
         commits: bool,
     },
+    /// Su agente terminó bien y dejó commits, pero nadie revisó su trabajo: las que dependen de
+    /// ella esperan a «Aprobar». `pane` es su pestaña, para «Pedir cambios».
+    Review {
+        pane: u64,
+        branch: String,
+        base: String,
+    },
     /// Se cerró su pestaña antes de que el agente terminara.
     Closed { branch: String, base: String },
     /// No arrancó, y por qué.
@@ -67,10 +76,24 @@ enum Run {
 impl Run {
     fn dep(&self) -> Dep {
         match self {
-            Run::Waiting | Run::Working { .. } => Dep::Pending,
+            Run::Waiting | Run::Working { .. } | Run::Review { .. } => Dep::Pending,
             &Run::Done { code, commits, .. } => Dep::Done { code, commits },
             Run::Closed { .. } => Dep::Closed,
             Run::Blocked(_) => Dep::Blocked,
+        }
+    }
+
+    /// Terminó su agente: a revisión si salió bien y dejó commits, si no `Done` (que bloquea).
+    fn finished(pane: u64, branch: String, base: String, code: Option<i32>, commits: bool) -> Run {
+        if matches!(code, Some(0) | None) && commits {
+            Run::Review { pane, branch, base }
+        } else {
+            Run::Done {
+                branch,
+                base,
+                code,
+                commits,
+            }
         }
     }
 
@@ -85,7 +108,7 @@ impl Run {
         match self {
             Run::Blocked(_) | Run::Closed { .. } => true,
             Run::Done { .. } => matches!(gate(&[("", self.dep())]), Gate::Blocked(_)),
-            Run::Waiting | Run::Working { .. } => false,
+            Run::Waiting | Run::Working { .. } | Run::Review { .. } => false,
         }
     }
 
@@ -106,16 +129,17 @@ impl Run {
                     commits,
                 };
             }
-            Run::Waiting | Run::Working { .. } => {}
+            Run::Waiting | Run::Working { .. } | Run::Review { .. } => {}
         }
     }
 
     /// La rama de su worktree, si llegó a arrancar.
     fn branch(&self) -> Option<&str> {
         match self {
-            Run::Working { branch, .. } | Run::Done { branch, .. } | Run::Closed { branch, .. } => {
-                Some(branch)
-            }
+            Run::Working { branch, .. }
+            | Run::Review { branch, .. }
+            | Run::Done { branch, .. }
+            | Run::Closed { branch, .. } => Some(branch),
             Run::Waiting | Run::Blocked(_) => None,
         }
     }
@@ -125,6 +149,7 @@ impl Run {
         match self {
             Run::Waiting => ("esperando".into(), false),
             Run::Working { .. } => ("trabajando".into(), false),
+            Run::Review { .. } => ("por revisar".into(), false),
             Run::Blocked(why) => (format!("bloqueada: {why}"), true),
             // Terminó o se cerró: el mismo motivo que verían las que dependen de ella.
             finished => match gate(&[(title, finished.dep())]) {
@@ -174,6 +199,9 @@ pub(super) struct Orchestrate {
     since: HashMap<u64, Instant>,
     /// «Limpiar» pedido: lo que se va a hacer, a la espera de que confirmes.
     cleanup: Option<cleanup::Cleanup>,
+    /// Los commits y el `diff --stat` de cada rama por revisar, por nombre de rama.
+    /// ponytail: se calculan una vez, en el hilo de la ventana (git tarda poco).
+    reviews: HashMap<String, BranchSummary>,
 }
 
 impl Default for Orchestrate {
@@ -198,6 +226,7 @@ impl Default for Orchestrate {
             checked: Instant::now(),
             since: HashMap::new(),
             cleanup: None,
+            reviews: HashMap::new(),
         }
     }
 }
@@ -712,16 +741,11 @@ impl Orion {
                 | Intent::Link(..)) => o.edit(edit),
                 Intent::Finish(i) => {
                     if let Some((_, run)) = o.plan.get_mut(i)
-                        && let Run::Working { branch, base, .. } = run
+                        && let Run::Working { pane, branch, base } = run
                     {
                         let commits = has_commits(&o.dir, base, branch);
                         let (branch, base) = (std::mem::take(branch), std::mem::take(base));
-                        *run = Run::Done {
-                            branch,
-                            base,
-                            code: None,
-                            commits,
-                        };
+                        *run = Run::finished(*pane, branch, base, None, commits);
                     }
                 }
                 Intent::Retry(i) => {
@@ -738,6 +762,21 @@ impl Orion {
                         }
                     }
                 }
+                Intent::Approve(i) => {
+                    if let Some((_, run)) = o.plan.get_mut(i)
+                        && let Run::Review { branch, base, .. } = run
+                    {
+                        let (branch, base) = (std::mem::take(branch), std::mem::take(base));
+                        *run = Run::Done {
+                            branch,
+                            base,
+                            code: None,
+                            commits: true,
+                        };
+                    }
+                }
+                Intent::Discard(i) => self.discard(ctx, k, i),
+                Intent::Changes(i, message) => self.request_changes(ctx, k, i, &message),
                 Intent::Reveal(pane) => {
                     let found = self.tabs.iter().position(|t| t.agent_run == Some(pane));
                     if let Some(tab) = found {
@@ -915,6 +954,16 @@ impl Orion {
             news.insert(0, text);
         }
         let o = &mut self.orchestrate.list[k];
+        for (_, run) in &o.plan {
+            if let Run::Review { branch, .. } = run
+                && !o.reviews.contains_key(branch)
+            {
+                let tree = crate::agents::worktree_path(&o.dir, branch);
+                if let Ok(summary) = crate::agents::branch_summary(&o.dir, &tree, branch) {
+                    o.reviews.insert(branch.clone(), summary);
+                }
+            }
+        }
         o.since.retain(|id, _| {
             (o.plan.iter()).any(|(_, run)| matches!(run, Run::Working { pane, .. } if pane == id))
         });
@@ -979,12 +1028,13 @@ impl Orion {
                 branch: branch.to_string(),
                 base: base.to_string(),
             }),
-            Some(AgentStatus::Done(code)) => Some(Run::Done {
-                branch: branch.to_string(),
-                base: base.to_string(),
+            Some(AgentStatus::Done(code)) => Some(Run::finished(
+                pane,
+                branch.to_string(),
+                base.to_string(),
                 code,
-                commits: has_commits(dir, base, branch),
-            }),
+                has_commits(dir, base, branch),
+            )),
             Some(_) => None,
         }
     }
@@ -1005,6 +1055,83 @@ impl Orion {
                 Some((pane, super::last_row(session)?))
             })
             .collect()
+    }
+
+    /// «Descartar»: borra el worktree y la rama de la subtarea `i` (aunque no esté fusionada: la
+    /// revisión dijo que no sirve) y la marca bloqueada, con lo que bloquea a las que dependen.
+    fn discard(&mut self, ctx: &egui::Context, k: usize, i: usize) {
+        let o = &self.orchestrate.list[k];
+        let Some(Run::Review { branch, .. }) = o.plan.get(i).map(|(_, run)| run) else {
+            return;
+        };
+        let (repo, branch) = (o.dir.clone(), branch.clone());
+        let tree = crate::agents::worktree_path(&repo, &branch);
+        // Una pestaña con la shell dentro del worktree lo dejaría bloqueado (sobre todo en Windows).
+        let key = same_path_key(&tree);
+        let inside = |t: &Tab| {
+            t.worktree
+                .as_deref()
+                .is_some_and(|w| same_path_key(w) == key)
+        };
+        let tabs: Vec<usize> = (0..self.tabs.len())
+            .rev()
+            .filter(|&n| inside(&self.tabs[n]))
+            .collect();
+        for n in tabs {
+            self.remove_tab(ctx, n);
+        }
+        let done = crate::agents::remove_worktree(&repo, &tree, &branch)
+            .and_then(|_| crate::agents::git(&repo, &["branch", "-D", &branch]));
+        match done {
+            Ok(_) => {
+                let o = &mut self.orchestrate.list[k];
+                o.reviews.remove(&branch);
+                o.plan[i].1 = Run::Blocked("la descartaste en la revisión".into());
+            }
+            Err(e) => self.show_toast(format!("No pude descartar «{branch}»: {e}")),
+        }
+    }
+
+    /// «Pedir cambios»: vuelve a lanzar el agente de la subtarea `i` en su misma pestaña, con
+    /// lo que pediste. Es un proceso nuevo (el anterior salió con /exit): no recuerda la
+    /// conversación, así que el prompt le cuenta qué rama revisar.
+    /// ponytail: solo PowerShell y zsh avisan cuándo termina; en cmd y WSL hay que «Marcar terminada».
+    fn request_changes(&mut self, ctx: &egui::Context, k: usize, i: usize, message: &str) {
+        let o = &self.orchestrate.list[k];
+        let Some((s, Run::Review { pane, branch, base })) = o.plan.get(i) else {
+            return;
+        };
+        let (pane, branch, base, repo) = (*pane, branch.clone(), base.clone(), o.dir.clone());
+        let mut s = s.clone();
+        s.start_here = String::new();
+        s.prompt = format!(
+            "Revisaron tu trabajo en esta rama y piden cambios: {message}. Ajusta lo que haga falta              y vuelve a hacer commit. La tarea original era: {}",
+            s.prompt
+        );
+        let catalog = crate::orchestrator::catalog(&self.settings);
+        let map = crate::project_map::find(&repo);
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.agent_run == Some(pane)) else {
+            self.show_toast(
+                "La pestaña de ese agente ya no está: descarta la subtarea o apruébala",
+            );
+            return;
+        };
+        let Some(session) = tab.panes_mut().and_then(|p| p.get_mut(pane)) else {
+            return;
+        };
+        let shell = &crate::pty::SHELLS[session.kind];
+        let command = agent_command(shell, &s, &catalog, map);
+        let input = crate::agents::launch_input(shell, None, &command);
+        session.write(input.as_bytes());
+        session.agent = Some(AgentWatch::new(0));
+        tab.agent_command = Some(command);
+        tab.started = Some(Instant::now());
+        let o = &mut self.orchestrate.list[k];
+        o.reviews.remove(&branch);
+        o.committed.remove(&branch);
+        o.since.insert(pane, Instant::now());
+        o.plan[i].1 = Run::Working { pane, branch, base };
+        ctx.request_repaint();
     }
 
     /// Abre la subtarea `i` del proyecto `k` en un worktree que parte de las ramas de sus
@@ -1103,6 +1230,24 @@ mod tests {
         assert!(plan[0].1.can_retry() && !plan[0].1.succeeded());
         assert!(plan[1].1.succeeded());
         assert_eq!(plan[2].1, Run::Waiting);
+    }
+
+    #[test]
+    fn a_good_finish_waits_for_review_before_releasing_dependents() {
+        let finish =
+            |code, commits| Run::finished(7, "orion/a-1".into(), "abc".into(), code, commits);
+        // Bien y con commits: a revisión, y quien depende de ella sigue esperando.
+        for code in [None, Some(0)] {
+            let run = finish(code, true);
+            assert!(matches!(run, Run::Review { pane: 7, .. }));
+            assert_eq!(gate(&[("a", run.dep())]), Gate::Wait);
+            assert!(!run.succeeded() && !run.can_retry());
+        }
+        // Sin commits o con error no hay nada que revisar: bloquea como siempre.
+        assert!(matches!(finish(Some(0), false), Run::Done { .. }));
+        assert!(matches!(finish(Some(1), true), Run::Done { .. }));
+        // Aprobada (`Done` con commits), libera.
+        assert_eq!(gate(&[("a", done(None, true).dep())]), Gate::Ready);
     }
 
     #[test]

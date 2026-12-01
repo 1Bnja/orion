@@ -8,6 +8,7 @@ use super::super::overlay::{
 };
 use super::graph::{self, Edge};
 use super::{Orchestrate, Run, Step};
+use crate::agents::BranchSummary;
 use crate::colors::theme;
 use crate::config::{Executor, Price};
 use crate::file_graph::FileGraph;
@@ -54,6 +55,11 @@ pub(super) enum Intent {
     /// Diste por terminada a mano la subtarea con ese índice.
     Finish(usize),
     Retry(usize),
+    /// Revisión de una subtarea por revisar: aprobarla, descartarla (borra su rama) o pedirle
+    /// cambios a su agente con ese mensaje.
+    Approve(usize),
+    Discard(usize),
+    Changes(usize, String),
     /// Ir a la pestaña del panel con ese id.
     Reveal(u64),
     /// Abrir Configuración → Agentes para agregar ejecutores.
@@ -1239,6 +1245,7 @@ fn status(run: &Run, title: &str) -> (&'static str, Color32, Option<String>) {
         ),
         Run::Waiting => ("En espera", dim_text(), None),
         Run::Working { .. } => ("Trabajando", theme().fg, None),
+        Run::Review { .. } => ("Por revisar", theme().ansi[3], None),
         _ => ("Lista", theme().fg, None),
     }
 }
@@ -1263,6 +1270,7 @@ fn waiting_text<'a>(deps: impl IntoIterator<Item = (usize, &'a Run, Option<Durat
                     None => "trabajando".into(),
                 },
                 Run::Waiting => "en espera".into(),
+                Run::Review { .. } => "por revisar".into(),
                 Run::Blocked(_) => "bloqueada".into(),
                 _ => "necesita atención".into(),
             };
@@ -1277,6 +1285,74 @@ fn waiting_text<'a>(deps: impl IntoIterator<Item = (usize, &'a Run, Option<Durat
     } else {
         format!("Espera a {} y {last}", pending.join(", "))
     }
+}
+
+/// Lo que hay para revisar en una subtarea cuyo agente terminó: sus commits, el `diff --stat` y
+/// las tres acciones. El mensaje de «Pedir cambios» vive en la memoria de egui, por subtarea.
+fn review_card(ui: &mut Ui, i: usize, summary: Option<&BranchSummary>, out: &mut Vec<Intent>) {
+    if let Some(summary) = summary {
+        for line in summary
+            .commits
+            .iter()
+            .map(String::as_str)
+            .chain(summary.stat.lines())
+        {
+            ui.horizontal(|ui| {
+                ui.add_space(32.0);
+                let text = RichText::new(line).size(11.0).color(dim_text()).monospace();
+                ui.add(egui::Label::new(text).truncate());
+            });
+        }
+        if summary.dirty {
+            ui.horizontal(|ui| {
+                ui.add_space(32.0);
+                note(
+                    ui,
+                    "Tiene cambios sin commitear: no entran en lo que se aprueba",
+                );
+            });
+        }
+    }
+    let id = egui::Id::unique(("cambios", i));
+    let mut message: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
+    ui.horizontal(|ui| {
+        ui.add_space(32.0);
+        if Button::new("Aprobar", Kind::Primary)
+            .small()
+            .show(ui)
+            .on_hover_text("Da por buena su rama: las subtareas que dependen de ella arrancan")
+            .clicked()
+        {
+            out.push(Intent::Approve(i));
+        }
+        if Button::new("Descartar", Kind::Danger)
+            .small()
+            .show(ui)
+            .on_hover_text("Borra su rama y su worktree y la marca bloqueada")
+            .clicked()
+        {
+            out.push(Intent::Discard(i));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(32.0);
+        let hint = "Qué debería cambiar…";
+        let edit = egui::TextEdit::singleline(&mut message).hint_text(hint);
+        ui.add(edit.desired_width(ui.available_width() - 130.0));
+        let ready = !message.trim().is_empty();
+        let ask = ui.add_enabled_ui(ready, |ui| {
+            Button::new("Pedir cambios", Kind::Secondary)
+                .small()
+                .show(ui)
+                .on_hover_text("Vuelve a lanzar su agente con lo que escribiste")
+                .clicked()
+        });
+        if ask.inner {
+            out.push(Intent::Changes(i, message.trim().to_string()));
+            message.clear();
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, message));
 }
 
 /// El total del plan: lo de todas las subtareas que arrancaron, y cuántas no tienen datos.
@@ -1493,6 +1569,7 @@ fn running(
                     }
                     let detail = match run {
                         Run::Working { branch, .. }
+                        | Run::Review { branch, .. }
                         | Run::Done { branch, .. }
                         | Run::Closed { branch, .. } => Some(branch.clone()),
                         Run::Waiting if !s.after.is_empty() => {
@@ -1519,6 +1596,9 @@ fn running(
                         let text = RichText::new(row).size(11.0).color(dim_text());
                         ui.add(egui::Label::new(text).truncate());
                     });
+                }
+                if let Run::Review { branch, .. } = run {
+                    review_card(ui, i, o.reviews.get(branch), out);
                 }
                 if let Some(branch) = run.branch() {
                     let dir = crate::agents::worktree_path(&o.dir, branch);
