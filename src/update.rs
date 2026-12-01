@@ -309,8 +309,16 @@ fn replace(current: &Path, new: &Path) -> Result<(), String> {
         .map_err(|e| format!("no pude apartar la versión actual: {e}"))?;
     if let Err(e) = copy(new, current) {
         remove(current); // lo que haya quedado a medias
-        let _ = std::fs::rename(&old, current);
-        return Err(format!("no pude copiar la versión nueva: {e}"));
+        // Si tampoco se puede volver atrás, hay que decir dónde quedó la versión que funciona.
+        return Err(match std::fs::rename(&old, current) {
+            Ok(()) => format!("no pude copiar la versión nueva: {e}"),
+            Err(back) => format!(
+                "no pude copiar la versión nueva ({e}) ni restaurar la anterior ({back}): \
+                 renombra {} a {} para volver a abrir Orion",
+                old.display(),
+                current.display()
+            ),
+        });
     }
     Ok(())
 }

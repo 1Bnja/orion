@@ -3,8 +3,9 @@
 
 use crate::logo::Logo;
 use crate::pty::ShellKind;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -318,39 +319,63 @@ fn check(path: PathBuf) -> Located {
     }
 }
 
+/// Cada cuánto se vuelve a buscar un CLI: así uno recién instalado aparece sin reabrir Orion.
+const RESCAN: Duration = Duration::from_secs(5);
+
 /// Dónde está `base` y si sirve; `None` si no está instalado.
-/// Como `scan`, se recalcula si tiene más de 5 s: buscar recorre todo el PATH (milisegundos en
-/// Windows) y el orquestador lo pregunta en cada frame.
+/// Buscar recorre todo el PATH (en Windows, miles de archivos: cientos de ms) y la ventana lo
+/// pregunta en cada frame. Así que solo la primera vez se busca en el momento; después se
+/// contesta con lo último que se encontró y, si tiene más de `RESCAN`, se busca de nuevo en un
+/// hilo. La ventana nunca espera.
 pub(crate) fn locate(base: &str) -> Option<Located> {
     type Found = HashMap<String, (Instant, Option<Located>)>;
     static CACHE: LazyLock<Mutex<Found>> = LazyLock::new(Default::default);
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, found)) = cache.get(base)
-        && at.elapsed() < Duration::from_secs(5)
-    {
-        return found.clone();
+    static SEARCHING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+    let lock = || CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cached = lock().get(base).cloned();
+    let Some((at, found)) = cached else {
+        let found = find_binary(base, &search_dirs()).map(check);
+        lock().insert(base.into(), (Instant::now(), found.clone()));
+        return found;
+    };
+    let mut searching = SEARCHING.lock().unwrap_or_else(|e| e.into_inner());
+    if at.elapsed() >= RESCAN && searching.insert(base.to_string()) {
+        let base = base.to_string();
+        std::thread::spawn(move || {
+            let found = find_binary(&base, &search_dirs()).map(check);
+            lock().insert(base.clone(), (Instant::now(), found));
+            (SEARCHING.lock().unwrap_or_else(|e| e.into_inner())).remove(&base);
+        });
     }
-    let found = find_binary(base, &search_dirs()).map(check);
-    cache.insert(base.into(), (Instant::now(), found.clone()));
     found
 }
 
-/// Qué hay de cada agente de `PROVIDERS`. Se recalcula si tiene más de 5 s: se pregunta en cada frame.
+/// Qué hay de cada agente de `PROVIDERS`. Se pregunta en cada frame: como `locate`, solo la
+/// primera vez busca en el momento; después contesta con lo último y renueva en un hilo.
 fn scan() -> Vec<Option<Located>> {
     static CACHE: Mutex<Option<(Instant, Vec<Option<Located>>)>> = Mutex::new(None);
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    match &*cache {
-        Some((at, found)) if at.elapsed() < Duration::from_secs(5) => found.clone(),
-        _ => {
-            let dirs = search_dirs();
-            let found: Vec<_> = PROVIDERS
-                .iter()
-                .map(|p| find_binary(p.binary, &dirs).map(check))
-                .collect();
-            *cache = Some((Instant::now(), found.clone()));
-            found
-        }
+    static SEARCHING: AtomicBool = AtomicBool::new(false);
+    let lookup = || {
+        let dirs = search_dirs();
+        (PROVIDERS.iter())
+            .map(|p| find_binary(p.binary, &dirs).map(check))
+            .collect::<Vec<_>>()
+    };
+    let lock = || CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cached = lock().clone();
+    let Some((at, found)) = cached else {
+        let found = lookup();
+        *lock() = Some((Instant::now(), found.clone()));
+        return found;
+    };
+    if at.elapsed() >= RESCAN && !SEARCHING.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(move || {
+            let found = lookup();
+            *lock() = Some((Instant::now(), found));
+            SEARCHING.store(false, Ordering::Release);
+        });
     }
+    found
 }
 
 /// Los índices de `PROVIDERS` instalados y sanos, en el mismo orden.

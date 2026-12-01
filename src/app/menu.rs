@@ -181,9 +181,20 @@ impl Orion {
     /// Aplica una configuración nueva al instante (la fuente solo si cambió) y la guarda en config.toml.
     pub(crate) fn change_settings(&mut self, ctx: &egui::Context, new: Settings) {
         self.apply_settings(ctx, new);
-        if let Err(e) = save_settings(&self.settings) {
-            eprintln!("orion: no pude guardar la configuración: {e}");
+        if let Err(e) = self.save_config(&self.settings.clone()) {
+            self.show_toast(format!("No guardé la configuración: {e}"));
         }
+    }
+
+    /// Guarda en config.toml, salvo que tenga un error: escribir encima borraría lo que tenía
+    /// (agentes, ejecutores, precios) y quedarían los valores por defecto.
+    pub(crate) fn save_config(&self, settings: &Settings) -> Result<(), String> {
+        if let Some(e) = &self.config_error {
+            return Err(format!(
+                "config.toml tiene un error ({e}); arréglalo y se vuelve a leer solo"
+            ));
+        }
+        save_settings(settings).map_err(|e| e.to_string())
     }
 
     /// Aplica una configuración sin guardarla (la fuente y el tema solo si cambiaron).

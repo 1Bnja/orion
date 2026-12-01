@@ -232,8 +232,36 @@ line_height = {:.2}
 /// Guarda la configuración en config.toml (creando la carpeta si hace falta).
 pub(crate) fn save_settings(settings: &Settings) -> std::io::Result<()> {
     let path = config_path().ok_or(std::io::ErrorKind::NotFound)?;
-    std::fs::create_dir_all(path.parent().expect("la ruta tiene carpeta"))?;
-    std::fs::write(path, config_text(settings))
+    write_atomic(&path, config_text(settings))
+}
+
+/// Escribe `path` entero o no lo toca: primero en un temporal al lado y después lo renombra.
+/// `fs::write` vacía el archivo antes de escribir; si Orion se cierra justo ahí, queda cortado y
+/// la próxima vez no se puede leer. Crea la carpeta si falta.
+pub(crate) fn write_atomic(
+    path: &std::path::Path,
+    contents: impl AsRef<[u8]>,
+) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    std::fs::write(&tmp, contents)?;
+    // En Windows, `rename` reemplaza el destino si existe (MoveFileEx con REPLACE_EXISTING).
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Guarda una copia de `path` como `<nombre>.bak` antes de que se pise algo que no se pudo leer.
+/// Devuelve la ruta de la copia si la hizo.
+pub(crate) fn back_up(path: &std::path::Path) -> Option<PathBuf> {
+    let mut name = path.file_name()?.to_os_string();
+    name.push(".bak");
+    let bak = path.with_file_name(name);
+    std::fs::copy(path, &bak).ok().map(|_| bak)
 }
 
 #[derive(serde::Deserialize, Clone, PartialEq)]
@@ -763,7 +791,7 @@ pub(crate) fn load_window() -> WindowState {
 /// Si no se puede escribir, Orion abre la próxima vez con el tamaño anterior.
 pub(crate) fn save_window(state: WindowState) {
     if let (Some(path), Ok(text)) = (window_path(), serde_json::to_string_pretty(&state)) {
-        let _ = std::fs::write(path, text);
+        let _ = write_atomic(&path, text);
     }
 }
 
@@ -842,33 +870,51 @@ pub(crate) fn reload_settings() -> Result<Settings, String> {
     parse_settings(&text)
 }
 
-/// Lee la configuración. Si no existe la crea; si tiene errores, avisa y usa los valores por defecto
-/// (una coma mal puesta no debería impedir abrir la terminal).
-pub(crate) fn load_settings() -> Settings {
+/// Lee la configuración. Si no existe la crea; si tiene errores, usa los valores por defecto (una
+/// coma mal puesta no debería impedir abrir la terminal) y devuelve el error: la ventana lo avisa y
+/// no guarda encima hasta que el archivo se arregle, para no pisar lo que tenía.
+pub(crate) fn load_settings() -> (Settings, Option<String>) {
     let Some(path) = config_path() else {
-        return Settings::default();
+        return (Settings::default(), None);
     };
     match std::fs::read_to_string(&path) {
-        Ok(text) => parse_settings(&text).unwrap_or_else(|e| {
-            eprintln!("orion: error en {}, {e}", path.display());
-            Settings::default()
-        }),
+        Ok(text) => match parse_settings(&text) {
+            Ok(settings) => (settings, None),
+            Err(e) => (Settings::default(), Some(e)),
+        },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Primera vez: dejamos el archivo con los valores por defecto para que sea fácil encontrarlo.
             let settings = Settings::default();
             let _ = save_settings(&settings);
-            settings
+            (settings, None)
         }
-        Err(e) => {
-            eprintln!("orion: no pude leer {}: {e}", path.display());
-            Settings::default()
-        }
+        Err(e) => (Settings::default(), Some(format!("no lo pude leer: {e}"))),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_atomic_replaces_the_file_whole_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("orion-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Crea la carpeta si falta, y reemplaza un archivo que ya existe.
+        let path = dir.join("sub").join("estado.json");
+        write_atomic(&path, "uno").unwrap();
+        write_atomic(&path, "dos").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "dos");
+        let names: Vec<String> = (std::fs::read_dir(path.parent().unwrap()).unwrap())
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["estado.json"]);
+        // La copia de algo que no se pudo leer queda al lado, con `.bak`.
+        let bak = back_up(&path).unwrap();
+        assert_eq!(bak.file_name().unwrap(), "estado.json.bak");
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "dos");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn window_json_se_escribe_y_se_vuelve_a_leer() {

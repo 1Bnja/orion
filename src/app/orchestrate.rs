@@ -326,10 +326,29 @@ fn planner_index(id: Option<&str>, available: &[usize]) -> usize {
 
 /// Lee orchestrate.json: una lista de proyectos o, del Orion de antes de los orquestadores por
 /// proyecto, uno solo (así quien actualiza no pierde su plan).
+#[cfg(test)]
 fn parse_stored(text: &str) -> Vec<Stored> {
-    (serde_json::from_str::<Vec<Stored>>(text).ok())
-        .or_else(|| serde_json::from_str::<Stored>(text).ok().map(|s| vec![s]))
-        .unwrap_or_default()
+    split_stored(text).map_or_else(Vec::new, |(stored, _)| stored)
+}
+
+/// Lee orchestrate.json proyecto por proyecto: los que se entienden y, tal cual, los que no (de
+/// otra versión de Orion, que conoce estados que esta no). Así uno raro no tira a todos, y los
+/// que no se entienden se vuelven a escribir sin tocarlos. `None` si ni siquiera es JSON.
+fn split_stored(text: &str) -> Option<(Vec<Stored>, Vec<serde_json::Value>)> {
+    let values = match serde_json::from_str(text).ok()? {
+        serde_json::Value::Array(values) => values,
+        // El formato de antes: un solo proyecto.
+        one @ serde_json::Value::Object(_) => vec![one],
+        _ => return None,
+    };
+    let (mut stored, mut unread) = (Vec::new(), Vec::new());
+    for value in values {
+        match serde_json::from_value::<Stored>(value.clone()) {
+            Ok(one) => stored.push(one),
+            Err(_) => unread.push(value),
+        }
+    }
+    Some((stored, unread))
 }
 
 fn stored_path() -> Option<PathBuf> {
@@ -402,14 +421,58 @@ pub(super) struct Orchestrators {
     prefs: Vec<(PathBuf, Prefs)>,
     /// Cambiaron y falta guardarlas.
     dirty: bool,
+    /// Los proyectos de orchestrate.json que esta versión no entiende: se guardan tal cual.
+    unread: Vec<serde_json::Value>,
+    /// Qué avisar al abrir si algo de orchestrate.json no se pudo leer.
+    unread_note: Option<String>,
 }
 
 impl Orchestrators {
     /// Las preferencias de cada repo y los planes que quedaron sin terminar la última vez, cada
     /// uno en pausa.
     pub(super) fn restore() -> Self {
-        let text = stored_path().and_then(|p| std::fs::read_to_string(p).ok());
-        Self::from_stored(text.map(|t| parse_stored(&t)).unwrap_or_default())
+        let Some(path) = stored_path() else {
+            return Self::default();
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Self::default();
+        };
+        match split_stored(&text) {
+            Some((stored, unread)) => {
+                let mut all = Self::from_stored(stored);
+                if !unread.is_empty() {
+                    all.unread_note = Some(format!(
+                        "{} proyecto(s) de orchestrate.json son de otra versión de Orion: se \
+                         conservan sin abrirlos",
+                        unread.len()
+                    ));
+                }
+                all.unread = unread;
+                all
+            }
+            // Ni siquiera es JSON (se cortó al escribirse): una copia antes de pisarlo.
+            None => {
+                let copy = crate::config::back_up(&path);
+                let note = match copy {
+                    Some(copy) => format!(
+                        "No pude leer orchestrate.json: quedó una copia en {}",
+                        copy.display()
+                    ),
+                    None => {
+                        "No pude leer orchestrate.json: los planes guardados se perdieron".into()
+                    }
+                };
+                Self {
+                    unread_note: Some(note),
+                    ..Self::default()
+                }
+            }
+        }
+    }
+
+    /// El aviso de lo que no se pudo leer de orchestrate.json, una sola vez.
+    pub(super) fn take_unread_note(&mut self) -> Option<String> {
+        self.unread_note.take()
     }
 
     fn from_stored(stored: Vec<Stored>) -> Self {
@@ -562,18 +625,31 @@ impl Orchestrators {
         if !self.dirty && self.list.iter().all(|o| o.plan == o.saved) {
             return;
         }
+        let Some(path) = stored_path() else {
+            self.mark_saved();
+            return;
+        };
+        let stored = self.stored();
+        let done = if stored.is_empty() && self.unread.is_empty() {
+            std::fs::remove_file(&path).is_ok() || !path.exists()
+        } else {
+            let mut all: Vec<serde_json::Value> = (stored.iter())
+                .filter_map(|s| serde_json::to_value(s).ok())
+                .collect();
+            all.extend(self.unread.iter().cloned());
+            serde_json::to_string_pretty(&all)
+                .is_ok_and(|text| crate::config::write_atomic(&path, text).is_ok())
+        };
+        // Si no se pudo escribir, se vuelve a intentar en el próximo frame que cambie algo.
+        if done {
+            self.mark_saved();
+        }
+    }
+
+    fn mark_saved(&mut self) {
         self.dirty = false;
         for o in &mut self.list {
             o.saved = o.plan.clone();
-        }
-        let Some(path) = stored_path() else { return };
-        let stored = self.stored();
-        if stored.is_empty() {
-            let _ = std::fs::remove_file(path);
-            return;
-        }
-        if let Ok(text) = serde_json::to_string_pretty(&stored) {
-            let _ = std::fs::write(path, text);
         }
     }
 
@@ -1809,6 +1885,31 @@ mod tests {
             assert_eq!(read[0].prefs, Prefs::default());
         }
         assert!(parse_stored("no es json").is_empty());
+    }
+
+    #[test]
+    fn a_project_from_another_version_is_kept_without_losing_the_rest() {
+        let os = Orchestrators {
+            list: vec![with_plan("a")],
+            ..Orchestrators::default()
+        };
+        let mut all: Vec<serde_json::Value> = (os.stored().iter())
+            .map(|s| serde_json::to_value(s).unwrap())
+            .collect();
+        // Uno que guardó un Orion más nuevo, con un estado que este no conoce.
+        let newer = serde_json::json!({
+            "dir": "b",
+            "plan": [[{"title": "x", "prompt": "p", "executor": "e"}, {"Futuro": {"algo": 1}}]],
+        });
+        all.push(newer.clone());
+        let text = serde_json::to_string(&all).unwrap();
+        let (stored, unread) = split_stored(&text).unwrap();
+        // El que se entiende sigue ahí; el otro queda tal cual, para volver a escribirlo.
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].dir, PathBuf::from("a"));
+        assert_eq!(unread, vec![newer]);
+        // Lo que ni es JSON (se cortó al escribirse) no se confunde con una lista vacía.
+        assert!(split_stored("[{\"dir\": \"a\", \"pla").is_none());
     }
 
     #[test]

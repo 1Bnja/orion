@@ -921,30 +921,88 @@ pub(crate) fn conflict_note(conflict: &Conflict) -> String {
     note + " Recién entonces sigue con la tarea:"
 }
 
+/// Cuánto puede tardar una comprobación: más que eso, se da por colgada y se corta.
+const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 /// Corre `command` con la shell del sistema dentro de `dir`. Si falla, el final de su salida:
 /// lo que importa (el error) queda al pie.
-/// ponytail: sin tope de tiempo; un comando colgado deja la tarjeta «comprobando» hasta cerrar Orion.
 pub(crate) fn run_check(dir: &Path, command: &str) -> Result<(), String> {
+    run_check_for(dir, command, CHECK_LIMIT)
+}
+
+/// `run_check` con un tope de tiempo: pasado `limit`, corta el comando (y lo que lanzó) y falla.
+/// Sin ventana de consola: Orion es una app de ventana y `cmd` abriría una.
+fn run_check_for(dir: &Path, command: &str, limit: std::time::Duration) -> Result<(), String> {
     let (shell, flag) = if cfg!(windows) {
         ("cmd", "/C")
     } else {
         ("sh", "-c")
     };
-    let out = Command::new(shell)
+    let mut child = crate::update::quiet(shell)
         .args([flag, command])
         .current_dir(dir)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("no pude correr «{command}»: {e}"))?;
-    if out.status.success() {
+    // Las dos salidas se leen en hilos: si se llenara una mientras se espera, el comando se trabaría.
+    fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    }
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < limit => {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Ok(None) => {
+                kill_tree(&mut child);
+                // Sin esperar a los hilos: algo que lanzó puede seguir con la salida abierta.
+                let minutes = limit.as_secs().div_ceil(60);
+                return Err(format!(
+                    "«{command}» tardó más de {minutes} min y lo corté: revisa que no se quede \
+                     esperando algo"
+                ));
+            }
+            Err(e) => return Err(format!("no pude esperar a «{command}»: {e}")),
+        }
+    };
+    if status.success() {
         return Ok(());
     }
+    let join = |h: std::thread::JoinHandle<Vec<u8>>| h.join().unwrap_or_default();
+    let (out, err) = (join(out), join(err));
     let text = format!(
         "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8_lossy(&out),
+        String::from_utf8_lossy(&err)
     );
     Err(tail(&text, 8))
+}
+
+/// Corta un proceso y, en Windows, todo lo que lanzó (`cmd /C cargo test` deja vivo a cargo si
+/// solo se corta `cmd`).
+fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let pid = child.id().to_string();
+        let _ = crate::update::quiet("taskkill")
+            .args(["/PID", &pid, "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Las últimas `n` líneas con texto.
@@ -1569,6 +1627,20 @@ executor = "mi-agente --interactive {prompt}"
         // Sin mapa en el repo, no se le pide leer nada.
         let sin = agent_command(&SHELLS[0], &s, &all, None);
         assert!(!sin.contains("AGENTS.md"), "{sin}");
+    }
+
+    #[test]
+    fn a_hung_check_is_cut_at_its_limit() {
+        let dir = std::env::temp_dir();
+        let slow = if cfg!(windows) {
+            "ping -n 30 127.0.0.1 >nul"
+        } else {
+            "sleep 30"
+        };
+        let start = std::time::Instant::now();
+        let err = run_check_for(&dir, slow, std::time::Duration::from_secs(1)).unwrap_err();
+        assert!(err.contains("lo corté"), "{err}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]

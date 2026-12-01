@@ -7,7 +7,7 @@ use super::menu::{self, SettingsMenu, color_table};
 use super::{settings_agents, settings_usage};
 use crate::backdrop::BACKDROPS;
 use crate::colors::{THEMES, theme};
-use crate::config::{Settings, config_path, save_settings};
+use crate::config::{Settings, config_path};
 use crate::links::{Link, open};
 use crate::pty::{SHELLS, installed_shells};
 use crate::renderer;
@@ -240,7 +240,7 @@ impl Orion {
         }
         self.menu.open = still_open;
         if new.daily_limits != self.settings.daily_limits {
-            match save_settings(&new) {
+            match self.save_config(&new) {
                 Ok(()) => {
                     self.menu.usage.saved(&new.daily_limits);
                     self.apply_settings(ctx, new);
