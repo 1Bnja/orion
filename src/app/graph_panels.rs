@@ -1086,7 +1086,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for expected in ["Comparando", "Desde", "Hasta", &short(&from), &short(&to)] {
+        for expected in ["Comparando", "Desde", "Hasta", short(&from), short(&to)] {
             assert!(texts.iter().any(|t| t == expected), "{expected}: {texts:?}");
         }
         assert!(
