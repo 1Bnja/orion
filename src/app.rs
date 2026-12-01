@@ -423,6 +423,9 @@ pub(crate) struct Orion {
     worktree_jobs: Vec<WorktreeJob>,
     /// Último título que le pusimos a la ventana (para cambiarlo solo cuando hace falta).
     window_title: String,
+    /// El error de config.toml, si lo tiene: mientras tanto no se guarda encima (se perdería lo
+    /// que el archivo tenía). Se borra cuando el archivo se vuelve a leer bien.
+    config_error: Option<String>,
     /// Fecha de config.toml la última vez que lo miramos, y cuándo fue eso.
     config_modified: Option<SystemTime>,
     config_checked: Instant,
@@ -436,6 +439,8 @@ pub(crate) struct Orion {
     gdi_recheck: Option<Instant>,
     /// Lo último guardado en window.json.
     window_state: WindowState,
+    /// Desde cuándo `window_state` cambió sin guardarse (ver `WINDOW_SAVE_DELAY`).
+    window_unsaved: Option<Instant>,
     updater: Updater,
     /// Buscaste actualizaciones a mano: avisar también si está al día o si falló.
     /// (La revisión automática al abrir es silenciosa: sin internet no hay nada que molestar.)
@@ -486,6 +491,8 @@ const PANE_RADIUS: f32 = 10.0;
 /// Cada cuánto se revisa si config.toml cambió.
 /// ponytail: se pregunta la fecha del archivo (stdlib); el crate `notify` avisaría al instante, sin preguntar.
 const CONFIG_POLL: Duration = Duration::from_secs(1);
+/// Cuánto tiene que quedarse quieto el tamaño de la ventana para guardarlo en window.json.
+const WINDOW_SAVE_DELAY: Duration = Duration::from_millis(500);
 /// Cuánto después de un cambio de tamaño se vuelve a limpiar la capa GDI de la ventana.
 /// ponytail: medido a ojo; si al abrir todavía se ve claro, subirlo.
 const GDI_RECHECK: Duration = Duration::from_millis(500);
@@ -696,6 +703,7 @@ impl Orion {
     pub(crate) fn new(
         cc: &eframe::CreationContext<'_>,
         settings: Settings,
+        config_error: Option<String>,
         grid: (u16, u16),
     ) -> Result<Self, Error> {
         crate::renderer::note_adapter(cc);
@@ -726,11 +734,13 @@ impl Orion {
             window_title: String::new(),
             config_modified: config_modified(),
             config_checked: Instant::now(),
+            config_error,
             perf: None,
             window: crate::backdrop::Window::of(cc),
             window_size: None,
             gdi_recheck: None,
             window_state: load_window(),
+            window_unsaved: None,
             updater: Updater::new(),
             update_asked: false,
             logo: cc.egui_ctx.load_texture(
@@ -745,6 +755,17 @@ impl Orion {
         orion.apply_window_look();
         if orion.orchestrate.paused() {
             orion.show_toast("Quedó un plan sin terminar: ábrelo en Orquestar tarea con agentes");
+        }
+        if let Some(note) = orion.orchestrate.take_unread_note() {
+            orion.show_toast(note);
+        }
+        // Después de los otros avisos: es el que más importa.
+        if let Some(e) = &orion.config_error {
+            let text = format!(
+                "Error en config.toml, {e}. Se usan los valores por defecto y no se guarda nada \
+                 encima hasta que lo arregles (se vuelve a leer solo)."
+            );
+            orion.show_toast(text);
         }
         // Al abrir, revisar si hay una versión nueva. En debug (`cargo run`) no: sería la del .exe de desarrollo.
         if orion.settings.check_updates && !cfg!(debug_assertions) {
@@ -1558,13 +1579,17 @@ impl Orion {
         self.config_modified = modified;
         match reload_settings() {
             // Si es lo mismo que ya tenemos (ej. lo acaba de guardar el menú), no hay nada que avisar.
-            Ok(new) if new == self.settings => {}
+            Ok(new) if new == self.settings && self.config_error.is_none() => {}
             Ok(new) => {
+                self.config_error = None;
                 self.apply_settings(ctx, new);
                 self.show_toast("Configuración recargada");
             }
-            // Mientras tenga errores se sigue usando la configuración anterior.
-            Err(e) => self.show_toast(format!("Error en config.toml, {e}")),
+            // Mientras tenga errores se sigue usando la configuración anterior, y no se guarda encima.
+            Err(e) => {
+                self.show_toast(format!("Error en config.toml, {e}"));
+                self.config_error = Some(e);
+            }
         }
     }
 
@@ -1785,6 +1810,13 @@ impl eframe::App for Orion {
         [0.0; 4]
     }
 
+    // Un tamaño que cambió justo antes de cerrar todavía no se guardó (ver `WINDOW_SAVE_DELAY`).
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.window_unsaved.take().is_some() {
+            save_window(self.window_state);
+        }
+    }
+
     // logic corre antes de cada ui y también con la ventana oculta: así ningún canal se acumula.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Al cambiar de tamaño, Windows deja vieja la capa GDI de la ventana (ver `clear_gdi_layer`).
@@ -1814,7 +1846,7 @@ impl eframe::App for Orion {
             ctx.request_repaint_after(GDI_RECHECK);
         }
         // Sin medida (minimizada) o a pantalla completa no hay nada que recordar.
-        // ponytail: mientras arrastras el borde se escribe en cada cambio; si molesta, esperar a que pare.
+        // Mientras arrastras el borde cambia en cada frame: se guarda cuando deja de cambiar.
         if let Some(size) = size
             && !fullscreen
         {
@@ -1822,7 +1854,15 @@ impl eframe::App for Orion {
             let new = self.window_state.resized(logical.into(), maximized);
             if new != self.window_state {
                 self.window_state = new;
-                save_window(new);
+                self.window_unsaved = Some(Instant::now());
+            }
+        }
+        if let Some(since) = self.window_unsaved {
+            if since.elapsed() >= WINDOW_SAVE_DELAY {
+                save_window(self.window_state);
+                self.window_unsaved = None;
+            } else {
+                ctx.request_repaint_after(WINDOW_SAVE_DELAY - since.elapsed());
             }
         }
         // Ctrl+= / Ctrl+- / Ctrl+0 son el zoom de egui: lo guardamos como ui_scale.

@@ -80,8 +80,8 @@ impl DailyLimitsEditor {
         self.feedback = Some(Feedback::Saved);
     }
 
-    pub(super) fn save_failed(&mut self, error: std::io::Error) {
-        self.feedback = Some(Feedback::SaveFailed(error.to_string()));
+    pub(super) fn save_failed(&mut self, error: String) {
+        self.feedback = Some(Feedback::SaveFailed(error));
     }
 }
 

@@ -327,7 +327,7 @@ fn load_prefs() -> Prefs {
 /// Si no se puede escribir, la próxima vez la vista arranca como estaba antes.
 fn save_prefs(prefs: &Prefs) {
     if let (Some(path), Ok(text)) = (prefs_path(), serde_json::to_string_pretty(prefs)) {
-        let _ = std::fs::write(path, text);
+        let _ = crate::config::write_atomic(&path, text);
     }
 }
 

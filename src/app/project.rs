@@ -37,16 +37,22 @@ fn saved_path() -> Option<PathBuf> {
 
 pub(super) fn load_saved() -> Vec<Saved> {
     let text = saved_path().and_then(|p| std::fs::read_to_string(p).ok());
-    text.and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+    text.map(|t| parse_saved(&t)).unwrap_or_default()
+}
+
+/// Uno por uno: un proyecto que no se entiende (de otra versión) no tira a los demás.
+fn parse_saved(text: &str) -> Vec<Saved> {
+    let values: Vec<serde_json::Value> = serde_json::from_str(text).unwrap_or_default();
+    (values.into_iter())
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect()
 }
 
 pub(super) fn save_saved(list: &[Saved]) {
     // ponytail: si no se puede escribir, el proyecto solo no sobrevive al cierre; no vale un aviso.
     let Some(path) = saved_path() else { return };
     if let Ok(text) = serde_json::to_string_pretty(list) {
-        let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
-        let _ = std::fs::write(path, text);
+        let _ = crate::config::write_atomic(&path, text);
     }
 }
 
@@ -606,6 +612,18 @@ fn footer(ui: &mut Ui, picked: usize, blocker: Option<&str>, asked: &mut Asked) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_odd_project_does_not_drop_the_others() {
+        let text = r#"[
+            {"dir": "a", "agent": "Claude Code", "worktree": true},
+            {"dir": "b", "agente": "de otra versión"},
+            {"dir": "c", "agent": "Codex", "worktree": false}
+        ]"#;
+        let dirs: Vec<PathBuf> = parse_saved(text).into_iter().map(|s| s.dir).collect();
+        assert_eq!(dirs, vec![PathBuf::from("a"), PathBuf::from("c")]);
+        assert!(parse_saved("[{\"dir\": \"a\", \"ag").is_empty());
+    }
 
     fn saved(dir: &str, agent: &str) -> Saved {
         Saved {

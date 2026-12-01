@@ -48,7 +48,7 @@ fn main() -> Result<(), pty::Error> {
     }));
 
     update::clean_up(); // borra el .exe viejo si venimos de una actualización
-    let settings = config::load_settings();
+    let (settings, config_error) = config::load_settings();
     // Para saber qué se aplicó: útil al probar fuentes nuevas.
     if let Some(path) = config::config_path() {
         eprintln!("orion: config {}", path.display());
@@ -89,12 +89,13 @@ fn main() -> Result<(), pty::Error> {
             ..Default::default()
         };
         let (settings, started) = (settings.clone(), started.clone());
+        let config_error = config_error.clone();
         eframe::run_native(
             "Orion",
             options,
             Box::new(move |cc| {
                 started.set(true);
-                Ok(Box::new(app::Orion::new(cc, settings, grid)?))
+                Ok(Box::new(app::Orion::new(cc, settings, config_error, grid)?))
             }),
         )
         // Con OpenGL, el error de eframe no se puede pasar entre hilos (no es `Send`): lo pasamos a texto.
