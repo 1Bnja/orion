@@ -20,7 +20,8 @@ use crate::file_graph::FileGraph;
 use crate::orchestrator::{
     Dep, Gate, MAX_SUBTASKS, PLANNERS, Planner, Prepared, Subtask, add_subtask, agent_command,
     conflict_note, forbid_parallel, gate, has_commits, launch_blocker, map_files, prepare_worktree,
-    project_instructions, remove_subtask, suggest_executors, toggle_dependency,
+    project_check, project_instructions, remove_subtask, run_check, suggest_executors,
+    toggle_dependency,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -69,6 +70,21 @@ enum Run {
     },
     /// Se cerró su pestaña antes de que el agente terminara.
     Closed { branch: String, base: String },
+    /// Terminó bien y su comprobación (`.orion/check`) corre en un hilo. `pane` es su pestaña, para
+    /// la revisión que viene después.
+    Checking {
+        pane: u64,
+        branch: String,
+        base: String,
+    },
+    /// Su comprobación falló, con el final de su salida. Bloquea a las que dependen de ella; al
+    /// reintentar, la pestaña `pane` vuelve a comprobar y a revisión.
+    CheckFailed {
+        pane: u64,
+        branch: String,
+        base: String,
+        output: String,
+    },
     /// No arrancó, y por qué.
     Blocked(String),
 }
@@ -76,7 +92,10 @@ enum Run {
 impl Run {
     fn dep(&self) -> Dep {
         match self {
-            Run::Waiting | Run::Working { .. } | Run::Review { .. } => Dep::Pending,
+            Run::Waiting | Run::Working { .. } | Run::Review { .. } | Run::Checking { .. } => {
+                Dep::Pending
+            }
+            Run::CheckFailed { .. } => Dep::CheckFailed,
             &Run::Done { code, commits, .. } => Dep::Done { code, commits },
             Run::Closed { .. } => Dep::Closed,
             Run::Blocked(_) => Dep::Blocked,
@@ -106,9 +125,12 @@ impl Run {
     /// a las que dependen de ella.
     fn can_retry(&self) -> bool {
         match self {
-            Run::Blocked(_) | Run::Closed { .. } => true,
+            Run::Blocked(_) | Run::Closed { .. } | Run::CheckFailed { .. } => true,
             Run::Done { .. } => matches!(gate(&[("", self.dep())]), Gate::Blocked(_)),
-            Run::Waiting | Run::Working { .. } | Run::Review { .. } => false,
+            Run::Waiting
+            | Run::Working { .. }
+            | Run::Review { .. }
+            | Run::Checking { .. } => false,
         }
     }
 
@@ -129,7 +151,30 @@ impl Run {
                     commits,
                 };
             }
-            Run::Waiting | Run::Working { .. } | Run::Review { .. } => {}
+            // Una comprobación fallida vuelve a comprobar y, si ahora hay commits, a revisión:
+            // su pestaña sigue abierta y es la que «Pedir cambios» usa.
+            Run::CheckFailed { pane, branch, base, .. } => {
+                let commits = commits(base, branch);
+                let (branch, base) = (std::mem::take(branch), std::mem::take(base));
+                *self = if commits {
+                    Run::Review {
+                        pane: *pane,
+                        branch,
+                        base,
+                    }
+                } else {
+                    Run::Done {
+                        branch,
+                        base,
+                        code: None,
+                        commits,
+                    }
+                };
+            }
+            Run::Waiting
+            | Run::Working { .. }
+            | Run::Review { .. }
+            | Run::Checking { .. } => {}
         }
     }
 
@@ -139,7 +184,9 @@ impl Run {
             Run::Working { branch, .. }
             | Run::Review { branch, .. }
             | Run::Done { branch, .. }
-            | Run::Closed { branch, .. } => Some(branch),
+            | Run::Closed { branch, .. }
+            | Run::Checking { branch, .. }
+            | Run::CheckFailed { branch, .. } => Some(branch),
             Run::Waiting | Run::Blocked(_) => None,
         }
     }
@@ -151,6 +198,14 @@ impl Run {
             Run::Working { .. } => ("trabajando".into(), false),
             Run::Review { .. } => ("por revisar".into(), false),
             Run::Blocked(why) => (format!("bloqueada: {why}"), true),
+            Run::Checking { .. } => ("comprobando".into(), false),
+            Run::CheckFailed { output, .. } => (
+                format!(
+                    "no pasó la comprobación:
+{output}"
+                ),
+                true,
+            ),
             // Terminó o se cerró: el mismo motivo que verían las que dependen de ella.
             finished => match gate(&[(title, finished.dep())]) {
                 Gate::Blocked(why) => (why, true),
@@ -202,6 +257,8 @@ pub(super) struct Orchestrate {
     /// Los commits y el `diff --stat` de cada rama por revisar, por nombre de rama.
     /// ponytail: se calculan una vez, en el hilo de la ventana (git tarda poco).
     reviews: HashMap<String, BranchSummary>,
+    /// Las comprobaciones en curso, por rama: cada hilo manda su resultado por su canal.
+    checks: HashMap<String, Receiver<Result<(), String>>>,
 }
 
 impl Default for Orchestrate {
@@ -227,6 +284,7 @@ impl Default for Orchestrate {
             since: HashMap::new(),
             cleanup: None,
             reviews: HashMap::new(),
+            checks: HashMap::new(),
         }
     }
 }
@@ -284,7 +342,7 @@ fn stored_path() -> Option<PathBuf> {
 /// Un plan leído del disco: los agentes que estaban trabajando ya no tienen pestaña.
 fn interrupted(mut plan: Vec<(Subtask, Run)>) -> Vec<(Subtask, Run)> {
     for (_, run) in &mut plan {
-        if let Run::Working { branch, base, .. } = run {
+        if let Run::Working { branch, base, .. } | Run::Checking { branch, base, .. } = run {
             *run = Run::Closed {
                 branch: std::mem::take(branch),
                 base: std::mem::take(base),
@@ -555,6 +613,74 @@ impl Orchestrate {
         self.step = Arc::new(Mutex::new(step));
     }
 
+    /// Si la subtarea `i` quedó por revisar y el proyecto tiene `.orion/check`, pasa a
+    /// «comprobando» y corre el comando en su worktree, en un hilo aparte (puede tardar minutos).
+    /// Al pasar, vuelve a «por revisar»: la comprobación no reemplaza la mirada humana.
+    fn start_check(&mut self, ctx: &egui::Context, i: usize) {
+        let Some((
+            _,
+            Run::Review {
+                pane,
+                branch,
+                base,
+            },
+        )) = self.plan.get(i)
+        else {
+            return;
+        };
+        let Some(command) = project_check(&self.dir) else {
+            return;
+        };
+        let (pane, branch, base) = (*pane, branch.clone(), base.clone());
+        let worktree = crate::agents::worktree_path(&self.dir, &branch);
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(run_check(&worktree, &command));
+            ctx.request_repaint();
+        });
+        self.checks.insert(branch.clone(), rx);
+        self.plan[i].1 = Run::Checking {
+            pane,
+            branch,
+            base,
+        };
+    }
+
+    /// Recoge las comprobaciones que terminaron y devuelve un aviso por cada una que falló.
+    fn poll_checks(&mut self) -> Vec<String> {
+        let mut news = Vec::new();
+        for (s, run) in &mut self.plan {
+            let Run::Checking { pane, branch, base } = run else {
+                continue;
+            };
+            let result = match self.checks.get(branch).map(Receiver::try_recv) {
+                Some(Err(TryRecvError::Empty)) => continue,
+                Some(Ok(result)) => result,
+                _ => Err("se perdió la comprobación; reintenta".into()),
+            };
+            self.checks.remove(branch.as_str());
+            let (pane, branch, base) = (*pane, std::mem::take(branch), std::mem::take(base));
+            *run = match result {
+                Ok(()) => Run::Review {
+                    pane,
+                    branch,
+                    base,
+                },
+                Err(output) => {
+                    news.push(format!("«{}» no pasó la comprobación", s.title));
+                    Run::CheckFailed {
+                        pane,
+                        branch,
+                        base,
+                        output,
+                    }
+                }
+            };
+        }
+        news
+    }
+
     fn open_editor(&mut self, i: Option<usize>) {
         self.expanded = i;
         self.editor += 1;
@@ -746,6 +872,8 @@ impl Orion {
                         let commits = has_commits(&o.dir, base, branch);
                         let (branch, base) = (std::mem::take(branch), std::mem::take(base));
                         *run = Run::finished(*pane, branch, base, None, commits);
+                        // Si hay `.orion/check`, la comprobación va antes de la revisión.
+                        o.start_check(ctx, i);
                     }
                 }
                 Intent::Retry(i) => {
@@ -755,10 +883,15 @@ impl Orion {
                     for j in after.unwrap_or_default().into_iter().chain([i]) {
                         let dir = &o.dir;
                         if let Some((_, run)) = o.plan.get_mut(j)
-                            && (j == i || matches!(run, Run::Done { .. } | Run::Closed { .. }))
+                            && (j == i
+                                || matches!(
+                                    run,
+                                    Run::Done { .. } | Run::Closed { .. } | Run::CheckFailed { .. }
+                                ))
                             && run.can_retry()
                         {
                             run.retry(|base, branch| has_commits(dir, base, branch));
+                            o.start_check(ctx, j);
                         }
                     }
                 }
@@ -894,6 +1027,7 @@ impl Orion {
             return Vec::new();
         }
         let (mut launched, mut waiting, mut news) = (Vec::new(), 0, Vec::new());
+        news.extend(self.orchestrate.list[k].poll_checks());
         news.extend(self.check_commits(ctx, k));
         for i in 0..self.orchestrate.list[k].plan.len() {
             let o = &self.orchestrate.list[k];
@@ -940,7 +1074,9 @@ impl Orion {
                 _ => None,
             };
             if let Some(run) = next {
-                self.orchestrate.list[k].plan[i].1 = run;
+                let o = &mut self.orchestrate.list[k];
+                o.plan[i].1 = run;
+                o.start_check(ctx, i);
             }
         }
         if !launched.is_empty() {
@@ -1270,6 +1406,33 @@ mod tests {
             }
         );
         assert!(!run.can_retry());
+    }
+
+    #[test]
+    fn a_failed_check_blocks_dependents_until_retried() {
+        let mut run = Run::CheckFailed {
+            pane: 7,
+            branch: "orion/a-1".into(),
+            base: "abc".into(),
+            output: "error: boom".into(),
+        };
+        assert!(run.can_retry() && !run.succeeded());
+        let (why, bad) = run.label("a");
+        assert!(bad && why.contains("boom"));
+        assert!(
+            matches!(gate(&[("a", run.dep())]), Gate::Blocked(w) if w.contains("comprobación"))
+        );
+        // Reintentar con commits vuelve a «por revisar»; `start_check` lo pasa a «comprobando»
+        // y, si pasa, otra vez a «por revisar», sin perder la pestaña de «Pedir cambios».
+        run.retry(|_, _| true);
+        assert!(matches!(run, Run::Review { pane: 7, .. }));
+        // Mientras comprueba, las que dependen de ella esperan.
+        let checking = Run::Checking {
+            pane: 7,
+            branch: "b".into(),
+            base: "c".into(),
+        };
+        assert_eq!(gate(&[("a", checking.dep())]), Gate::Wait);
     }
 
     #[test]
