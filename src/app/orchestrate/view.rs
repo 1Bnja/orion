@@ -40,6 +40,8 @@ pub(super) enum Intent {
     Back,
     Forget,
     Resume,
+    /// Fusionar las ramas del plan terminado en una rama `feat/…` nueva.
+    Integrate,
     /// Pedir la limpieza del plan terminado (pide confirmación), y responderla.
     Clean,
     CancelClean,
@@ -1635,7 +1637,18 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                     if o.paused && Button::new("Reanudar", Kind::Secondary).show(ui).clicked() {
                         out.push(Intent::Resume);
                     }
-                    if o.plan.iter().all(|(_, run)| run.succeeded())
+                    let finished = o.plan.iter().all(|(_, run)| run.succeeded());
+                    if finished
+                        && Button::new("Integrar", Kind::Secondary)
+                            .show(ui)
+                            .on_hover_text(
+                                "Crea feat/<plan> desde la rama actual y fusiona las ramas del plan                                  en orden de rondas. Con un conflicto se detiene.",
+                            )
+                            .clicked()
+                    {
+                        out.push(Intent::Integrate);
+                    }
+                    if finished
                         && Button::new("Limpiar", Kind::Secondary)
                             .show(ui)
                             .on_hover_text(

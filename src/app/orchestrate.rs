@@ -339,6 +339,27 @@ fn stored_path() -> Option<PathBuf> {
     crate::config::config_path().map(|p| p.with_file_name("orchestrate.json"))
 }
 
+/// «Integrar»: fusiona las ramas del plan en `feat/<primera subtarea>`, por rondas y, dentro de
+/// cada una, en el orden del plan. Devuelve lo que hay que avisar.
+/// ponytail: el plan no guarda un nombre; se usa el título de su primera subtarea.
+fn integrate_plan(o: &Orchestrate) -> String {
+    let subtasks: Vec<&Subtask> = o.plan.iter().map(|(s, _)| s).collect();
+    let rounds = view::rounds(&subtasks);
+    let mut order: Vec<usize> = (0..o.plan.len()).collect();
+    order.sort_by_key(|&i| rounds[i]);
+    let branches: Vec<String> = (order.iter())
+        .filter_map(|&i| o.plan[i].1.branch().map(String::from))
+        .collect();
+    let name = subtasks.first().map_or("plan", |s| s.title.as_str());
+    match crate::agents::integrate(&o.dir, name, &branches) {
+        Ok(branch) => format!(
+            "{} integradas en {branch}, que quedó activa. Falta correr la comprobación,              hacer push y abrir el PR; después, «Limpiar».",
+            branches.len()
+        ),
+        Err(e) => format!("No pude integrar: {e}"),
+    }
+}
+
 /// Un plan leído del disco: los agentes que estaban trabajando ya no tienen pestaña.
 fn interrupted(mut plan: Vec<(Subtask, Run)>) -> Vec<(Subtask, Run)> {
     for (_, run) in &mut plan {
@@ -845,6 +866,10 @@ impl Orion {
                 }
                 Intent::Forget => o.forget(),
                 Intent::Resume => o.paused = false,
+                Intent::Integrate => {
+                    let text = integrate_plan(o);
+                    self.show_toast(text);
+                }
                 Intent::Clean => self.ask_clean_plan(),
                 Intent::CancelClean => o.cleanup = None,
                 Intent::ConfirmClean => self.clean_plan(ctx),
