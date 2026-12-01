@@ -2,13 +2,15 @@
 //! worktrees) y a la derecha el detalle del commit elegido, o del WIP, con el diff de un archivo.
 
 use super::chrome::{
-    Icon, draw_icon, icon_button, icon_text_button, label, medium, section_header, selectable_row,
+    Icon, draw_icon, draw_logo, icon_button, icon_text_button, label, medium, section_header,
+    selectable_row,
 };
 use super::graph::{GraphView, Prefs, date_utc};
 use super::graph_actions::{Actions, Target, open_file};
 use crate::colors::{surface, theme};
 use crate::git_graph::{self, Commit, Details, FileChange, RefItem, Refs};
 use crate::git_ops;
+use crate::logo::Logo;
 use eframe::egui::{self, FontId, RichText, Sense, pos2, vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,22 @@ const STAGED: &str = "+";
 
 fn is_wip(id: &str) -> bool {
     id == WIP || id == STAGED
+}
+
+/// Si la rama local `name` es de un agente, con qué logo se muestra: la de un plan en curso, el
+/// de su ejecutor; `claude/…` (Claude Code) y `codex/…`, el suyo; otra `orion/…` (de un plan ya
+/// terminado o de un agente abierto en un worktree), el genérico. `None` = es tuya.
+fn agent_logo(name: &str, plans: &HashMap<String, Logo>) -> Option<Logo> {
+    if let Some(&logo) = plans.get(name) {
+        return Some(logo);
+    }
+    let prefix = name.split_once('/')?.0;
+    match prefix {
+        "claude" => Some(Logo::Claude),
+        "codex" => Some(Logo::Codex),
+        "orion" => Some(Logo::Generic),
+        _ => None,
+    }
 }
 
 /// Un diff partido en líneas, y si se recortó por largo.
@@ -120,6 +138,13 @@ pub(super) struct Panels {
     /// Qué secciones del panel izquierdo están abiertas (ramas, remotas, tags, stashes,
     /// worktrees).
     pub(super) sections: [bool; 5],
+    /// Si la sección «Agentes» está abierta (va aparte de `sections`, que se guarda con 5).
+    pub(super) agents_open: bool,
+    /// Las ramas de los planes del orquestador en curso en este repo, con el logo de su
+    /// ejecutor. Las pone la ventana en cada frame.
+    pub(super) plan_branches: HashMap<String, Logo>,
+    /// Se pidió ver en el orquestador la tarjeta de esta rama.
+    pub(super) open_plan: Option<String>,
     /// Anchos actuales de los dos paneles.
     pub(super) left_w: f32,
     pub(super) right_w: f32,
@@ -143,6 +168,9 @@ impl Panels {
             wip: Vec::new(),
             wip_open: false,
             sections: prefs.sections,
+            agents_open: prefs.agents_open,
+            plan_branches: HashMap::new(),
+            open_plan: None,
             left_w: prefs.left_w,
             right_w: prefs.right_w,
             notice: None,
@@ -284,25 +312,55 @@ impl Panels {
                     }
                     ui.separator();
                 }
-                let sections: [(&str, &[RefItem], Icon); 5] = [
-                    ("Ramas", &self.refs.local, Icon::GitBranch),
-                    ("Remotas", &self.refs.remote, Icon::Cloud),
-                    ("Tags", &self.refs.tags, Icon::Tag),
-                    ("Stashes", &self.refs.stashes, Icon::Archive),
-                    ("Worktrees", &self.refs.worktrees, Icon::Folder),
+                // Las ramas de los agentes van en su propia sección, para no mezclarse con las tuyas.
+                let plans = &self.plan_branches;
+                let (agents, mine): (Vec<&RefItem>, Vec<&RefItem>) = (self.refs.local.iter())
+                    .partition(|item| agent_logo(&item.name, plans).is_some());
+                // El último valor: qué casilla de `sections` la abre (`None` = `agents_open`).
+                let sections: [(&str, Vec<&RefItem>, Icon, Option<usize>); 6] = [
+                    ("Ramas", mine, Icon::GitBranch, Some(0)),
+                    ("Agentes", agents, Icon::Terminal, None),
+                    (
+                        "Remotas",
+                        self.refs.remote.iter().collect(),
+                        Icon::Cloud,
+                        Some(1),
+                    ),
+                    ("Tags", self.refs.tags.iter().collect(), Icon::Tag, Some(2)),
+                    (
+                        "Stashes",
+                        self.refs.stashes.iter().collect(),
+                        Icon::Archive,
+                        Some(3),
+                    ),
+                    (
+                        "Worktrees",
+                        self.refs.worktrees.iter().collect(),
+                        Icon::Folder,
+                        Some(4),
+                    ),
                 ];
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| {
-                        for (i, (title, items, icon)) in sections.into_iter().enumerate() {
-                            let open = self.sections[i];
-                            if section_header(ui, icon, title, items.len(), open) {
-                                self.sections[i] = !open;
-                            }
-                            if !self.sections[i] {
+                        for (title, items, icon, slot) in sections {
+                            let open = slot.map_or(self.agents_open, |i| self.sections[i]);
+                            // Sin ramas de agentes, la sección no se muestra.
+                            if title == "Agentes" && items.is_empty() {
                                 continue;
                             }
-                            let branches = matches!(title, "Ramas" | "Remotas");
+                            if section_header(ui, icon, title, items.len(), open) {
+                                match slot {
+                                    Some(i) => self.sections[i] = !open,
+                                    None => self.agents_open = !open,
+                                }
+                            }
+                            if !slot.map_or(self.agents_open, |i| self.sections[i]) {
+                                continue;
+                            }
+                            // Las ramas de agentes son locales: se tratan como «Ramas».
+                            let local = matches!(title, "Ramas" | "Agentes");
+                            let branches = local || title == "Remotas";
                             let merged = actions.merged_count();
                             if title == "Ramas" && merged > 0 {
                                 let text = format!("Borrar fusionadas ({merged})");
@@ -313,7 +371,7 @@ impl Panels {
                                     actions.ask_delete_merged();
                                 }
                             }
-                            for item in items {
+                            for &item in &items {
                                 // De un worktree basta la carpeta; la ruta va en el tooltip.
                                 let name = match title {
                                     "Worktrees" => Path::new(&item.name)
@@ -325,6 +383,9 @@ impl Panels {
                                 };
                                 let (rect, response) = selectable_row(ui, 24.0, false);
                                 let mut x = rect.min.x + 6.0;
+                                let logo = (title == "Agentes")
+                                    .then(|| agent_logo(&item.name, plans))
+                                    .flatten();
                                 if item.current {
                                     draw_icon(
                                         ui,
@@ -332,11 +393,30 @@ impl Panels {
                                         pos2(x + 7.0, rect.center().y),
                                         theme().accent(),
                                     );
+                                } else if let Some(logo) = logo {
+                                    let left = pos2(x, rect.center().y);
+                                    draw_logo(ui, logo, left, theme().secondary());
                                 }
                                 x += 18.0;
                                 // Junto a una rama local, cuánto va adelante y atrás de su upstream.
                                 let mut end = rect.max.x - 6.0;
-                                let track = (title == "Ramas")
+                                // De un plan en curso: un botón lleva a su tarjeta en el orquestador.
+                                let in_plan = title == "Agentes" && plans.contains_key(&item.name);
+                                if in_plan {
+                                    let button = egui::Rect::from_center_size(
+                                        pos2(end - 9.0, rect.center().y),
+                                        vec2(18.0, 18.0),
+                                    );
+                                    let id = egui::Id::unique(("grafo-plan", &item.name));
+                                    if icon_button(ui, button, id, Icon::ExternalLink)
+                                        .on_hover_text("Ver su tarjeta en el orquestador")
+                                        .clicked()
+                                    {
+                                        self.open_plan = Some(item.name.clone());
+                                    }
+                                    end -= 22.0;
+                                }
+                                let track = local
                                     .then(|| actions.tracking(&item.name))
                                     .flatten()
                                     .filter(|&(ahead, behind)| ahead + behind > 0);
@@ -357,7 +437,7 @@ impl Panels {
                                     end = drawn.min.x - 6.0;
                                 }
                                 // Ya fusionada: atenuada y con el ícono de merge.
-                                let merged = title == "Ramas" && actions.is_merged(&item.name);
+                                let merged = local && actions.is_merged(&item.name);
                                 if merged {
                                     let center = pos2(end - 8.0, rect.center().y);
                                     draw_icon(ui, Icon::GitMerge, center, theme().muted());
@@ -376,6 +456,9 @@ impl Panels {
                                 };
                                 label(ui.painter(), text_rect, name, font, color);
                                 let mut hover = format!("{}\n{}", item.name, short(&item.target));
+                                if in_plan {
+                                    hover += "\nDe un plan del orquestador en curso";
+                                }
                                 if merged {
                                     hover += "\nYa fusionada en la rama actual";
                                 }
@@ -384,7 +467,7 @@ impl Panels {
                                     clicked = Some(item.target.clone());
                                 }
                                 let target = match title {
-                                    "Ramas" => Some(Target::Local(item.name.clone())),
+                                    "Ramas" | "Agentes" => Some(Target::Local(item.name.clone())),
                                     "Remotas" => Some(Target::Remote(item.name.clone())),
                                     "Tags" => Some(Target::Tag(item.name.clone())),
                                     "Stashes" => {
@@ -392,7 +475,7 @@ impl Panels {
                                     }
                                     _ => Some(Target::Worktree(PathBuf::from(&item.name))),
                                 };
-                                if title == "Ramas" && response.double_clicked() {
+                                if local && response.double_clicked() {
                                     actions.checkout(ui.ctx(), &item.name);
                                 }
                                 response.context_menu(|ui| {
@@ -405,6 +488,18 @@ impl Panels {
                                         );
                                         if only.clicked() {
                                             change = Some(Some(item.name.clone()));
+                                            ui.close();
+                                        }
+                                        if in_plan
+                                            && icon_text_button(
+                                                ui,
+                                                Icon::ExternalLink,
+                                                "Ver en el orquestador",
+                                                true,
+                                            )
+                                            .clicked()
+                                        {
+                                            self.open_plan = Some(item.name.clone());
                                             ui.close();
                                         }
                                         ui.separator();
@@ -848,6 +943,20 @@ mod tests {
     use eframe::egui::Shape;
 
     #[test]
+    fn agent_branches_get_their_own_logo_and_yours_none() {
+        let plans = HashMap::from([("orion/api-1".to_string(), Logo::Gemini)]);
+        // De un plan en curso: el logo de su ejecutor, aunque empiece con `orion/`.
+        assert_eq!(agent_logo("orion/api-1", &plans), Some(Logo::Gemini));
+        assert_eq!(agent_logo("orion/viejo-1", &plans), Some(Logo::Generic));
+        assert_eq!(agent_logo("claude/wizardly-x", &plans), Some(Logo::Claude));
+        assert_eq!(agent_logo("codex/fix", &plans), Some(Logo::Codex));
+        // Las tuyas quedan en «Ramas», también con barra en el nombre.
+        for mine in ["main", "feat/grafo", "fix/orion", "claudette/x"] {
+            assert_eq!(agent_logo(mine, &plans), None, "{mine}");
+        }
+    }
+
+    #[test]
     fn diff_line_kinds() {
         assert_eq!(line_kind("+nueva"), LineKind::Added);
         assert_eq!(line_kind("+"), LineKind::Added);
@@ -918,7 +1027,9 @@ mod tests {
         for expected in [
             "Todas las ramas",
             "Ramas",
-            "(2)",
+            // `orion/tarea-1` va aparte, en «Agentes»: «Ramas» queda con `main` sola.
+            "Agentes",
+            "(1)",
             "+2",
             "bin",
             "-viejo",

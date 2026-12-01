@@ -256,6 +256,8 @@ pub(super) struct Prefs {
     show_tags: bool,
     /// Las secciones abiertas del panel izquierdo.
     pub(super) sections: [bool; 5],
+    /// Si la sección «Agentes» está abierta.
+    pub(super) agents_open: bool,
     /// Anchos de los paneles de refs y de detalle.
     pub(super) left_w: f32,
     pub(super) right_w: f32,
@@ -269,6 +271,7 @@ impl Default for Prefs {
             show_remotes: true,
             show_tags: true,
             sections: [true, true, false, false, false],
+            agents_open: true,
             left_w: 210.0,
             right_w: 380.0,
         }
@@ -1426,6 +1429,21 @@ impl GraphTab {
         self.actions.terminal.take()
     }
 
+    /// La rama cuya tarjeta del orquestador se pidió ver, si alguna.
+    pub(super) fn take_open_plan(&mut self) -> Option<String> {
+        self.panels.open_plan.take()
+    }
+
+    /// El repo que muestra.
+    pub(super) fn repo(&self) -> &Path {
+        &self.repo
+    }
+
+    /// Las ramas de los planes en curso en este repo, con el logo de su ejecutor.
+    pub(super) fn set_plan_branches(&mut self, plans: HashMap<String, crate::logo::Logo>) {
+        self.panels.plan_branches = plans;
+    }
+
     /// La segunda línea de su fila en la barra lateral.
     pub(super) fn detail(&self) -> String {
         match (&self.view, &self.error) {
@@ -1480,6 +1498,7 @@ impl GraphTab {
             show_remotes: view.show_remotes,
             show_tags: view.show_tags,
             sections: self.panels.sections,
+            agents_open: self.panels.agents_open,
             left_w: self.panels.left_w,
             right_w: self.panels.right_w,
         };
