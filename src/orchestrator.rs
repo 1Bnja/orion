@@ -315,6 +315,8 @@ fn instructions(
         "Eres el planificador de Orion. Divide la tarea de abajo en subtareas que distintos agentes \
          hagan en paralelo, cada uno en su propia rama de git. Prefiere subtareas independientes. \
          Si la tarea no se puede dividir, devuelve una sola subtarea.\n\
+         Más vale pocas subtareas bien cortadas que muchas chicas: cada agente arranca de cero y \
+         vuelve a pagar el contexto inicial.\n\
          Puedes leer el repositorio para planificar mejor, pero no cambies nada.\n\
          Para cada subtarea: un título corto (unas 4 palabras), un prompt completo que se entienda \
          solo, y el ejecutor más barato que la haga bien, según para qué sirve cada uno:\n{}\n\
@@ -327,6 +329,8 @@ fn instructions(
          terminan, desde sus ramas. Úsalo solo cuando haga falta: cada `after` hace esperar.\n\
          `files`: los archivos que la subtarea va a cambiar o crear, rutas desde la raíz. Solo los \
          que de verdad tocará.\n\
+         Cada prompt tiene que nombrar las funciones y los tipos que hay que cambiar: lo que \
+         leíste no les llega a los agentes.\n\
          Cada prompt tiene que pedirle al agente que, al terminar, haga commit de su trabajo en su rama.\n\
          {}Si conviene, la última subtarea puede ser una revisión del conjunto que dependa de las demás.\n\
          Escribe títulos y prompts en el idioma de la tarea.\n{answer}\nTarea:\n{task}",
@@ -606,17 +610,58 @@ pub(crate) fn map_files(subtasks: &mut [Subtask], root: &Path, graph: Option<&Fi
     }
 }
 
-/// Los pares de subtareas que correrían en paralelo (ninguna espera a la otra, ni a través de
-/// terceras) y pueden chocar: `(a, b, por qué)`, con `a < b`.
-/// ponytail: recorre todas las aristas por cada par en cada frame; con 6 subtareas alcanza.
-pub(crate) fn clashes(plan: &[Subtask], graph: Option<&FileGraph>) -> Vec<(usize, usize, String)> {
-    // `after` solo apunta hacia atrás: una pasada alcanza para saber todo lo que espera cada una.
+/// Todo lo que espera cada subtarea, directa o transitivamente.
+fn waits(plan: &[Subtask]) -> Vec<Vec<usize>> {
+    // `after` solo apunta hacia atrás: una pasada alcanza.
     let mut waits: Vec<Vec<usize>> = Vec::with_capacity(plan.len());
     for s in plan {
         let mut all = s.after.clone();
         all.extend(s.after.iter().filter_map(|&j| waits.get(j)).flatten());
         waits.push(all);
     }
+    waits
+}
+
+/// Suma a la línea de archivos de cada subtarea lo que no tiene que tocar: los `files` de las que
+/// corren en paralelo. Va al lanzar y no en `map_files`, porque hasta entonces `after` y la lista
+/// de subtareas se pueden editar. Se llama una sola vez por plan: no quita una frase anterior.
+/// ponytail: nombra hasta `MAX_PROMPT_FILES` rutas ajenas; las que sobran no se avisan.
+pub(crate) fn forbid_parallel(plan: &mut [Subtask]) {
+    let waits = waits(plan);
+    for i in 0..plan.len() {
+        // Las propias y las ya nombradas.
+        let mut seen = plan[i].files.clone();
+        let mut room = MAX_PROMPT_FILES;
+        let mut line = std::mem::take(&mut plan[i].start_here);
+        for (j, other) in plan.iter().enumerate() {
+            if j == i || waits[i].contains(&j) || waits[j].contains(&i) {
+                continue;
+            }
+            let mut theirs: Vec<&str> = Vec::new();
+            for file in &other.files {
+                if theirs.len() < room && !seen.contains(file) {
+                    seen.push(file.clone());
+                    theirs.push(file);
+                }
+            }
+            if !theirs.is_empty() {
+                room -= theirs.len();
+                line += &format!(
+                    " No toques: {} (son de «{}», que corre en paralelo).",
+                    theirs.join(", "),
+                    other.title
+                );
+            }
+        }
+        plan[i].start_here = line;
+    }
+}
+
+/// Los pares de subtareas que correrían en paralelo (ninguna espera a la otra, ni a través de
+/// terceras) y pueden chocar: `(a, b, por qué)`, con `a < b`.
+/// ponytail: recorre todas las aristas por cada par en cada frame; con 6 subtareas alcanza.
+pub(crate) fn clashes(plan: &[Subtask], graph: Option<&FileGraph>) -> Vec<(usize, usize, String)> {
+    let waits = waits(plan);
     let mut found = Vec::new();
     for (b, second) in plan.iter().enumerate() {
         for (a, first) in plan.iter().enumerate().take(b) {
@@ -1570,6 +1615,32 @@ executor = "mi-agente --interactive {prompt}"
         // Sin archivos válidos, no hay línea.
         assert!(plan[1].files.is_empty() && plan[1].start_here.is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_the_files_of_parallel_subtasks_are_forbidden() {
+        // A y B en paralelo; C va después de A, y D después de C.
+        let mut plan = [
+            with_files(&["Cargo.toml"], &[]),
+            with_files(&["README.md", "Cargo.toml"], &[]),
+            with_files(&["build.rs"], &[0]),
+            with_files(&[], &[2]),
+        ];
+        plan[1].title = "B".into();
+        map_files(&mut plan, Path::new(env!("CARGO_MANIFEST_DIR")), None);
+        forbid_parallel(&mut plan);
+        // Sin `build.rs` (C espera a A) ni `Cargo.toml` (también es propio).
+        let a = &plan[0].start_here;
+        assert!(a.starts_with("Empieza por: Cargo.toml."), "{a}");
+        assert!(
+            a.ends_with(" No toques: README.md (son de «B», que corre en paralelo)."),
+            "{a}"
+        );
+        // Sin archivos propios igual se avisa; a lo que espera (C y, a través de ella, A), no.
+        assert_eq!(
+            plan[3].start_here,
+            " No toques: README.md, Cargo.toml (son de «B», que corre en paralelo)."
+        );
     }
 
     #[test]

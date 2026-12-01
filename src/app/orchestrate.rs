@@ -17,7 +17,7 @@ use super::{AgentStatus, Orion, Tab, folder_name, same_path_key};
 use crate::file_graph::FileGraph;
 use crate::orchestrator::{
     Dep, Gate, MAX_SUBTASKS, PLANNERS, Planner, Prepared, Subtask, add_subtask, agent_command,
-    conflict_note, gate, has_commits, launch_blocker, map_files, prepare_worktree,
+    conflict_note, forbid_parallel, gate, has_commits, launch_blocker, map_files, prepare_worktree,
     project_instructions, remove_subtask, suggest_executors, toggle_dependency,
 };
 use eframe::egui;
@@ -810,10 +810,16 @@ impl Orion {
 
     /// Lanza el plan del proyecto `k`: las subtareas sin dependencias arrancan ya; las demás
     /// esperan su ronda.
-    pub(super) fn launch_plan(&mut self, ctx: &egui::Context, k: usize, subtasks: Vec<Subtask>) {
+    pub(super) fn launch_plan(
+        &mut self,
+        ctx: &egui::Context,
+        k: usize,
+        mut subtasks: Vec<Subtask>,
+    ) {
         let Some(o) = self.orchestrate.list.get_mut(k) else {
             return;
         };
+        forbid_parallel(&mut subtasks);
         o.plan = subtasks.into_iter().map(|s| (s, Run::Waiting)).collect();
         o.paused = false;
         o.committed.clear();
