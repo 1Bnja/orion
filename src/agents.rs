@@ -673,6 +673,36 @@ pub(crate) fn merge_branch(repo: &Path, branch: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Crea `feat/<name>` desde la rama actual de `repo` (con `-2`, `-3`… si ya existe), la deja
+/// activa y le fusiona `branches` en ese orden. Con un conflicto se detiene (la fusión se deshace,
+/// la rama queda con lo ya fusionado) y el error dice cuál rama chocó. Devuelve la rama creada.
+/// ponytail: sin push ni PR ni comprobación del proyecto; eso lo corre quien integra.
+pub(crate) fn integrate(repo: &Path, name: &str, branches: &[String]) -> Result<String, String> {
+    if !git(repo, &["status", "--porcelain"])?.is_empty() {
+        return Err(
+            "el repo principal tiene cambios sin guardar: guárdalos antes de integrar".into(),
+        );
+    }
+    let name = slug(name);
+    let mut target = format!("feat/{name}");
+    for n in 2.. {
+        if !branch_exists(repo, &target) {
+            break;
+        }
+        target = format!("feat/{name}-{n}");
+    }
+    git(repo, &["checkout", "-q", "-b", &target])?;
+    for (i, branch) in branches.iter().enumerate() {
+        merge_branch(repo, branch).map_err(|e| {
+            format!(
+                "{branch} no entró en {target} (ya entraron {i} de {}): {e}",
+                branches.len()
+            )
+        })?;
+    }
+    Ok(target)
+}
+
 /// Si el trabajo de `branch` ya está en la rama actual de `repo`, aunque haya entrado por
 /// squash merge: es ancestro, o fusionarla no cambiaría el árbol de HEAD. Con HEAD suelto no hay
 /// rama actual: siempre false.
@@ -1143,6 +1173,42 @@ no-existe
         assert_eq!(git(&repo, &["status", "--porcelain"]).unwrap(), "");
         let kept = std::fs::read_to_string(repo.join("a.txt")).unwrap();
         assert_eq!(kept.trim(), "del repo");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn integrate_merges_in_order_and_stops_on_conflict() {
+        let (base, repo, wt) = repo_with_agent("integrate");
+        let wt2 = create_worktree(&repo, "b", None).unwrap();
+        commit_file(
+            &wt, "b.txt", "hola
+",
+        );
+        commit_file(
+            &wt2,
+            "a.txt",
+            "del otro
+",
+        );
+        let both = ["orion/a-1".to_string(), "orion/b-1".to_string()];
+        assert_eq!(integrate(&repo, "Mi plan", &both).unwrap(), "feat/mi-plan");
+        assert_eq!(current_branch(&repo).unwrap(), "feat/mi-plan");
+        assert!(integrated(&repo, "orion/a-1") && integrated(&repo, "orion/b-1"));
+        // Con la rama ya tomada, una nueva; y un conflicto avisa cuál chocó y cuántas entraron.
+        git(&repo, &["checkout", "-q", "-"]).unwrap();
+        commit_file(
+            &wt,
+            "a.txt",
+            "del agente
+",
+        );
+        let err = integrate(&repo, "Mi plan", &both).unwrap_err();
+        assert!(
+            err.contains("orion/b-1") && err.contains("ya entraron 1 de 2"),
+            "{err}"
+        );
+        assert_eq!(current_branch(&repo).unwrap(), "feat/mi-plan-2");
+        assert_eq!(git(&repo, &["status", "--porcelain"]).unwrap(), "");
         let _ = std::fs::remove_dir_all(&base);
     }
 
