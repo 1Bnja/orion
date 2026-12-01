@@ -214,7 +214,7 @@ impl Session {
     /// Procesa lo que la shell imprimió desde el último frame (sin bloquear).
     /// Con mucha salida (un `cat` de un archivo enorme) para a los `OUTPUT_BUDGET`:
     /// así la ventana se sigue dibujando y Ctrl+C llega. Devuelve true si quedó salida pendiente.
-    #[cfg(test)]
+    #[cfg(all(test, windows))] // lo usan los tests con una shell real, que son de Windows
     pub(super) fn process_output(&mut self) -> bool {
         self.process_output_until(Instant::now() + OUTPUT_BUDGET)
     }
