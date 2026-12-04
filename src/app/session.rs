@@ -82,6 +82,10 @@ pub(super) struct Session {
     pub(super) agent: Option<AgentWatch>,
     /// Cuándo llegó la última salida de la shell (ver `busy`).
     last_output: Instant,
+    /// El asistente: qué comando falló y qué propone (ver `assist`).
+    pub(super) assist: super::assist::Assist,
+    /// Si el asistente está activado en la configuración (lo pone `update_assist`).
+    pub(super) assist_on: bool,
 }
 
 /// Un comando que terminó en una pestaña que no miras avisa solo si tardó al menos esto
@@ -189,6 +193,8 @@ impl Session {
             cwd: None,
             agent: None,
             last_output: Instant::now(),
+            assist: Default::default(),
+            assist_on: false,
         })
     }
 
@@ -235,12 +241,21 @@ impl Session {
                         if let Some(agent) = &mut self.agent {
                             agent.on_mark(&mark);
                         }
-                        let finished = matches!(mark, Mark::Finished(_));
+                        let finished = match mark {
+                            Mark::Finished(code) => Some(code),
+                            _ => None,
+                        };
+                        if mark == Mark::OutputStart {
+                            self.forget_assist();
+                        }
                         self.blocks.on_mark(mark, &self.term);
-                        if let Some(block) = self.blocks.list.last().filter(|_| finished)
+                        if let Some(block) = self.blocks.list.last().filter(|_| finished.is_some())
                             && block.duration.is_some_and(|d| d >= LONG_COMMAND)
                         {
                             self.alert = Some(format!("Terminó: {}", block.command));
+                        }
+                        if let Some(code) = finished {
+                            self.note_finished(code);
                         }
                     }
                 }
@@ -380,6 +395,35 @@ impl Session {
                     self.jump_to_block(key == egui::Key::ArrowUp);
                     continue;
                 }
+                // Cmd+I (Ctrl+Shift+I en Windows y Linux): preguntarle al asistente por el error.
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if !alt_screen && super::assist::is_shortcut(key, modifiers) => {
+                    self.ask_assist();
+                    continue;
+                }
+                // → con una sugerencia del asistente a la vista: se escribe en la línea, sin Enter.
+                // Va como pegado: la shell la inserta tal cual, sin interpretar nada.
+                egui::Event::Key {
+                    key: egui::Key::ArrowRight,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.is_none() && self.ghost_command().is_some() => {
+                    match self.take_assist_command() {
+                        Some(command) => paste_bytes(&command, bracketed),
+                        None => continue,
+                    }
+                }
+                // Escape con una sugerencia a la vista: se quita (no se manda a la shell).
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    ..
+                } if self.dismiss_assist() => continue,
                 // Escape con un bloque marcado: quitar la marca y volver al prompt (no se manda a la shell).
                 egui::Event::Key {
                     key: egui::Key::Escape,

@@ -349,6 +349,19 @@ impl Blocks {
         self.history = history;
     }
 
+    /// Índice del bloque del prompt si la línea está vacía: el último bloque espera un comando y
+    /// el cursor sigue justo donde empieza lo que se escribe (la marca B). Orion no ve el editor
+    /// de línea de la shell; esto alcanza para saber que no escribiste nada.
+    /// ponytail: si mueves el cursor con ← hasta el principio de algo ya escrito, también da
+    /// «vacía»; comparar con el texto de la fila lo evitaría, pero los temas pintan cosas ahí.
+    pub(crate) fn empty_prompt<T>(&self, term: &Term<T>) -> Option<usize> {
+        let index = self.list.len().checked_sub(1)?;
+        let block = &self.list[index];
+        let cursor = term.grid().cursor.point;
+        let here = (absolute_row(term, cursor.line), cursor.column.0);
+        (block.output.is_none() && block.command_start == Some(here)).then_some(index)
+    }
+
     /// El bloque abierto (el último, si todavía no terminó).
     fn current(&mut self) -> Option<&mut Block> {
         self.list.last_mut().filter(|b| b.end.is_none())
