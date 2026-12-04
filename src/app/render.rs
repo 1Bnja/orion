@@ -1,5 +1,6 @@
 //! Dibujar la terminal: celdas con sus colores y estilos, cursor, selección y mouse.
 
+use super::chrome::{Icon, paint_icon};
 use super::session::Session;
 use crate::blocks::{
     Status, format_duration, logical_line, visible_logical_lines, visible_rows_of,
@@ -309,6 +310,17 @@ pub(super) fn status_color(status: Status) -> egui::Color32 {
         Status::Done(Some(0), _) | Status::Done(None, _) => theme().ansi[2],
         Status::Done(Some(_), _) => theme().ansi[1],
     }
+}
+
+/// Margen a los lados del texto en la etiqueta del bloque y en sus botones.
+const CHIP_PAD: f32 = 6.0;
+const CHIP_RADIUS: f32 = 4.0;
+
+/// La fila donde va la etiqueta de un bloque: la primera de `rows` (fila, dónde termina su
+/// texto) que deja aire antes de `left`, donde empieza la etiqueta. None = ninguna.
+fn label_row(mut rows: impl Iterator<Item = (usize, f32)>, left: f32) -> Option<usize> {
+    rows.find(|&(_, end)| end + 12.0 <= left)
+        .map(|(row, _)| row)
 }
 
 /// Texto de la etiqueta de la derecha: "✓ 120 ms", "✗ 3 · 1.2 s", "● 4.0 s" mientras corre.
@@ -919,22 +931,34 @@ impl Session {
                     }
                     let color = status_color(view.status);
                     let galley = painter.layout_no_wrap(label, small.clone(), color);
-                    let row_top = tops[view.first];
-                    let mut pos = egui::pos2(
-                        rect.max.x - 4.0 - galley.size().x,
-                        row_top + (cell.y - galley.size().y) / 2.0,
+                    // Etiqueta y botones: el mismo alto, centrados en su fila.
+                    let chip_height = (galley.size().y + 4.0).min(cell.y - 2.0);
+                    let left = rect.max.x - 4.0 - galley.size().x - CHIP_PAD;
+                    // Va en la primera fila del bloque cuyo texto no llega hasta ella: con un
+                    // comando largo baja a su segunda línea (o a la salida) en vez de taparlo.
+                    let text_end = |row: usize| {
+                        screen[row]
+                            .iter()
+                            .rposition(|c| c.c != ' ' && !is_spacer(c))
+                            .map_or(rect.min.x, |col| rect.min.x + (col + 1) as f32 * cell.x)
+                    };
+                    let rows = (view.first..=view.last).filter(|&r| !hidden[r]);
+                    let center_y = match label_row(rows.map(|r| (r, text_end(r))), left) {
+                        Some(row) => tops[row] + cell.y / 2.0,
+                        // Todas las filas llegan hasta el borde: al aire de arriba del bloque si
+                        // hay, y si no, sobre el texto (con su fondo, se sigue leyendo).
+                        None if view.first > 0 => tops[view.first] - gap / 2.0,
+                        None => tops[view.first] + cell.y / 2.0,
+                    };
+                    let pill = egui::Rect::from_min_max(
+                        egui::pos2(left, (center_y - chip_height / 2.0).round()),
+                        egui::pos2(rect.max.x - 4.0 + CHIP_PAD, 0.0),
                     );
-                    // Si el comando llega hasta donde va la etiqueta, la etiqueta sube al aire entre
-                    // bloques (sobre la línea separadora) para no tapar el texto.
-                    let text_end = screen[view.first]
-                        .iter()
-                        .rposition(|c| c.c != ' ' && !is_spacer(c))
-                        .map_or(rect.min.x, |col| rect.min.x + (col + 1) as f32 * cell.x);
-                    if view.first > 0 && text_end + 12.0 > pos.x {
-                        pos.y = (row_top - gap / 2.0 - galley.size().y / 2.0).round();
-                    }
-                    let pill =
-                        egui::Rect::from_min_size(pos, galley.size()).expand2(egui::vec2(6.0, 1.0));
+                    let pill = pill.with_max_y(pill.min.y + chip_height);
+                    let pos = egui::pos2(
+                        pill.min.x + CHIP_PAD,
+                        pill.center().y - galley.size().y / 2.0,
+                    );
                     // Clic en la etiqueta: colapsar o expandir el bloque.
                     let id = ui.scope_id().with(("bloque", view.index));
                     let click = ui.interact(pill, id, egui::Sense::click());
@@ -943,10 +967,10 @@ impl Session {
                     } else {
                         theme().line()
                     };
-                    painter.rect_filled(pill, 4.0, theme().bg);
+                    painter.rect_filled(pill, CHIP_RADIUS, theme().bg);
                     painter.rect_stroke(
                         pill,
-                        4.0,
+                        CHIP_RADIUS,
                         egui::Stroke::new(1.0, border),
                         egui::StrokeKind::Inside,
                     );
@@ -966,40 +990,60 @@ impl Session {
                         }
                     }
 
-                    // Bloque terminado bajo el mouse o marcado: botones para copiar, a la izquierda de la etiqueta.
+                    // Bloque terminado bajo el mouse o marcado: botones para copiar, a la izquierda
+                    // de la etiqueta. Se dibujan como ella (mismo alto, borde y fondo), con el
+                    // ícono de copiar y el texto en una sola línea.
                     let active = hovered.is_some_and(|h| h.index == view.index)
                         || marked == Some(view.index);
                     if done && active {
-                        let mut right = pill.min.x - 6.0;
+                        let mut right = pill.min.x - 4.0;
                         let buttons = [
                             (
-                                "⧉ salida",
+                                "salida",
                                 "Copiar la salida",
                                 BlockAction::CopyOutput(view.index),
                             ),
                             (
-                                "⧉ comando",
+                                "comando",
                                 "Copiar el comando",
                                 BlockAction::CopyCommand(view.index),
                             ),
                         ];
+                        let icon = (chip_height - 6.0).clamp(8.0, 12.0);
                         for (text, tip, action) in buttons {
-                            let text = egui::RichText::new(text)
-                                .font(small.clone())
-                                .color(theme().ansi[7]);
-                            let width = painter
-                                .layout_no_wrap(text.text().into(), small.clone(), theme().fg)
-                                .size()
-                                .x;
+                            let galley =
+                                painter.layout_no_wrap(text.into(), small.clone(), theme().fg);
+                            let width = CHIP_PAD + icon + 4.0 + galley.size().x + CHIP_PAD;
                             let r = egui::Rect::from_min_max(
-                                egui::pos2(right - width - 12.0, pill.min.y),
+                                egui::pos2(right - width, pill.min.y),
                                 egui::pos2(right, pill.max.y),
                             );
-                            let button = egui::Button::new(text)
-                                .fill(theme().bg)
-                                .stroke(egui::Stroke::new(1.0, theme().line()))
-                                .corner_radius(4.0);
-                            if ui.put(r, button).on_hover_text(tip).clicked() {
+                            let response = ui.interact(r, id.with(text), egui::Sense::click());
+                            let (fg, border) = if response.hovered() {
+                                (theme().fg, theme().fg.gamma_multiply(0.5))
+                            } else {
+                                (theme().muted(), theme().line())
+                            };
+                            painter.rect_filled(r, CHIP_RADIUS, theme().bg);
+                            painter.rect_stroke(
+                                r,
+                                CHIP_RADIUS,
+                                egui::Stroke::new(1.0, border),
+                                egui::StrokeKind::Inside,
+                            );
+                            let icon_center =
+                                egui::pos2(r.min.x + CHIP_PAD + icon / 2.0, r.center().y);
+                            paint_icon(&painter, Icon::Copy, icon_center, fg, icon);
+                            let text_pos = egui::pos2(
+                                r.min.x + CHIP_PAD + icon + 4.0,
+                                r.center().y - galley.size().y / 2.0,
+                            );
+                            painter.galley(text_pos, galley, fg);
+                            if response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
                                 actions.push(action);
                             }
                             right = r.min.x - 4.0;
@@ -1093,6 +1137,20 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_label_goes_down_to_the_first_row_that_has_room() {
+        // La etiqueta empieza en x = 500: la fila 3 llega hasta 495 (sin aire), la 4 hasta 120.
+        let rows = [(3, 495.0), (4, 120.0), (5, 80.0)];
+        assert_eq!(label_row(rows.into_iter(), 500.0), Some(4));
+        // Un comando corto: se queda en su fila.
+        assert_eq!(
+            label_row([(3, 200.0), (4, 100.0)].into_iter(), 500.0),
+            Some(3)
+        );
+        // Todas llenas: no hay fila.
+        assert_eq!(label_row([(3, 600.0)].into_iter(), 500.0), None);
+    }
 
     #[test]
     fn rows_leave_room_before_blocks() {
