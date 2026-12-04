@@ -1,91 +1,90 @@
-//! Empty home: the logo, the name and the quick actions with their shortcuts, shown when no
-//! terminal is open. Every color comes from the theme.
+//! El inicio vacío: lo que se ve cuando no hay ninguna terminal abierta. Va al estilo de las
+//! pantallas de inicio de Linear, Zed o Claude: el logo pequeño, el nombre, una tarjeta tenue con
+//! las dos acciones que importan al empezar y, debajo, una pista para encontrar todo lo demás.
+//! Sin bordes ni colores propios: todo sale del tema, así se ve igual de bien en claro y oscuro.
 
 use super::chrome::{Icon, draw_icon_size, label, medium};
 use super::overlay::mix;
 use super::{Action, Orion};
 use crate::colors::{surface, theme};
+use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind,
-    TextureHandle, pos2, vec2,
+    self, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, pos2,
+    vec2,
 };
 
-/// One quick action shown on the home screen.
+/// Una acción de la tarjeta.
 struct Shortcut {
     label: &'static str,
-    detail: &'static str,
     icon: Icon,
     keys: &'static str,
     action: Action,
 }
 
-fn shortcuts() -> [Shortcut; 5] {
+/// Solo lo que se hace al empezar. El resto (configuración, barra lateral…) está en la paleta,
+/// y la pista de abajo dice cómo abrirla.
+fn shortcuts() -> [Shortcut; 2] {
     [
         Shortcut {
             label: "Nueva pestaña",
-            detail: "Abre una terminal",
             icon: Icon::Plus,
             keys: keys!("+Shift+T"),
             action: Action::NewTab(None),
         },
         Shortcut {
             label: "Nuevo proyecto",
-            detail: "Elige un repo y quién trabajará en él",
             icon: Icon::Folder,
             keys: keys!("+Shift+O"),
             action: Action::NewProject,
         },
-        Shortcut {
-            label: "Paleta de comandos",
-            detail: "Busca cualquier acción",
-            icon: Icon::Search,
-            keys: keys!("+Shift+P"),
-            action: Action::Palette,
-        },
-        Shortcut {
-            label: "Barra lateral",
-            detail: "Muestra u oculta las pestañas",
-            icon: Icon::Sidebar,
-            keys: keys!("+B"),
-            action: Action::ToggleSidebar,
-        },
-        Shortcut {
-            label: "Configuración",
-            detail: "Tema, fuente, shell y más",
-            icon: Icon::Gear,
-            keys: keys!("+,"),
-            action: Action::OpenSettings,
-        },
     ]
 }
 
-/// One key as it is drawn in its own cap: on macOS the usual glyphs, elsewhere the word.
-fn key_cap(part: &str) -> &str {
-    if cfg!(target_os = "macos") {
-        match part {
-            "Cmd" => "⌘",
-            "Shift" => "⇧",
-            "Alt" | "Option" => "⌥",
-            "Ctrl" => "⌃",
-            other => other,
-        }
-    } else {
-        part
+const PALETTE_KEYS: &str = keys!("+Shift+P");
+
+/// Un atajo como texto corrido. En macOS, con los símbolos y en el orden de los menús del
+/// sistema (⌃⌥⇧⌘ y la tecla al final, sin separadores): `Cmd+Shift+T` → `⇧⌘T`. En los demás
+/// sistemas queda como está: `Ctrl+Shift+T`.
+fn shortcut_text(keys: &str, mac: bool) -> String {
+    if !mac {
+        return keys.to_owned();
     }
+    const ORDER: [(&str, &str); 5] = [
+        ("Ctrl", "⌃"),
+        ("Alt", "⌥"),
+        ("Option", "⌥"),
+        ("Shift", "⇧"),
+        ("Cmd", "⌘"),
+    ];
+    let parts: Vec<&str> = keys.split('+').collect();
+    let mut text: String = ORDER
+        .iter()
+        .filter(|(name, _)| parts.contains(name))
+        .map(|(_, glyph)| *glyph)
+        .collect();
+    for part in parts {
+        if !ORDER.iter().any(|(name, _)| *name == part) {
+            text.push_str(part);
+        }
+    }
+    text
 }
 
-/// Size of the key caps and the gap between them.
-const CAP_H: f32 = 24.0;
-const CAP_GAP: f32 = 4.0;
-const CAP_PAD: f32 = 8.0;
-const ROW_H: f32 = 58.0;
-const ROW_GAP: f32 = 8.0;
-const MAX_WIDTH: f32 = 560.0;
-/// The square behind the logo, and the cat inside it.
-const TILE: f32 = 112.0;
-const MARK: f32 = 78.0;
-/// Logo, name and tagline: what goes above the actions.
-const HERO_H: f32 = TILE + 108.0;
+fn shortcut(keys: &str) -> String {
+    shortcut_text(keys, cfg!(target_os = "macos"))
+}
+
+/// El logo, sin cuadro detrás: una marca, no un ícono de app.
+const MARK: f32 = 36.0;
+const NAME_SIZE: f32 = 20.0;
+/// Logo, nombre y el aire hasta la tarjeta.
+const HERO_H: f32 = MARK + 14.0 + NAME_SIZE + 36.0;
+const CARD_W: f32 = 340.0;
+const CARD_PAD: f32 = 6.0;
+const ROW_H: f32 = 40.0;
+const ROW_GAP: f32 = 2.0;
+/// De la tarjeta a la pista de abajo, y la pista misma.
+const HINT_H: f32 = 24.0 + 16.0;
 
 const LOGO_SVG: &[u8] = include_bytes!("../../assets/logo.svg");
 
@@ -118,8 +117,17 @@ impl Orion {
     pub(super) fn draw_home(&mut self, ui: &mut egui::Ui, area: egui::Rect) -> Option<Action> {
         let frame = surface(theme().sidebar());
         ui.painter().rect_filled(area, 0.0, frame);
-        let pad = egui::Vec2::splat(super::PANE_GAP);
-        let inner = egui::Rect::from_min_max(area.min + pad, area.max - pad);
+        // El mismo marco que los paneles de la terminal (`draw_panes`): junto a la barra lateral
+        // no hay hueco a la izquierda, así el inicio y la terminal quedan en el mismo lugar.
+        let left = if self.sidebar_hidden {
+            super::PANE_GAP
+        } else {
+            0.0
+        };
+        let inner = egui::Rect::from_min_max(
+            area.min + egui::vec2(left, 0.0),
+            area.max - egui::Vec2::splat(super::PANE_GAP),
+        );
         ui.painter()
             .rect_filled(inner, super::PANE_RADIUS, surface(theme().bg));
         ui.painter().rect_stroke(
@@ -132,129 +140,149 @@ impl Orion {
     }
 }
 
-/// A step from the background towards the text color.
+/// Un paso del fondo hacia el color del texto: los rellenos tenues que reemplazan a los bordes.
 fn tone(strength: f32) -> Color32 {
     mix(theme().bg, theme().fg, strength)
 }
 
+/// El logo en píxeles enteros, un texel por píxel, para que los bordes queden nítidos.
+fn paint_mark(ui: &egui::Ui, painter: &egui::Painter, center: Pos2) {
+    let scale = ui.ctx().pixels_per_point();
+    let side = (MARK * scale).round();
+    let texture = logo_texture(ui.ctx(), side as u32);
+    let corner = center - vec2(side, side) / (2.0 * scale);
+    let corner = pos2(
+        (corner.x * scale).round() / scale,
+        (corner.y * scale).round() / scale,
+    );
+    let mark = Rect::from_min_size(corner, vec2(side, side) / scale);
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    painter.image(texture.id(), mark, uv, theme().secondary());
+}
+
 fn paint_home(ui: &mut egui::Ui, rect: Rect) -> Option<Action> {
     let list = shortcuts();
-    let list_h = list.len() as f32 * (ROW_H + ROW_GAP) - ROW_GAP;
-    // In a short pane the actions matter more than the logo.
-    let hero = rect.height() >= HERO_H + list_h + 32.0;
-    let block_h = list_h + if hero { HERO_H } else { 0.0 };
-    let mut y = (rect.center().y - block_h / 2.0).max(rect.min.y + 12.0);
+    let card_h = CARD_PAD * 2.0 + list.len() as f32 * (ROW_H + ROW_GAP) - ROW_GAP;
+    // En un panel bajo, las acciones importan más que el logo.
+    let hero = rect.height() >= HERO_H + card_h + HINT_H + 64.0;
+    let block_h = card_h + HINT_H + if hero { HERO_H } else { 0.0 };
+    // Un poco por encima del centro: el centro óptico, como en casi todas las pantallas vacías.
+    let center_y = rect.center().y - rect.height() * 0.04;
+    let mut y = (center_y - block_h / 2.0).max(rect.min.y + 12.0);
+    let cx = rect.center().x;
     let painter = ui.painter().with_clip_rect(rect);
 
     if hero {
-        let tile = Rect::from_center_size(pos2(rect.center().x, y + TILE / 2.0), vec2(TILE, TILE));
-        painter.rect(
-            tile,
-            28.0,
-            tone(0.07),
-            Stroke::new(1.0, tone(0.18)),
-            StrokeKind::Inside,
-        );
-        let scale = ui.ctx().pixels_per_point();
-        let side = (MARK * scale).round();
-        let texture = logo_texture(ui.ctx(), side as u32);
-        // On whole pixels, one texel per pixel: the edges stay sharp.
-        let corner = tile.center() - vec2(side, side) / (2.0 * scale);
-        let corner = pos2(
-            (corner.x * scale).round() / scale,
-            (corner.y * scale).round() / scale,
-        );
-        let mark = Rect::from_min_size(corner, vec2(side, side) / scale);
-        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        painter.image(texture.id(), mark, uv, theme().fg);
-
+        paint_mark(ui, &painter, pos2(cx, y + MARK / 2.0));
         painter.text(
-            pos2(rect.center().x, tile.max.y + 34.0),
-            Align2::CENTER_CENTER,
+            pos2(cx, y + MARK + 14.0 + NAME_SIZE / 2.0),
+            egui::Align2::CENTER_CENTER,
             "Orion",
-            medium(30.0),
+            medium(NAME_SIZE),
             theme().fg,
-        );
-        painter.text(
-            pos2(rect.center().x, tile.max.y + 64.0),
-            Align2::CENTER_CENTER,
-            "Tus terminales y agentes, en un solo lugar",
-            FontId::proportional(15.0),
-            tone(0.68),
         );
         y += HERO_H;
     }
 
-    let width = MAX_WIDTH.min(rect.width() - 32.0);
+    let width = CARD_W.min(rect.width() - 48.0);
+    let card = Rect::from_min_size(pos2(cx - width / 2.0, y), vec2(width, card_h));
+    painter.rect_filled(card, 12.0, tone(0.035));
+
     let mut action = None;
+    let mut row_y = card.min.y + CARD_PAD;
     for item in list {
-        let row = Rect::from_min_size(pos2(rect.center().x - width / 2.0, y), vec2(width, ROW_H));
+        let row = Rect::from_min_size(
+            pos2(card.min.x + CARD_PAD, row_y),
+            vec2(card.width() - CARD_PAD * 2.0, ROW_H),
+        );
         let id = ui.scope_id().with(("home", item.label));
         let response = ui.interact(row, id, Sense::click());
         let hover = ui
             .ctx()
-            .animate_bool_with_time(id.with("hover"), response.hovered(), 0.06);
-        let down = response.is_pointer_button_down_on();
-        let body = if down { row.shrink(1.0) } else { row };
-        painter.rect(
-            body,
-            12.0,
-            tone(0.025 + 0.045 * hover),
-            Stroke::new(1.0, tone(0.13 + 0.17 * hover)),
-            StrokeKind::Inside,
-        );
-
-        let icon =
-            Rect::from_center_size(pos2(body.min.x + 30.0, body.center().y), vec2(36.0, 36.0));
-        painter.rect_filled(icon, 9.0, tone(0.08 + 0.05 * hover));
-        draw_icon_size(ui, item.icon, icon.center(), theme().fg, 18.0);
-
-        // Caps from the right edge inwards, so the last key sits at the end of the row.
-        let mut x = body.max.x - 14.0;
-        for part in item.keys.rsplit('+') {
-            let galley = painter.layout_no_wrap(key_cap(part).into(), medium(12.5), theme().fg);
-            let cap_w = (galley.size().x + CAP_PAD * 2.0).max(CAP_H);
-            let cap = Rect::from_min_max(
-                pos2(x - cap_w, body.center().y - CAP_H / 2.0),
-                pos2(x, body.center().y + CAP_H / 2.0),
-            );
-            painter.rect(
-                cap,
-                6.0,
-                tone(0.06),
-                Stroke::new(1.0, tone(0.22)),
-                StrokeKind::Inside,
-            );
-            painter.galley(cap.center() - galley.size() / 2.0, galley, theme().fg);
-            x -= cap_w + CAP_GAP;
-        }
-
-        let line = |offset: f32| {
-            Rect::from_min_max(
-                pos2(icon.max.x + 14.0, body.center().y + offset - 10.0),
-                pos2(x - 8.0, body.center().y + offset + 10.0),
-            )
+            .animate_bool_with_time(id.with("hover"), response.hovered(), 0.08);
+        let down = if response.is_pointer_button_down_on() {
+            0.02
+        } else {
+            0.0
         };
-        label(&painter, line(-9.0), item.label, medium(15.0), theme().fg);
-        label(
-            &painter,
-            line(10.0),
-            item.detail,
-            FontId::proportional(12.5),
-            tone(0.62),
+        // Sin mouse encima, la fila es del mismo color que la tarjeta: no hay cajas dentro de cajas.
+        painter.rect_filled(row, 8.0, tone(0.035 + 0.035 * hover + down));
+
+        let ink = mix(theme().muted(), theme().fg, hover);
+        draw_icon_size(
+            ui,
+            item.icon,
+            pos2(row.min.x + 20.0, row.center().y),
+            ink,
+            16.0,
         );
+
+        let keys = painter.layout_no_wrap(
+            shortcut(item.keys),
+            FontId::proportional(12.5),
+            theme().muted(),
+        );
+        let keys_x = row.max.x - 14.0 - keys.size().x;
+        painter.galley(
+            pos2(keys_x, row.center().y - keys.size().y / 2.0),
+            keys,
+            theme().muted(),
+        );
+
+        let text = Rect::from_min_max(
+            pos2(row.min.x + 40.0, row.min.y),
+            pos2(keys_x - 12.0, row.max.y),
+        );
+        label(&painter, text, item.label, medium(14.0), theme().fg);
 
         if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             action = Some(item.action);
         }
-        y += ROW_H + ROW_GAP;
+        row_y += ROW_H + ROW_GAP;
     }
+
+    // La pista: texto y nada más, para que la tarjeta siga siendo lo único que se toca.
+    let mut job = LayoutJob::default();
+    let format = |font: FontId, color: Color32| TextFormat {
+        font_id: font,
+        color,
+        ..Default::default()
+    };
+    job.append(
+        &shortcut(PALETTE_KEYS),
+        0.0,
+        format(medium(12.5), theme().secondary()),
+    );
+    job.append(
+        "  para buscar cualquier acción",
+        0.0,
+        format(FontId::proportional(12.5), theme().muted()),
+    );
+    let hint = painter.layout_job(job);
+    painter.galley(
+        pos2(cx - hint.size().x / 2.0, card.max.y + HINT_H - 16.0),
+        hint,
+        theme().muted(),
+    );
     action
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn los_atajos_en_mac_van_con_simbolos_y_en_orden() {
+        assert_eq!(shortcut_text("Cmd+Shift+T", true), "⇧⌘T");
+        assert_eq!(shortcut_text("Shift+Cmd+P", true), "⇧⌘P");
+        assert_eq!(shortcut_text("Cmd+,", true), "⌘,");
+        assert_eq!(shortcut_text("Ctrl+Alt+Cmd+K", true), "⌃⌥⌘K");
+    }
+
+    #[test]
+    fn fuera_de_mac_los_atajos_quedan_como_estan() {
+        assert_eq!(shortcut_text("Ctrl+Shift+T", false), "Ctrl+Shift+T");
+    }
 
     #[test]
     fn the_logo_svg_has_a_face_with_cut_out_eyes() {

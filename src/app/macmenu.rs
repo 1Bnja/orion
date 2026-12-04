@@ -74,7 +74,7 @@ const ITEMS: [(&str, &str, Keys, Command); 13] = [
     ),
     (
         "close-pane",
-        "Cerrar panel",
+        "Quitar de la vista",
         Some((true, Code::KeyW)),
         Command::ClosePane,
     ),

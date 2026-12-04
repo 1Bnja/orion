@@ -80,8 +80,9 @@ pub(super) struct Session {
     pub(super) cwd: Option<std::path::PathBuf>,
     /// El agente que Orion escribió en este panel, seguido por las marcas de la shell.
     pub(super) agent: Option<AgentWatch>,
-    /// Cuándo llegó la última salida de la shell (ver `busy`).
-    last_output: Instant,
+    /// Si la salida de su programa es trabajo o solo reacción a algo de Orion (ver `busy`).
+    /// En una `Cell`: `write` toma `&self` y también la toca.
+    pulse: Cell<Pulse>,
     /// El asistente: qué comando falló y qué propone (ver `assist`).
     pub(super) assist: super::assist::Assist,
     /// Si el asistente está activado en la configuración (lo pone `update_assist`).
@@ -123,6 +124,59 @@ fn asks(row: &str) -> bool {
 /// aguantan las pausas de un modelo entre una herramienta y la siguiente.
 const QUIET: Duration = Duration::from_secs(2);
 
+/// La salida que llega hasta este rato después de algo que hizo Orion (una tecla, el aviso de
+/// foco, un cambio de tamaño) es la respuesta del programa a eso, no trabajo propio.
+const REACTION: Duration = Duration::from_millis(400);
+
+/// Lo que tiene que durar una racha de salida para contar como trabajo. Un agente que trabaja
+/// anima su indicador sin parar; un redibujo suelto dura unas decenas de milisegundos.
+const SUSTAIN: Duration = Duration::from_millis(600);
+
+/// Lo que escriben los agentes mientras trabajan (en minúsculas): con esto a la vista están
+/// trabajando aunque la salida se pause. Claude Code: «✻ Thinking… (esc to interrupt)»;
+/// Codex: «Working (5s • Esc to interrupt)».
+/// ponytail: es el texto de cada agente; uno que lo diga distinto depende solo de la racha.
+const WORKING: [&str; 1] = ["esc to interrupt"];
+
+/// Si un agente está trabajando, por su salida. Antes bastaba con cualquier salida en los
+/// últimos `QUIET`, y los agentes de pantalla completa redibujan aunque esperen: al ganar o
+/// perder la ventana el foco, al cambiar de tamaño el panel o con el eco de lo que escribes.
+/// Cada redibujo se veía como dos segundos de «Trabajando». Ahora la salida que responde a
+/// algo de Orion no cuenta, y la que llega sola tiene que sostenerse un rato.
+#[derive(Clone, Copy, Default)]
+struct Pulse {
+    /// Lo último que Orion le mandó o le cambió al programa.
+    poked: Option<Instant>,
+    /// La racha de salida en curso: cuándo empezó y cuándo llegó lo último.
+    burst: Option<(Instant, Instant)>,
+}
+
+impl Pulse {
+    fn poke(&mut self, at: Instant) {
+        self.poked = Some(at);
+    }
+
+    fn output(&mut self, at: Instant) {
+        if self
+            .poked
+            .is_some_and(|poked| at.saturating_duration_since(poked) < REACTION)
+        {
+            return;
+        }
+        match &mut self.burst {
+            Some((_, last)) if at.saturating_duration_since(*last) < QUIET => *last = at,
+            burst => *burst = Some((at, at)),
+        }
+    }
+
+    fn working(&self, now: Instant) -> bool {
+        self.burst.is_some_and(|(start, last)| {
+            now.saturating_duration_since(last) < QUIET
+                && last.saturating_duration_since(start) >= SUSTAIN
+        })
+    }
+}
+
 /// Tiempo máximo por frame para procesar la salida de *todas* las shells juntas. El resto queda
 /// para el próximo frame. A ~60 MB/s son unos 600 KB por frame: de sobra para cualquier uso normal.
 /// Es uno solo y no uno por panel: con tres agentes escribiendo, tres topes eran 30 ms por frame.
@@ -141,7 +195,17 @@ impl Session {
     /// Lanza la shell `kind` (índice en `SHELLS`) del tamaño `grid`.
     /// PowerShell arranca con la integración de Orion: marca cada prompt y comando con OSC 133.
     pub(super) fn new(ctx: &egui::Context, grid: (u16, u16), kind: usize) -> Result<Self, Error> {
-        let shell = SHELLS[kind].spawn(pty_size(grid))?;
+        Self::new_in(ctx, grid, kind, None)
+    }
+
+    /// Como `new`, pero la shell arranca en `cwd` (sin escribirle un `cd` que quede a la vista).
+    pub(super) fn new_in(
+        ctx: &egui::Context,
+        grid: (u16, u16),
+        kind: usize,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<Self, Error> {
+        let shell = SHELLS[kind].spawn(pty_size(grid), cwd)?;
         // El Context de egui se puede clonar y usar desde otro hilo para pedir un repaint.
         let ctx = ctx.clone();
         let rx = spawn_reader(&*shell.master, move || ctx.request_repaint())?;
@@ -192,7 +256,7 @@ impl Session {
             attention: None,
             cwd: None,
             agent: None,
-            last_output: Instant::now(),
+            pulse: Cell::new(Pulse::default()),
             assist: Default::default(),
             assist_on: false,
         })
@@ -230,7 +294,9 @@ impl Session {
         let start = Instant::now();
         // try_recv no bloquea: si no hay nada (o el lector terminó), se sale del while.
         while let Ok(chunk) = self.rx.try_recv() {
-            self.last_output = start;
+            let mut pulse = self.pulse.get();
+            pulse.output(start);
+            self.pulse.set(pulse);
             for piece in self.marks.feed(&chunk) {
                 match piece {
                     Piece::Data(bytes) => self.processor.advance(&mut self.term, &bytes),
@@ -284,7 +350,30 @@ impl Session {
     /// ponytail: mira si llegaron bytes, no si cambió la pantalla; un programa que se redibuja
     /// solo, sin cambiar nada, se vería como si trabajara.
     pub(super) fn busy(&self) -> bool {
-        self.last_output.elapsed() < QUIET
+        self.pulse.get().working(Instant::now())
+            || self.bottom_rows_any(|row| {
+                let row = row.to_lowercase();
+                WORKING.iter().any(|marker| row.contains(marker))
+            })
+    }
+
+    /// Orion le mandó algo al programa o le cambió algo: lo que conteste enseguida es una
+    /// reacción, no trabajo (ver `Pulse`).
+    pub(super) fn poke(&self) {
+        let mut pulse = self.pulse.get();
+        pulse.poke(Instant::now());
+        self.pulse.set(pulse);
+    }
+
+    /// Si alguna de las filas de abajo de la pantalla cumple `test`: ahí ponen los agentes sus
+    /// diálogos y su indicador de trabajo.
+    fn bottom_rows_any(&self, test: impl Fn(&str) -> bool) -> bool {
+        let rows = crate::grid::visible_rows(&self.term);
+        let bottom = rows.len().saturating_sub(ASK_ROWS);
+        rows[bottom..].iter().any(|row| {
+            let cells = row.iter().filter(|c| !crate::grid::is_spacer(c));
+            test(&cells.map(|c| c.c).collect::<String>())
+        })
     }
 
     /// Si su programa te está pidiendo que hagas algo: aprobar un comando, aceptar un cambio,
@@ -300,12 +389,7 @@ impl Session {
         if self.attention.as_deref().is_some_and(permission) {
             return true;
         }
-        let rows = crate::grid::visible_rows(&self.term);
-        let bottom = rows.len().saturating_sub(ASK_ROWS);
-        rows[bottom..].iter().any(|row| {
-            let cells = row.iter().filter(|c| !crate::grid::is_spacer(c));
-            asks(&cells.map(|c| c.c).collect::<String>())
-        })
+        self.bottom_rows_any(asks)
     }
 
     /// Lo que un programa copió desde el último frame (OSC 52), si copió algo.
@@ -321,6 +405,7 @@ impl Session {
 
     /// Manda bytes a la shell. Si ya terminó, escribir falla; no hay nada que hacer con el error.
     pub(super) fn write(&self, bytes: &[u8]) {
+        self.poke();
         let _ = self.shell.writer.borrow_mut().write_all(bytes);
     }
 
@@ -661,5 +746,54 @@ mod agent_tests {
         assert_eq!(feed(&prompt), AgentStatus::Done(Some(2)));
         let again = [Mark::OutputStart, Mark::Finished(Some(0))];
         assert_eq!(feed(&again), AgentStatus::Done(Some(2)));
+    }
+}
+
+#[cfg(test)]
+mod pulse_tests {
+    use super::*;
+
+    /// La salida en estos milisegundos desde `t0`.
+    fn feed(pulse: &mut Pulse, t0: Instant, at_ms: impl IntoIterator<Item = u64>) {
+        for ms in at_ms {
+            pulse.output(t0 + Duration::from_millis(ms));
+        }
+    }
+
+    #[test]
+    fn un_redibujo_por_el_foco_o_una_tecla_no_es_trabajo() {
+        let t0 = Instant::now();
+        let mut pulse = Pulse::default();
+        pulse.poke(t0);
+        feed(&mut pulse, t0, [10, 40, 120, 300]);
+        assert!(!pulse.working(t0 + Duration::from_millis(350)));
+    }
+
+    #[test]
+    fn un_redibujo_suelto_tampoco() {
+        let t0 = Instant::now();
+        let mut pulse = Pulse::default();
+        feed(&mut pulse, t0, [0, 30, 60]);
+        assert!(!pulse.working(t0 + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn la_salida_sostenida_si_y_se_apaga_al_callar() {
+        let t0 = Instant::now();
+        let mut pulse = Pulse::default();
+        // Un indicador que se anima cada 100 ms durante un segundo.
+        feed(&mut pulse, t0, (0..=10).map(|i| i * 100));
+        assert!(pulse.working(t0 + Duration::from_millis(1_050)));
+        assert!(!pulse.working(t0 + Duration::from_millis(1_000) + QUIET));
+    }
+
+    #[test]
+    fn escribir_mientras_trabaja_no_corta_la_racha() {
+        let t0 = Instant::now();
+        let mut pulse = Pulse::default();
+        feed(&mut pulse, t0, (0..=5).map(|i| i * 100));
+        pulse.poke(t0 + Duration::from_millis(550));
+        feed(&mut pulse, t0, [600, 700, 1_000, 1_100]);
+        assert!(pulse.working(t0 + Duration::from_millis(1_150)));
     }
 }

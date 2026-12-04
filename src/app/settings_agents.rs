@@ -4,7 +4,7 @@
 use super::Orion;
 use super::chrome::{LOGO_SPACE, RADIUS, draw_logo, medium, toggle};
 use super::orchestrate::{display_name, member_group};
-use super::settings::{disclosure, group_heading, setting_row, viewport_id};
+use super::settings::{disclosure, dropdown, group_heading, setting_row, viewport_id};
 use crate::agents::{Located, PROVIDERS, Provider, locate, slug};
 use crate::colors::theme;
 use crate::config::{Agent, Executor, Settings};
@@ -252,7 +252,7 @@ fn difficulty(ui: &mut egui::Ui, new: &mut Settings) {
     setting_row(
         ui,
         "Sumar los agentes instalados",
-        "Ofrece al planificador los CLIs instalados que tienen plantilla",
+        "El orquestador también reparte tareas entre los agentes que ya tienes instalados",
         |ui| {
             toggle(ui, "", &mut new.auto_executors);
         },
@@ -277,10 +277,12 @@ fn difficulty(ui: &mut egui::Ui, new: &mut Settings) {
             } else {
                 label(value)
             };
-            egui::ComboBox::from_id_salt(name)
-                .width(200.0)
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
+            dropdown(
+                ui,
+                egui::ComboBox::from_id_salt(name)
+                    .width(200.0)
+                    .selected_text(selected),
+                |ui| {
                     ui.selectable_value(value, String::new(), PLANNER);
                     let mut last = String::new();
                     for (e, _) in &catalog {
@@ -296,7 +298,8 @@ fn difficulty(ui: &mut egui::Ui, new: &mut Settings) {
                         }
                         ui.selectable_value(value, e.id.clone(), display_name(&e.id));
                     }
-                });
+                },
+            );
         });
     }
 }
@@ -597,21 +600,29 @@ fn text_row(ui: &mut egui::Ui, name: &str, description: &str, value: &mut String
 fn add_form(ui: &mut egui::Ui, new: &mut Settings, panel: &mut AgentsPanel) {
     heading(ui, "Agregar agente");
     let before = panel.form.clone();
-    setting_row(ui, "Plantilla", "Rellena los campos de abajo", |ui| {
-        let name = |from: Option<usize>| from.map_or("Personalizado", |i| PROVIDERS[i].name);
-        let mut from = panel.form.from;
-        egui::ComboBox::from_id_salt("plantilla-agente")
-            .width(180.0)
-            .selected_text(name(from))
-            .show_ui(ui, |ui| {
-                for choice in (0..PROVIDERS.len()).map(Some).chain([None]) {
-                    ui.selectable_value(&mut from, choice, name(choice));
-                }
-            });
-        if from != panel.form.from {
-            panel.form = Form::from_provider(from);
-        }
-    });
+    setting_row(
+        ui,
+        "Plantilla",
+        "Parte de un agente conocido y completa los campos por ti",
+        |ui| {
+            let name = |from: Option<usize>| from.map_or("Personalizado", |i| PROVIDERS[i].name);
+            let mut from = panel.form.from;
+            dropdown(
+                ui,
+                egui::ComboBox::from_id_salt("plantilla-agente")
+                    .width(180.0)
+                    .selected_text(name(from)),
+                |ui| {
+                    for choice in (0..PROVIDERS.len()).map(Some).chain([None]) {
+                        ui.selectable_value(&mut from, choice, name(choice));
+                    }
+                },
+            );
+            if from != panel.form.from {
+                panel.form = Form::from_provider(from);
+            }
+        },
+    );
     let form = &mut panel.form;
     text_row(
         ui,
@@ -630,17 +641,17 @@ fn add_form(ui: &mut egui::Ui, new: &mut Settings, panel: &mut AgentsPanel) {
     setting_row(
         ui,
         "Worktree propio",
-        "Lo abre en una rama y carpeta nuevas",
+        "Trabaja en su propia rama y carpeta, sin tocar la tuya",
         |ui| {
-            ui.checkbox(&mut form.worktree, "");
+            toggle(ui, "", &mut form.worktree);
         },
     );
     setting_row(
         ui,
         "Usar en el orquestador",
-        "Puede recibir subtareas de un plan",
+        "El orquestador puede darle partes de una tarea",
         |ui| {
-            ui.checkbox(&mut form.orchestrate, "");
+            toggle(ui, "", &mut form.orchestrate);
         },
     );
     if form.orchestrate {

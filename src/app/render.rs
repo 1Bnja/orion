@@ -40,7 +40,6 @@ use eframe::egui::text::LayoutSection;
 use eframe::egui::text::TextFormat;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -526,6 +525,8 @@ impl Session {
                     // La grilla y la shell tienen que coincidir: si no, la shell corta líneas donde no debe.
                     self.term.resize(term_size(grid));
                     let _ = self.shell.master.resize(pty_size(grid));
+                    // El programa se redibuja al nuevo tamaño: eso no es que esté trabajando.
+                    self.poke();
                 }
 
                 // `area` = toda la superficie (para el mouse); `rect` = donde va el texto, después del margen.
@@ -633,7 +634,8 @@ impl Session {
                     }
                 }
                 if !report.is_empty() {
-                    let _ = self.shell.writer.borrow_mut().write_all(&report);
+                    // Por `write`: lo que el programa redibuje al mover el mouse es reacción.
+                    self.write(&report);
                 }
 
                 // --- Dónde va cada fila: con aire antes de cada bloque ---

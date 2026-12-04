@@ -1,7 +1,8 @@
 //! La sección «Asistente» de Configuración: qué modelo sugiere arreglos cuando un comando falla,
 //! dónde está (Ollama o una API compatible con OpenAI) y un botón para probarlo.
 
-use super::settings::{setting_row, viewport_id};
+use super::chrome::toggle;
+use super::settings::{dropdown, how_to, setting_row, viewport_id};
 use crate::assistant::{AssistantSettings, PRESETS, Protocol};
 use crate::colors::theme;
 use crate::config::Settings;
@@ -27,22 +28,25 @@ pub(super) struct AssistantPanel {
 
 pub(super) fn section(ui: &mut egui::Ui, new: &mut Settings, panel: &mut AssistantPanel) {
     let a = &mut new.assistant;
-    ui.label(
-        egui::RichText::new(format!(
-            "Cuando un comando falla, aprieta {} y un modelo de lenguaje te dice por qué y \
-                 cómo arreglarlo. → escribe el arreglo en la línea (no lo ejecuta) y Esc lo \
-                 descarta.",
-            super::assist::SHORTCUT
-        ))
-        .color(theme().muted()),
+    // Cómo se usa, con las teclas dibujadas como teclas: se entiende de un vistazo.
+    how_to(
+        ui,
+        &[
+            (
+                super::assist::SHORTCUT,
+                "Cuando un comando falla, pregúntale qué pasó",
+            ),
+            ("→", "Escribe el arreglo en la línea, sin ejecutarlo"),
+            ("Esc", "Descarta la sugerencia"),
+        ],
     );
-    ui.add_space(6.0);
+    ui.add_space(10.0);
     setting_row(
         ui,
         "Activar el asistente",
-        "Opcional; apagado por defecto",
+        "Cuando un comando falla, te ofrece preguntarle a un modelo qué pasó. Viene apagado",
         |ui| {
-            ui.checkbox(&mut a.enabled, "");
+            toggle(ui, "", &mut a.enabled);
         },
     );
     ui.add_enabled_ui(a.enabled, |ui| {
@@ -50,19 +54,19 @@ pub(super) fn section(ui: &mut egui::Ui, new: &mut Settings, panel: &mut Assista
         model(ui, a, panel);
         setting_row(
             ui,
-            "Preguntar solo al fallar",
+            "Preguntar sin que lo pidas",
             &format!(
-                "En cada error, sin esperar a que aprietes {}",
+                "Al fallar un comando le pregunta enseguida, sin esperar a que aprietes {}",
                 super::assist::SHORTCUT
             ),
             |ui| {
-                ui.checkbox(&mut a.auto_suggest, "");
+                toggle(ui, "", &mut a.auto_suggest);
             },
         );
         setting_row(
             ui,
             "Líneas de salida",
-            "Cuántas del final se le mandan al modelo",
+            "Cuántas líneas del final del error ve el modelo: más contexto, más tokens",
             |ui| {
                 ui.add(egui::DragValue::new(&mut a.max_output_lines).range(5..=400));
             },
@@ -89,9 +93,10 @@ fn provider(ui: &mut egui::Ui, a: &mut AssistantSettings) {
         "Proveedor",
         "Ollama corre en tu equipo; el resto, en la nube",
         |ui| {
-            egui::ComboBox::from_id_salt("assistant-provider")
-                .selected_text(current)
-                .show_ui(ui, |ui| {
+            dropdown(
+                ui,
+                egui::ComboBox::from_id_salt("assistant-provider").selected_text(current),
+                |ui| {
                     for preset in &PRESETS {
                         if ui
                             .selectable_label(current == preset.name, preset.name)
@@ -103,7 +108,8 @@ fn provider(ui: &mut egui::Ui, a: &mut AssistantSettings) {
                             a.api_key_env = preset.api_key_env.into();
                         }
                     }
-                });
+                },
+            );
         },
     );
     let (hint, description) = match a.provider {
@@ -181,13 +187,15 @@ fn model(ui: &mut egui::Ui, a: &mut AssistantSettings, panel: &mut AssistantPane
             } else {
                 &a.model
             };
-            egui::ComboBox::from_id_salt("assistant-model")
-                .selected_text(selected.to_string())
-                .show_ui(ui, |ui| {
+            dropdown(
+                ui,
+                egui::ComboBox::from_id_salt("assistant-model").selected_text(selected.to_string()),
+                |ui| {
                     for m in &models {
                         ui.selectable_value(&mut a.model, m.clone(), m);
                     }
-                });
+                },
+            );
         } else {
             ui.add(egui::TextEdit::singleline(&mut a.model).desired_width(240.0));
         }

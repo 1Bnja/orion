@@ -105,7 +105,10 @@ impl Project {
 }
 
 const WIDTH: f32 = 660.0;
-const PAD: i8 = 20;
+/// La distancia al borde de arriba (y la misma abajo): la de todas las hojas.
+const TOP: f32 = overlay::SHEET_TOP;
+/// Lo mínimo que necesita una tarjeta de agente para que su nombre y su detalle se lean.
+const CARD_MIN: f32 = 230.0;
 
 /// Lo que se pidió desde la ventana en este frame: se aplica después de dibujarla.
 #[derive(Default)]
@@ -176,7 +179,8 @@ fn agent_card(
         body,
         10.0,
         tint(0.018 + 0.045 * sel + 0.025 * hover),
-        Stroke::new(1.0, tint(0.10 + 0.14 * sel + 0.10 * hover)),
+        // El borde casi no se ve hasta que la tarjeta se marca o la tocas.
+        Stroke::new(1.0, tint(0.06 + 0.16 * sel + 0.08 * hover)),
         StrokeKind::Inside,
     );
     let check =
@@ -239,7 +243,7 @@ fn switch_row(ui: &mut Ui, title: &str, detail: &str, on: bool, enabled: bool) -
         rect,
         10.0,
         tint(0.018 + 0.025 * hover),
-        Stroke::new(1.0, tint(0.10 + 0.10 * hover)),
+        Stroke::new(1.0, tint(0.06 + 0.08 * hover)),
         StrokeKind::Inside,
     );
     // El interruptor: una pastilla con un círculo que se desliza.
@@ -425,13 +429,17 @@ impl Orion {
             .map(|(choice, name, _)| (name.clone(), choice.logo(&self.settings)))
             .collect();
         let p = &mut self.project;
-        let shown = overlay::show(ctx, "proyecto", open, WIDTH, 0.07, |ui| {
-            header(ui, &mut asked);
+        let shown = overlay::show(ctx, "proyecto", open, WIDTH, TOP, |ui| {
+            let top = overlay::header(
+                ui,
+                "Nuevo proyecto",
+                "Un repo y los agentes que trabajarán en él, cada uno en su pestaña",
+                "Cerrar (Esc)",
+            );
+            asked.close |= top.close;
             overlay::divider(ui);
-            egui::Frame::new().inner_margin(PAD).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-
+            let picked = p.picked.len();
+            let body = |ui: &mut Ui, asked: &mut Asked| {
                 section(ui, "Repositorio", "la carpeta donde trabajarán");
                 // El botón primero, desde la derecha: el campo ocupa justo lo que queda. La fila tiene
                 // alto fijo: sin él, centrar en vertical estira el panel hasta el fondo de la ventana.
@@ -442,13 +450,17 @@ impl Orion {
                         asked.browse = true;
                     }
                     let width = ui.available_width();
-                    path_field(ui, p, width, &mut asked);
+                    path_field(ui, p, width, asked);
                 });
                 repo_status(ui, p);
-                folder_chips(ui, "Recientes", &recents, p.dir.as_ref(), &mut asked);
-                folder_chips(ui, "Junto a este repo", &p.siblings, p.dir.as_ref(), &mut asked);
+                folder_chips(ui, "Recientes", &recents, p.dir.as_ref(), asked);
+                folder_chips(ui, "Junto a este repo", &p.siblings, p.dir.as_ref(), asked);
 
-                section(ui, "Agentes", "marca uno o varios; cada uno abre su pestaña");
+                section(
+                    ui,
+                    "Agentes",
+                    "marca uno o varios; cada uno abre su pestaña",
+                );
                 if choices.is_empty() {
                     note(
                         ui,
@@ -457,12 +469,18 @@ impl Orion {
                         dim_text(),
                     );
                 }
+                // Dos columnas mientras quepan; en una ventana angosta, una sola.
                 let gap = 8.0;
-                let width = (ui.available_width() - gap) / 2.0;
-                for pair in choices.chunks(2) {
+                let columns = if ui.available_width() >= 2.0 * CARD_MIN + gap {
+                    2
+                } else {
+                    1
+                };
+                let width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
+                for row in choices.chunks(columns) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
-                        for (_, name, about) in pair {
+                        for (_, name, about) in row {
                             let on = p.picked.contains(name);
                             if agent_card(ui, name, about, on, width, logos[name]).clicked() {
                                 asked.toggle = Some(name.clone());
@@ -482,9 +500,10 @@ impl Orion {
                 if switch_row(ui, title, detail, p.worktree, !several).clicked() {
                     asked.worktree = Some(!p.worktree);
                 }
-            });
-            overlay::divider(ui);
-            footer(ui, p.picked.len(), blocker, &mut asked);
+            };
+            let id = egui::Id::unique("proyecto: cuerpo");
+            let foot = |ui: &mut Ui, asked: &mut Asked| footer(ui, picked, blocker, asked);
+            overlay::body_and_footer(ui, id, TOP, &mut asked, body, foot);
         })?;
 
         if !open {
@@ -550,39 +569,9 @@ impl Orion {
     }
 }
 
-fn header(ui: &mut Ui, asked: &mut Asked) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
-    let tile = Rect::from_center_size(pos2(rect.min.x + 36.0, rect.center().y), vec2(34.0, 34.0));
-    let stroke = Stroke::new(1.0, tint(0.16));
-    ui.painter()
-        .rect(tile, 9.0, tint(0.08), stroke, StrokeKind::Inside);
-    draw_icon_size(ui, Icon::Folder, tile.center(), theme().fg, 18.0);
-    let text = |y: f32| {
-        Rect::from_min_max(
-            pos2(tile.max.x + 12.0, y - 9.0),
-            pos2(rect.max.x - 60.0, y + 9.0),
-        )
-    };
-    let painter = ui.painter();
-    let title = text(rect.center().y - 9.0);
-    overlay::line_at(painter, title, "Nuevo proyecto", medium(15.5), theme().fg);
-    overlay::line_at(
-        painter,
-        text(rect.center().y + 10.0),
-        "Un repo y los agentes que trabajarán en él, cada uno en su pestaña",
-        FontId::proportional(12.0),
-        dim_text(),
-    );
-    let close = Rect::from_center_size(pos2(rect.max.x - 28.0, rect.center().y), vec2(28.0, 28.0));
-    let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(close));
-    if overlay::icon_button(&mut corner, Icon::Close, "Cerrar (Esc)").clicked() {
-        asked.close = true;
-    }
-}
-
 fn footer(ui: &mut Ui, picked: usize, blocker: Option<&str>, asked: &mut Asked) {
     egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(PAD, 12))
+        .inner_margin(egui::Margin::symmetric(overlay::PAD, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {

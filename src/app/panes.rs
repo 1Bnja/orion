@@ -1,4 +1,5 @@
-//! Splits: una pestaña se divide en paneles, cada uno con su propia shell.
+//! Splits: la vista reparte su espacio entre varias pestañas, una por panel (cada hoja es el
+//! `id` de una pestaña; ver `Orion::view`).
 //!
 //! Es un árbol. Cada `Split` reparte su espacio en partes iguales entre sus hijos, en fila
 //! (lado a lado) o en columna (uno arriba del otro); las hojas son los paneles.
@@ -11,11 +12,41 @@ pub(super) trait Leaf {
     fn id(&self) -> u64;
 }
 
+/// La vista guarda solo el `id` de cada pestaña.
+impl Leaf for u64 {
+    fn id(&self) -> u64 {
+        *self
+    }
+}
+
+/// De qué lado del panel `id` va el nuevo al dividirlo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Side {
+    /// Si queda lado a lado (y no uno arriba del otro).
+    pub(super) fn row(self) -> bool {
+        matches!(self, Side::Left | Side::Right)
+    }
+
+    /// Si va antes (a la izquierda o arriba).
+    pub(super) fn before(self) -> bool {
+        matches!(self, Side::Left | Side::Top)
+    }
+}
+
+#[derive(Clone)]
 pub(super) enum Pane<T> {
     Leaf(T),
     Split(Split<T>),
 }
 
+#[derive(Clone)]
 pub(super) struct Split<T> {
     /// true = los hijos van lado a lado; false = uno arriba del otro.
     row: bool,
@@ -31,29 +62,61 @@ impl<T: Leaf> Split<T> {
     }
 
     /// Divide el panel `id`: `new` queda a su derecha (`row`) o debajo.
+    /// Si `id` no está, devuelve `new`.
+    #[cfg(test)]
+    pub(super) fn split(&mut self, id: u64, row: bool, new: T) -> Result<(), T> {
+        let side = if row { Side::Right } else { Side::Bottom };
+        self.split_at(id, side, new)
+    }
+
+    /// Divide el panel `id` y pone `new` del lado `side`.
     /// Si en esa dirección ya hay hermanos, se suma como uno más; si no, el panel pasa a ser un split.
     /// Si `id` no está, devuelve `new`.
-    pub(super) fn split(&mut self, id: u64, row: bool, mut new: T) -> Result<(), T> {
+    pub(super) fn split_at(&mut self, id: u64, side: Side, mut new: T) -> Result<(), T> {
+        let (row, before) = (side.row(), side.before());
         for i in 0..self.children.len() {
             let hit = matches!(&self.children[i], Pane::Leaf(l) if l.id() == id);
             if hit {
+                let at = if before { i } else { i + 1 };
                 // Un split con un solo hijo (la raíz sin divisiones) puede cambiar de dirección.
                 if self.row == row || self.children.len() == 1 {
                     self.row = row;
-                    self.children.insert(i + 1, Pane::Leaf(new));
+                    self.children.insert(at, Pane::Leaf(new));
                 } else {
                     let old = self.children.remove(i);
-                    let children = vec![old, Pane::Leaf(new)];
+                    let children = if before {
+                        vec![Pane::Leaf(new), old]
+                    } else {
+                        vec![old, Pane::Leaf(new)]
+                    };
                     self.children
                         .insert(i, Pane::Split(Split { row, children }));
                 }
                 return Ok(());
             }
             if let Pane::Split(sub) = &mut self.children[i] {
-                match sub.split(id, row, new) {
+                match sub.split_at(id, side, new) {
                     Ok(()) => return Ok(()),
                     Err(back) => new = back,
                 }
+            }
+        }
+        Err(new)
+    }
+
+    /// Pone `new` en el lugar del panel `id`. Si `id` no está, devuelve `new`.
+    pub(super) fn replace(&mut self, id: u64, mut new: T) -> Result<(), T> {
+        for child in &mut self.children {
+            match child {
+                Pane::Leaf(leaf) if leaf.id() == id => {
+                    *leaf = new;
+                    return Ok(());
+                }
+                Pane::Leaf(_) => {}
+                Pane::Split(sub) => match sub.replace(id, new) {
+                    Ok(()) => return Ok(()),
+                    Err(back) => new = back,
+                },
             }
         }
         Err(new)
@@ -172,12 +235,6 @@ pub(super) fn neighbor(rects: &[(u64, egui::Rect)], from: u64, dir: egui::Vec2) 
 mod tests {
     use super::*;
 
-    impl Leaf for u64 {
-        fn id(&self) -> u64 {
-            *self
-        }
-    }
-
     fn ids(split: &Split<u64>) -> Vec<u64> {
         split.leaves().into_iter().copied().collect()
     }
@@ -243,5 +300,28 @@ mod tests {
         assert_eq!(neighbor(&r, 2, -right), Some(0));
         assert_eq!(neighbor(&r, 1, egui::vec2(0.0, 1.0)), Some(2));
         assert_eq!(neighbor(&r, 0, egui::vec2(0.0, -1.0)), None); // no hay nada arriba
+    }
+
+    #[test]
+    fn a_pane_can_go_on_any_side() {
+        let mut tree = Split::new(0);
+        tree.split_at(0, Side::Left, 1).unwrap(); // 1 | 0
+        assert_eq!(ids(&tree), [1, 0]);
+        tree.split_at(0, Side::Top, 2).unwrap(); // 1 | (2 / 0)
+        assert_eq!(ids(&tree), [1, 2, 0]);
+        let r = rects(&tree);
+        let at = |id| r.iter().find(|(i, _)| *i == id).unwrap().1;
+        assert_eq!(at(2).max.y, 50.0); // arriba de 0
+        assert_eq!(at(1).width(), 50.0);
+    }
+
+    #[test]
+    fn replacing_keeps_the_place() {
+        let mut tree = Split::new(0);
+        tree.split(0, true, 1).unwrap();
+        tree.split(1, false, 2).unwrap(); // 0 | (1 / 2)
+        tree.replace(2, 7).unwrap();
+        assert_eq!(ids(&tree), [0, 1, 7]);
+        assert_eq!(tree.replace(9, 8), Err(8));
     }
 }

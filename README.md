@@ -37,7 +37,8 @@ its own branch, and Orion tells you when one of them needs you.
   ones no tab uses, skipping any with unsaved changes; a branch is deleted only once its work is in
   the current branch (squash merges count). When a whole orchestrator plan has succeeded,
   "Limpiar" asks for confirmation, then closes its tabs and cleans up the same way.
-- Split any pane to the right or downward, each with its own shell.
+- Split any pane to the right or downward: the new terminal gets its own row in the sidebar. Drag a
+  sidebar row onto a pane to show it beside it (an edge) or in its place (the center).
 - **Grafo tab**: the branch icon on a project header (or palette → "Ver grafo de ramas") shows the
   repo's branches and commits as a graph, with search (`Enter` jumps to the next match), ref chips
   and commit details. Fetch, pull, push, branches, stashes, merges and pull requests are there too,
@@ -179,9 +180,9 @@ switch tabs. `Cmd+1` … `Cmd+9` go to a tab.
 | `Ctrl+Shift+O` | New project: a repo and an agent, optionally in its own worktree |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab, in the order the sidebar shows them |
 | `Alt+1` … `Alt+9` | Go to that tab (by its position in the sidebar) |
-| `Ctrl+Shift+D` / `Ctrl+Shift+E` | Split the pane to the right / downward |
+| `Ctrl+Shift+D` / `Ctrl+Shift+E` | Split the view to the right / downward with a new terminal |
 | `Ctrl+Alt+←↑→↓` | Move to the neighboring pane |
-| `Ctrl+Shift+W` | Close the pane (or the tab, if it's the last pane) |
+| `Ctrl+Shift+W` | Take the pane out of the view; its terminal stays open in the sidebar |
 | `Ctrl+↑` / `Ctrl+↓` | Jump to the previous / next block |
 | `Ctrl+C` | Copy the selection or the marked block; with nothing selected, interrupt |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste |
