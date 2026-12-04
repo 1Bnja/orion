@@ -2442,15 +2442,20 @@ impl eframe::App for Orion {
         }
         // Una terminal suelta que hizo cd a un repo pasa a agruparse bajo él (y al revés).
         // git responde desde un hilo: arrancarlo en el de la ventana se nota en cada `cd`.
+        // Una pestaña que espera su worktree ya es de un agente aunque todavía no lo diga: su
+        // repo es fijo, como el de un worktree. Si no, mientras se crea el worktree la tomaría
+        // la carpeta en que está la shell, que puede ser otro repo (un `cd` del usuario, o la
+        // carpeta personal si es un repo de dotfiles).
+        let waiting: Vec<u64> = self.worktree_jobs.iter().map(|j| j.pane).collect();
         for tab in &mut self.tabs {
+            let place_fixed = tab.worktree.is_some() || waiting.contains(&tab.focus);
             tab.remember_title();
             if let Some(rx) = &tab.repo_check {
                 match rx.try_recv() {
                     Ok(repo) => {
                         // Entretanto la pestaña pudo pasar a ser de un agente: su repo es fijo,
                         // salvo que no tenga ninguno (entonces este es el primero que se sabe).
-                        let fixed =
-                            tab.worktree.is_some() || (tab.agent.is_some() && tab.repo.is_some());
+                        let fixed = place_fixed || (tab.agent.is_some() && tab.repo.is_some());
                         if !fixed {
                             tab.repo = repo;
                         }
@@ -2461,7 +2466,7 @@ impl eframe::App for Orion {
                 }
             }
             let cwd = tab.focused().and_then(|s| s.cwd.as_deref());
-            let worktree = tab.worktree.is_some();
+            let worktree = place_fixed;
             let agent = tab.agent.is_some();
             let known = tab.repo.is_some();
             if let Some(cwd) = repo_to_check(worktree, agent, known, cwd, tab.repo_cwd.as_deref()) {
@@ -2785,7 +2790,9 @@ mod tests {
         assert_eq!(loose(Some(&a), Some(&a)), None); // mismo cwd: sin git
         assert_eq!(loose(None, Some(&a)), None); // la shell no avisa cwd
         assert_eq!(check(true, false, true, Some(&b), Some(&a)), None); // worktree: fijo
-        assert_eq!(check(true, false, false, Some(&b), Some(&a)), None); // y aunque no se sepa
+        // Y aunque no se sepa: también una pestaña que espera su worktree, que todavía está en
+        // la carpeta en que arrancó la shell.
+        assert_eq!(check(true, false, false, Some(&b), Some(&a)), None);
         assert_eq!(check(false, true, true, Some(&b), Some(&a)), None); // agente con repo: fijo
         // Un agente que nació sin repo (se abrió sin saber la carpeta) lo busca una vez.
         assert_eq!(check(false, true, false, Some(&b), None), Some(b.clone()));
