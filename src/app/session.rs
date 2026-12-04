@@ -192,13 +192,9 @@ impl super::panes::Leaf for Session {
 }
 
 impl Session {
-    /// Lanza la shell `kind` (índice en `SHELLS`) del tamaño `grid`.
+    /// Lanza la shell `kind` (índice en `SHELLS`) del tamaño `grid`, en `cwd` (None = la carpeta de
+    /// Orion), sin escribirle un `cd` que quede a la vista.
     /// PowerShell arranca con la integración de Orion: marca cada prompt y comando con OSC 133.
-    pub(super) fn new(ctx: &egui::Context, grid: (u16, u16), kind: usize) -> Result<Self, Error> {
-        Self::new_in(ctx, grid, kind, None)
-    }
-
-    /// Como `new`, pero la shell arranca en `cwd` (sin escribirle un `cd` que quede a la vista).
     pub(super) fn new_in(
         ctx: &egui::Context,
         grid: (u16, u16),
@@ -593,7 +589,8 @@ mod tests {
     #[test]
     fn a_real_shell_can_copy_through_the_session() {
         let ctx = egui::Context::default();
-        let mut session = Session::new(&ctx, (80, 24), crate::pty::usable_shell(0)).unwrap();
+        let mut session =
+            Session::new_in(&ctx, (80, 24), crate::pty::usable_shell(0), None).unwrap();
         let wait = |session: &mut Session, done: &dyn Fn(&Session) -> bool| {
             let start = Instant::now();
             while !done(session) {
@@ -624,6 +621,31 @@ mod tests {
         let _ = session.shell.child.kill();
     }
 
+    /// Una pestaña abierta en una carpeta arranca ahí, sin `cd` de por medio: lo que se escribe
+    /// después (el agente, cuando su worktree esté listo) ya corre en ella y no en el home (#122).
+    #[test]
+    fn a_tab_opened_in_a_folder_starts_there() {
+        let dir = std::env::temp_dir().join(format!("orion carpeta {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let kind = crate::pty::usable_shell(0);
+        let mut session = Session::new_in(&ctx, (80, 24), kind, Some(&dir)).unwrap();
+        let shell = &crate::pty::SHELLS[kind];
+        let command = "'ok' | Set-Content listo.txt";
+        session.write(crate::agents::launch_input(shell, None, command).as_bytes());
+        let start = Instant::now();
+        while !dir.join("listo.txt").exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "no corrió en {dir:?}"
+            );
+            session.process_output();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = session.shell.child.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Un agente se escribe apenas se abre la pestaña, antes del primer prompt: no se pierde,
     /// corre en su carpeta y la sesión se entera de la carpeta (OSC 9;9).
     #[test]
@@ -632,7 +654,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let ctx = egui::Context::default();
         let kind = crate::pty::usable_shell(0);
-        let mut session = Session::new(&ctx, (80, 24), kind).unwrap();
+        let mut session = Session::new_in(&ctx, (80, 24), kind, None).unwrap();
         let shell = &crate::pty::SHELLS[kind];
         let command = "'ok' | Set-Content listo.txt";
         session.write(crate::agents::launch_input(shell, Some(&dir), command).as_bytes());

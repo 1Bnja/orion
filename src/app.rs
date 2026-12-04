@@ -881,7 +881,8 @@ impl Orion {
 
     /// Abre una pestaña nueva del mismo tamaño que la actual, y la deja activa.
     /// `kind`: qué shell (índice en `pty::SHELLS`); None = la de config.toml.
-    fn new_tab(&mut self, ctx: &egui::Context, kind: Option<usize>) {
+    /// `cwd`: dónde arranca la shell; None = la carpeta de Orion (el home, si se abrió desde el menú).
+    fn new_tab(&mut self, ctx: &egui::Context, kind: Option<usize>, cwd: Option<&std::path::Path>) {
         let grid = self
             .tabs
             .get(self.active)
@@ -889,8 +890,9 @@ impl Orion {
             .map(|s| s.grid)
             .unwrap_or(self.default_grid);
         let kind = kind.unwrap_or_else(|| default_shell(&self.settings));
-        match Session::new(ctx, grid, kind) {
-            Ok(session) => {
+        match Session::new_in(ctx, grid, kind, cwd) {
+            Ok(mut session) => {
+                session.cwd = cwd.map(PathBuf::from);
                 self.tabs.push(Tab::new(session));
                 self.active = self.tabs.len() - 1;
             }
@@ -958,9 +960,14 @@ impl Orion {
                 return false;
             }
         };
-        let dir = cwd;
+        // La shell arranca ya en la carpeta, no en el home esperando un `cd`: con worktree ese
+        // `cd` llega recién cuando el hilo termina (y nunca si falla), y mientras tanto la pestaña
+        // quedaba en la carpeta por defecto (#122). Con varios agentes siempre hay worktree.
+        let start = cwd.as_deref().filter(|d| d.is_dir());
+        // Si no se pudo arrancar ahí (no existe), se escribe el `cd` y la shell dice por qué falla.
+        let dir = cwd.clone().filter(|_| start.is_none());
         let tabs = self.tabs.len();
-        self.new_tab(ctx, None);
+        self.new_tab(ctx, None, start);
         if self.tabs.len() == tabs {
             return false;
         }
@@ -983,8 +990,8 @@ impl Orion {
         }
         let input = crate::agents::launch_input(shell, dir.as_deref(), &command);
         session.write(input.as_bytes());
-        // Una terminal sola (sin comando) no es un agente. Con carpeta, `launch_input` escribe
-        // antes un `cd`: el agente es el segundo comando.
+        // Una terminal sola (sin comando) no es un agente. Si hubo que escribir un `cd`, el agente
+        // es el segundo comando.
         let agent = !command.is_empty();
         if agent {
             session.agent = Some(AgentWatch::new(usize::from(dir.is_some())));
@@ -1615,7 +1622,7 @@ impl Orion {
             return;
         }
         match action {
-            Action::NewTab(kind) => self.new_tab(ctx, kind),
+            Action::NewTab(kind) => self.new_tab(ctx, kind, None),
             Action::Agent(i) => self.open_agent(ctx, i),
             Action::Provider(i) => self.open_provider(ctx, i),
             Action::Orchestrate => self.open_orchestrate(),
