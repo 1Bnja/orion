@@ -192,14 +192,10 @@ impl super::panes::Leaf for Session {
 }
 
 impl Session {
-    /// Lanza la shell `kind` (índice en `SHELLS`) del tamaño `grid`.
+    /// Lanza la shell `kind` (índice en `SHELLS`) del tamaño `grid`, en la carpeta `cwd` si se
+    /// la das (sin escribirle un `cd` que quede a la vista).
     /// PowerShell arranca con la integración de Orion: marca cada prompt y comando con OSC 133.
-    pub(super) fn new(ctx: &egui::Context, grid: (u16, u16), kind: usize) -> Result<Self, Error> {
-        Self::new_in(ctx, grid, kind, None)
-    }
-
-    /// Como `new`, pero la shell arranca en `cwd` (sin escribirle un `cd` que quede a la vista).
-    pub(super) fn new_in(
+    pub(super) fn new(
         ctx: &egui::Context,
         grid: (u16, u16),
         kind: usize,

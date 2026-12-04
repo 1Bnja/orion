@@ -882,6 +882,12 @@ impl Orion {
     /// Abre una pestaña nueva del mismo tamaño que la actual, y la deja activa.
     /// `kind`: qué shell (índice en `pty::SHELLS`); None = la de config.toml.
     fn new_tab(&mut self, ctx: &egui::Context, kind: Option<usize>) {
+        self.new_tab_in(ctx, kind, None);
+    }
+
+    /// Como `new_tab`, pero la shell arranca en `cwd` (None = donde arranca Orion, tu carpeta
+    /// personal si lo abriste desde el Dock).
+    fn new_tab_in(&mut self, ctx: &egui::Context, kind: Option<usize>, cwd: Option<PathBuf>) {
         let grid = self
             .tabs
             .get(self.active)
@@ -889,8 +895,9 @@ impl Orion {
             .map(|s| s.grid)
             .unwrap_or(self.default_grid);
         let kind = kind.unwrap_or_else(|| default_shell(&self.settings));
-        match Session::new(ctx, grid, kind) {
-            Ok(session) => {
+        match Session::new(ctx, grid, kind, cwd.as_deref()) {
+            Ok(mut session) => {
+                session.cwd = cwd;
                 self.tabs.push(Tab::new(session));
                 self.active = self.tabs.len() - 1;
             }
@@ -959,8 +966,13 @@ impl Orion {
             }
         };
         let dir = cwd;
+        // La shell arranca ya en la carpeta del proyecto. Si arrancara en tu carpeta personal
+        // (y esa fuera un repo, como un repo de dotfiles) hasta que llegue el `cd`, la pestaña
+        // se agrupaba bajo ese repo y no bajo el del proyecto.
+        let start = dir.clone().filter(|d| d.is_dir());
+        let started_in = start.is_some();
         let tabs = self.tabs.len();
-        self.new_tab(ctx, None);
+        self.new_tab_in(ctx, None, start);
         if self.tabs.len() == tabs {
             return false;
         }
@@ -981,13 +993,16 @@ impl Orion {
             self.worktree_jobs.push(job);
             return true;
         }
-        let input = crate::agents::launch_input(shell, dir.as_deref(), &command);
+        // Ya está en su carpeta: sin `cd`. (Si la carpeta no existe, se intenta el `cd` igual y
+        // la shell dice por qué no.)
+        let cd = dir.as_deref().filter(|_| !started_in);
+        let input = crate::agents::launch_input(shell, cd, &command);
         session.write(input.as_bytes());
-        // Una terminal sola (sin comando) no es un agente. Con carpeta, `launch_input` escribe
-        // antes un `cd`: el agente es el segundo comando.
+        // Una terminal sola (sin comando) no es un agente. Con `cd`, el agente es el segundo
+        // comando.
         let agent = !command.is_empty();
         if agent {
-            session.agent = Some(AgentWatch::new(usize::from(dir.is_some())));
+            session.agent = Some(AgentWatch::new(usize::from(cd.is_some())));
         }
         tab.agent = agent.then(|| name.to_string());
         tab.agent_command = agent.then_some(command);
@@ -1395,7 +1410,7 @@ impl Orion {
         let cwd = (tab.focused().and_then(|s| s.cwd.clone())).filter(|d| d.is_dir());
         // Se agrupa con la de origen: mismo repo y, si está en un worktree, el mismo.
         let (repo, worktree, branch) = (tab.repo.clone(), tab.worktree.clone(), tab.branch.clone());
-        let mut session = match Session::new_in(ctx, grid, kind, cwd.as_deref()) {
+        let mut session = match Session::new(ctx, grid, kind, cwd.as_deref()) {
             Ok(session) => session,
             Err(e) => return self.show_toast(format!("No pude abrir otra terminal: {e}")),
         };
@@ -2435,15 +2450,18 @@ impl eframe::App for Orion {
         }
         // Una terminal suelta que hizo cd a un repo pasa a agruparse bajo él (y al revés).
         // git responde desde un hilo: arrancarlo en el de la ventana se nota en cada `cd`.
+        // Una pestaña que espera su worktree ya es de un agente aunque todavía no lo diga: su
+        // repo es fijo, como el de un worktree (si no, la tomaba la carpeta en que arrancó).
+        let waiting: Vec<u64> = self.worktree_jobs.iter().map(|j| j.pane).collect();
         for tab in &mut self.tabs {
+            let place_fixed = tab.worktree.is_some() || waiting.contains(&tab.focus);
             tab.remember_title();
             if let Some(rx) = &tab.repo_check {
                 match rx.try_recv() {
                     Ok(repo) => {
                         // Entretanto la pestaña pudo pasar a ser de un agente: su repo es fijo,
                         // salvo que no tenga ninguno (entonces este es el primero que se sabe).
-                        let fixed =
-                            tab.worktree.is_some() || (tab.agent.is_some() && tab.repo.is_some());
+                        let fixed = place_fixed || (tab.agent.is_some() && tab.repo.is_some());
                         if !fixed {
                             tab.repo = repo;
                         }
@@ -2454,7 +2472,7 @@ impl eframe::App for Orion {
                 }
             }
             let cwd = tab.focused().and_then(|s| s.cwd.as_deref());
-            let worktree = tab.worktree.is_some();
+            let worktree = place_fixed;
             let agent = tab.agent.is_some();
             let known = tab.repo.is_some();
             if let Some(cwd) = repo_to_check(worktree, agent, known, cwd, tab.repo_cwd.as_deref()) {
@@ -2778,7 +2796,9 @@ mod tests {
         assert_eq!(loose(Some(&a), Some(&a)), None); // mismo cwd: sin git
         assert_eq!(loose(None, Some(&a)), None); // la shell no avisa cwd
         assert_eq!(check(true, false, true, Some(&b), Some(&a)), None); // worktree: fijo
-        assert_eq!(check(true, false, false, Some(&b), Some(&a)), None); // y aunque no se sepa
+        // Y aunque no se sepa: también una pestaña que espera su worktree, que todavía está en
+        // la carpeta en que arrancó la shell.
+        assert_eq!(check(true, false, false, Some(&b), Some(&a)), None);
         assert_eq!(check(false, true, true, Some(&b), Some(&a)), None); // agente con repo: fijo
         // Un agente que nació sin repo (se abrió sin saber la carpeta) lo busca una vez.
         assert_eq!(check(false, true, false, Some(&b), None), Some(b.clone()));
