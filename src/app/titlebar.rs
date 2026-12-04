@@ -90,7 +90,8 @@ impl Orion {
                     theme().fg,
                 );
 
-                // Right: Orion's buttons (before the window buttons on Windows).
+                // Right: Orion's buttons (before the window buttons on Windows). The theme is
+                // changed from the palette, not from here.
                 let buttons = [
                     (
                         Icon::Sidebar,
