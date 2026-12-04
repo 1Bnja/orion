@@ -10,6 +10,7 @@ use super::{settings_agents, settings_assistant, settings_usage};
 use crate::backdrop::BACKDROPS;
 use crate::colors::{THEMES, theme};
 use crate::config::{Settings, config_path};
+use crate::i18n::{Lang, system_lang, t, tf};
 use crate::links::{Link, open};
 use crate::pty::{SHELLS, installed_shells};
 use crate::renderer;
@@ -48,14 +49,14 @@ impl Section {
     /// El título que se ve en la barra izquierda y arriba a la derecha.
     pub(crate) fn title(self) -> &'static str {
         match self {
-            Self::Apariencia => "Apariencia",
-            Self::Colores => "Colores",
-            Self::Fuente => "Fuente",
-            Self::Terminal => "Terminal",
-            Self::Agentes => "Agentes",
-            Self::Asistente => "Asistente",
-            Self::Consumo => "Consumo",
-            Self::Avanzado => "Avanzado",
+            Self::Apariencia => t("Apariencia"),
+            Self::Colores => t("Colores"),
+            Self::Fuente => t("Fuente"),
+            Self::Terminal => t("Terminal"),
+            Self::Agentes => t("Agentes"),
+            Self::Asistente => t("Asistente"),
+            Self::Consumo => t("Consumo"),
+            Self::Avanzado => t("Avanzado"),
         }
     }
 
@@ -76,25 +77,27 @@ impl Section {
     /// Para qué sirve la sección, en una línea: va debajo de su título.
     fn about(self) -> &'static str {
         match self {
-            Self::Apariencia => "El tema, lo que se ve detrás de la terminal y el tamaño de todo.",
-            Self::Colores => "Cambia colores sueltos del tema. Lo que no toques sigue al tema.",
+            Self::Apariencia => {
+                t("El tema, lo que se ve detrás de la terminal y el tamaño de todo.")
+            }
+            Self::Colores => t("Cambia colores sueltos del tema. Lo que no toques sigue al tema."),
             Self::Fuente => {
-                "La letra de la terminal: cuál, de qué tamaño y cuánto aire entre líneas."
+                t("La letra de la terminal: cuál, de qué tamaño y cuánto aire entre líneas.")
             }
             Self::Terminal => {
-                "Qué shell abren las pestañas nuevas y si Orion busca versiones nuevas."
+                t("Qué shell abren las pestañas nuevas y si Orion busca versiones nuevas.")
             }
-            Self::Agentes => {
+            Self::Agentes => t(
                 "Los agentes de código (Claude Code, Codex…) que Orion abre y entre los que \
-                 reparte tareas."
-            }
+                        reparte tareas.",
+            ),
             Self::Asistente => {
-                "Un modelo que te explica por qué falló un comando y cómo arreglarlo."
+                t("Un modelo que te explica por qué falló un comando y cómo arreglarlo.")
             }
             Self::Consumo => {
-                "Topes diarios de tokens y de costo, para que ningún agente gaste de más."
+                t("Topes diarios de tokens y de costo, para que ningún agente gaste de más.")
             }
-            Self::Avanzado => "Ajustes que casi nunca hace falta tocar.",
+            Self::Avanzado => t("Ajustes que casi nunca hace falta tocar."),
         }
     }
 
@@ -102,10 +105,33 @@ impl Section {
     pub(crate) fn keywords(self) -> &'static [&'static str] {
         match self {
             Self::Apariencia => &[
-                "tema", "fondo", "mica", "acrilico", "ventana", "escala", "zoom", "4k", "dpi",
+                "idioma",
+                "language",
+                "appearance",
+                "theme",
+                "background",
+                "acrylic",
+                "window",
+                "scale",
+                "tema",
+                "fondo",
+                "mica",
+                "acrilico",
+                "ventana",
+                "escala",
+                "zoom",
+                "4k",
+                "dpi",
             ],
-            Self::Colores => &["color", "colores", "hex", "paleta", "ansi"],
+            Self::Colores => &[
+                "colors", "palette", "color", "colores", "hex", "paleta", "ansi",
+            ],
             Self::Fuente => &[
+                "font",
+                "typeface",
+                "monospace",
+                "size",
+                "line height",
                 "letra",
                 "letras",
                 "fuente",
@@ -118,6 +144,7 @@ impl Section {
                 "otf",
             ],
             Self::Terminal => &[
+                "updates",
                 "shell",
                 "terminal",
                 "actualizaciones",
@@ -127,6 +154,10 @@ impl Section {
                 "wsl",
             ],
             Self::Agentes => &[
+                "agents",
+                "executors",
+                "orchestrator",
+                "model",
                 "agentes",
                 "ejecutores",
                 "orquestador",
@@ -137,6 +168,10 @@ impl Section {
                 "modelo",
             ],
             Self::Asistente => &[
+                "assistant",
+                "ai",
+                "suggestion",
+                "key",
                 "asistente",
                 "ia",
                 "llm",
@@ -147,6 +182,11 @@ impl Section {
                 "clave",
             ],
             Self::Consumo => &[
+                "usage",
+                "limits",
+                "budget",
+                "cost",
+                "dollars",
                 "tope",
                 "límites",
                 "presupuesto",
@@ -156,6 +196,10 @@ impl Section {
                 "dólares",
             ],
             Self::Avanzado => &[
+                "advanced",
+                "file",
+                "engine",
+                "graphics",
                 "avanzado",
                 "config",
                 "config.toml",
@@ -225,7 +269,7 @@ impl Orion {
         let mut new = self.settings.clone();
         let mut still_open = true;
         let mut builder = ViewportBuilder::default()
-            .with_title("Configuración — Orion")
+            .with_title(t("Configuración — Orion"))
             .with_inner_size([760.0, 520.0])
             .with_min_inner_size([560.0, 400.0])
             .with_resizable(true);
@@ -262,7 +306,8 @@ impl Orion {
                     settings_body(ui, &mut new, menu);
                 };
                 if class == ViewportClass::EmbeddedWindow {
-                    egui::Window::new("Configuración")
+                    egui::Window::new(t("Configuración"))
+                        .id(egui::Id::unique("ventana-ajustes"))
                         .collapsible(false)
                         .default_size([760.0, 520.0])
                         .show(ui.ctx(), |ui| body(ui));
@@ -311,7 +356,7 @@ fn settings_body(ui: &mut egui::Ui, new: &mut Settings, menu: &mut SettingsMenu)
                 search_field(ui, &mut menu.filter);
                 let matches = sections_matching(&menu.filter);
                 if matches.is_empty() {
-                    ui.weak("Sin resultados");
+                    ui.weak(t("Sin resultados"));
                 }
                 for section in matches {
                     if ui
@@ -336,7 +381,7 @@ fn settings_body(ui: &mut egui::Ui, new: &mut Settings, menu: &mut SettingsMenu)
             });
             let matches = matching_sections(menu);
             if matches.is_empty() {
-                ui.weak("Sin resultados");
+                ui.weak(t("Sin resultados"));
             } else {
                 dropdown(
                     ui,
@@ -373,7 +418,7 @@ fn settings_body(ui: &mut egui::Ui, new: &mut Settings, menu: &mut SettingsMenu)
                         .id_salt("secciones de configuración")
                         .show(ui, |ui| {
                             if matches.is_empty() {
-                                ui.weak("Sin resultados");
+                                ui.weak(t("Sin resultados"));
                             }
                             for &section in &matches {
                                 if section_nav(ui, section, section == menu.section) {
@@ -441,8 +486,9 @@ fn section_content(
             Section::Apariencia => {
                 menu::theme_preview(ui, new);
                 ui.add_space(10.0);
-                let about = "Los colores de la terminal y de todas las ventanas de Orion";
-                setting_row(ui, "Tema", about, |ui| {
+                language_row(ui, new);
+                let about = t("Los colores de la terminal y de todas las ventanas de Orion");
+                setting_row(ui, t("Tema"), about, |ui| {
                     let combo = egui::ComboBox::from_id_salt("tema")
                         .width(160.0)
                         .selected_text(&new.theme);
@@ -459,14 +505,14 @@ fn section_content(
                         }
                     });
                 });
-                let about = "Guarda los colores de ahora con un nombre, para volver a ellos";
-                setting_row(ui, "Guardar como tema", about, |ui| {
+                let about = t("Guarda los colores de ahora con un nombre, para volver a ellos");
+                setting_row(ui, t("Guardar como tema"), about, |ui| {
                     // De derecha a izquierda: el botón queda al borde y el nombre antes.
                     let ready = !menu.theme_name.trim().is_empty();
-                    let save = ui.add_enabled(ready, egui::Button::new("Guardar"));
+                    let save = ui.add_enabled(ready, egui::Button::new(t("Guardar")));
                     ui.add(
                         egui::TextEdit::singleline(&mut menu.theme_name)
-                            .hint_text("Nombre del tema")
+                            .hint_text(t("Nombre del tema"))
                             .desired_width(130.0),
                     );
                     if save.clicked() {
@@ -484,32 +530,32 @@ fn section_content(
                     ui.colored_label(ui.visuals().error_fg_color, err);
                 }
                 if new.custom_themes.iter().any(|t| t.name == new.theme) {
-                    let about = "Quita de la lista este tema que guardaste";
-                    setting_row(ui, "Borrar tema", about, |ui| {
-                        if ui.button("Borrar").clicked() {
+                    let about = t("Quita de la lista este tema que guardaste");
+                    setting_row(ui, t("Borrar tema"), about, |ui| {
+                        if ui.button(t("Borrar")).clicked() {
                             new.custom_themes.retain(|t| t.name != new.theme);
                             new.theme = THEMES[0].name.into();
                         }
                     });
                 }
-                let about = "Sólido, o translúcido para que se adivine lo que hay detrás";
-                setting_row(ui, "Fondo", about, |ui| {
+                let about = t("Sólido, o translúcido para que se adivine lo que hay detrás");
+                setting_row(ui, t("Fondo"), about, |ui| {
                     let combo = egui::ComboBox::from_id_salt("fondo")
                         .width(160.0)
-                        .selected_text(&new.backdrop);
+                        .selected_text(backdrop_label(&new.backdrop));
                     let response = dropdown(ui, combo, |ui| {
                         for (name, _) in BACKDROPS {
-                            ui.selectable_value(&mut new.backdrop, name.to_string(), name);
+                            ui.selectable_value(&mut new.backdrop, name.to_string(), t(name));
                         }
                     })
                     .response;
-                    let _ = response.on_hover_text(
-                        "Mica: un tinte suave, casi sólido. Acrílico: desenfoca lo de atrás. \
-                         En Windows 11 y macOS.",
-                    );
+                    let _ = response.on_hover_text(t(
+                        "Mica: un tinte suave, casi sólido. Acrílico: desenfoca lo \
+                        de atrás. En Windows 11 y macOS.",
+                    ));
                 });
-                let about = "Agranda o achica todo Orion: textos, botones y terminal";
-                setting_row(ui, "Escala", about, |ui| {
+                let about = t("Agranda o achica todo Orion: textos, botones y terminal");
+                setting_row(ui, t("Escala"), about, |ui| {
                     // Una lista y no un slider: al arrastrar, la ventana cambiaría de tamaño bajo el mouse.
                     let percent = |scale: f32| format!("{:.0} %", scale * 100.0);
                     let combo = egui::ComboBox::from_id_salt("escala")
@@ -521,17 +567,20 @@ fn section_content(
                         }
                     })
                     .response
-                    .on_hover_text(if MAC {
-                        "También con Cmd+= y Cmd+- (Cmd+0 vuelve a 100 %)"
-                    } else {
-                        "También con Ctrl+= y Ctrl+- (Ctrl+0 vuelve a 100 %)"
-                    });
+                    .on_hover_text(tf(
+                        "También con {mas} y {menos} ({cero} vuelve a 100 %)",
+                        &[
+                            ("mas", keys!("", "+=", "")),
+                            ("menos", keys!("", "+-", "")),
+                            ("cero", keys!("", "+0", "")),
+                        ],
+                    ));
                 });
             }
             Section::Colores => {
                 menu::theme_preview(ui, new);
                 ui.add_space(8.0);
-                ui.weak("Lo que no cambies sigue al tema.");
+                ui.weak(t("Lo que no cambies sigue al tema."));
                 ui.add_space(8.0);
                 let basic = ["fg", "bg", "selection", "accent"];
                 color_table(
@@ -561,8 +610,8 @@ fn section_content(
                 ui.horizontal(|ui| {
                     ui.add_space(0.0);
                     if ui
-                        .add(egui::Button::new("Restablecer").frame(false))
-                        .on_hover_text("Volver todos los colores al tema")
+                        .add(egui::Button::new(t("Restablecer")).frame(false))
+                        .on_hover_text(t("Volver todos los colores al tema"))
                         .clicked()
                     {
                         new.colors.clear();
@@ -577,57 +626,59 @@ fn section_content(
                     ui.add_space(8.0);
                     warning(
                         ui,
-                        "Esta fuente no es monoespaciada: en la terminal las letras pueden encimarse.",
+                        t("Esta fuente no es monoespaciada: en la terminal las \
+                        letras pueden encimarse."),
                     );
                 }
 
-                group_heading(ui, "Tamaño y espaciado");
+                group_heading(ui, t("Tamaño y espaciado"));
                 ui.spacing_mut().slider_width = 160.0;
-                setting_row(ui, "Tamaño", "Qué tan grande se ve la letra de la terminal", |ui| {
+                let about = t("Qué tan grande se ve la letra de la terminal");
+                setting_row(ui, t("Tamaño"), about, |ui| {
                     let size = egui::Slider::new(&mut new.font.size, 8.0..=48.0);
                     ui.add(size.step_by(1.0).fixed_decimals(0).suffix(" pt"));
                 });
                 setting_row(
                     ui,
-                    "Interlineado",
-                    "Cuánto aire queda entre una línea y la siguiente",
+                    t("Interlineado"),
+                    t("Cuánto aire queda entre una línea y la siguiente"),
                     |ui| {
                         let line_height = egui::Slider::new(&mut new.font.line_height, 1.0..=2.0);
                         ui.add(line_height.step_by(0.05).fixed_decimals(2).suffix(" ×"));
                     },
                 );
 
-                group_heading(ui, "Familia");
+                group_heading(ui, t("Familia"));
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), 28.0),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        toggle(ui, "Incluir proporcionales", &mut menu.show_all).on_hover_text(
-                            "Muestra también las fuentes de ancho variable, que no suelen \
-                             cuadrar en una terminal",
-                        );
+                        let label = t("Incluir proporcionales");
+                        toggle(ui, label, &mut menu.show_all).on_hover_text(t(
+                            "Muestra también las fuentes de ancho variable, que no \
+                        suelen cuadrar en una terminal",
+                        ));
                         ui.add_space(8.0);
-                        search_field_hint(ui, &mut menu.search, "Buscar fuente…");
+                        search_field_hint(ui, &mut menu.search, t("Buscar fuente…"));
                     },
                 );
                 ui.add_space(6.0);
                 let shown = font_list(ui, new, menu);
                 ui.add_space(6.0);
                 let count = match shown {
-                    1 => "1 fuente".to_string(),
-                    n => format!("{n} fuentes"),
+                    1 => t("1 fuente").to_string(),
+                    n => tf("{n} fuentes", &[("n", &n.to_string())]),
                 };
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{count} · Para agregar otra, arrastra un archivo .ttf u .otf a la ventana."
-                    ))
-                    .size(11.5)
-                    .color(theme().muted()),
+                let hint = tf(
+                    "{cuantas} · Para agregar otra, arrastra un archivo .ttf u .otf a la \
+                     ventana.",
+                    &[("cuantas", &count)],
                 );
+                ui.label(egui::RichText::new(hint).size(11.5).color(theme().muted()));
             }
             Section::Terminal => {
-                let about = "El programa que recibe tus comandos en cada pestaña nueva";
-                setting_row(ui, "Shell por defecto", about, |ui| {
+                let about = t("El programa que recibe tus comandos en cada pestaña nueva");
+                setting_row(ui, t("Shell por defecto"), about, |ui| {
                     let combo = egui::ComboBox::from_id_salt("shell").selected_text(&new.shell);
                     let response = dropdown(ui, combo, |ui| {
                         for &i in installed_shells() {
@@ -636,14 +687,13 @@ fn section_content(
                         }
                     })
                     .response;
-                    let _ = response.on_hover_text(keys!(
-                        "Abre una pestaña nueva con ",
-                        "+Shift+T",
-                        ""
-                    ));
+                    let atajo = keys!("", "+Shift+T", "");
+                    let text = tf("Abre una pestaña nueva con {atajo}", &[("atajo", atajo)]);
+                    let _ = response.on_hover_text(text);
                 });
-                let about = "Al abrir Orion, revisa en GitHub si hay una versión nueva y te avisa";
-                setting_row(ui, "Buscar actualizaciones", about, |ui| {
+                let about = t("Al abrir Orion, revisa en GitHub si hay una \
+                        versión nueva y te avisa");
+                setting_row(ui, t("Buscar actualizaciones"), about, |ui| {
                     toggle(ui, "", &mut new.check_updates);
                 });
             }
@@ -653,32 +703,34 @@ fn section_content(
             Section::Avanzado => {
                 // Lo que hace primero, y después qué se usa ahora: así se entiende sin saber qué es
                 // Metal o DirectX.
-                let active = format!(
+                let motor = renderer::describe().replace("Automático", t("Automático"));
+                let active = tf(
                     "Cómo dibuja Orion en la pantalla. Déjalo en Automático salvo que algo se vea \
-                     mal. Ahora: {}. Se aplica al reiniciar.",
-                    renderer::describe()
+                        mal. Ahora: {motor}. Se aplica al reiniciar.",
+                    &[("motor", &motor)],
                 );
-                setting_row(ui, "Motor gráfico", &active, |ui| {
-                    let combo =
-                        egui::ComboBox::from_id_salt("renderer").selected_text(&new.renderer);
+                setting_row(ui, t("Motor gráfico"), &active, |ui| {
+                    let combo = egui::ComboBox::from_id_salt("renderer")
+                        .selected_text(renderer_label(&new.renderer));
                     dropdown(ui, combo, |ui| {
                         for (name, gpu) in renderer::GPUS {
                             if gpu.available() {
-                                ui.selectable_value(&mut new.renderer, name.to_string(), name);
+                                ui.selectable_value(&mut new.renderer, name.to_string(), t(name));
                             }
                         }
                     })
                     .response
-                    .on_hover_text(
-                        "Automático usa el nativo del sistema (DirectX 12 en Windows, Metal en \
-                         macOS) y, si no arranca, prueba los demás. Cambia a OpenGL si algo se \
-                         ve mal.",
-                    );
+                    .on_hover_text(t(
+                        "Automático usa el nativo del sistema (DirectX 12 en \
+                        Windows, Metal en macOS) y, si no arranca, prueba los \
+                        demás. Cambia a OpenGL si algo se ve mal.",
+                    ));
                 });
                 if let Some(path) = config_path() {
-                    let about = "Todos estos ajustes en texto (config.toml), para editarlos a mano";
-                    setting_row(ui, "Archivo de configuración", about, |ui| {
-                        if ui.button("Abrir").clicked() {
+                    let about = t("Todos estos ajustes en texto (config.toml), \
+                        para editarlos a mano");
+                    setting_row(ui, t("Archivo de configuración"), about, |ui| {
+                        if ui.button(t("Abrir")).clicked() {
                             open(Link::File {
                                 path: path.clone(),
                                 line: None,
@@ -687,10 +739,40 @@ fn section_content(
                         }
                     });
                 } else {
-                    ui.weak("No encuentro la carpeta de configuración.");
+                    ui.weak(t("No encuentro la carpeta de configuración."));
                 }
             }
         });
+}
+
+/// El selector de idioma. «Sistema» no guarda ninguno y sigue al del sistema operativo.
+fn language_row(ui: &mut egui::Ui, new: &mut Settings) {
+    let system = tf("Sistema ({idioma})", &[("idioma", system_lang().name())]);
+    let selected = (new.language.as_deref())
+        .and_then(Lang::from_code)
+        .map_or_else(|| system.clone(), |lang| lang.name().to_string());
+    setting_row(ui, t("Idioma"), t("El de los textos de Orion"), |ui| {
+        let combo = egui::ComboBox::from_id_salt("idioma")
+            .width(160.0)
+            .selected_text(selected);
+        dropdown(ui, combo, |ui| {
+            ui.selectable_value(&mut new.language, None, system);
+            for lang in Lang::ALL {
+                let code = Some(lang.code().to_string());
+                ui.selectable_value(&mut new.language, code, lang.name());
+            }
+        });
+    });
+}
+
+/// El nombre traducido de un fondo; en config.toml sigue en español.
+fn backdrop_label(name: &str) -> &str {
+    (BACKDROPS.iter().find(|b| b.0 == name)).map_or(name, |b| t(b.0))
+}
+
+/// Lo mismo para el motor gráfico.
+fn renderer_label(name: &str) -> &str {
+    (renderer::GPUS.iter().find(|g| g.0 == name)).map_or(name, |g| t(g.0))
 }
 
 /// Title strip of the settings window: readable label, drag to move, close on Windows.
@@ -705,7 +787,7 @@ fn settings_title_bar(ui: &mut egui::Ui, open: &mut bool) {
     ui.painter().text(
         pos2(rect.min.x + left, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        "Configuración",
+        t("Configuración"),
         medium(14.0),
         theme().fg,
     );
@@ -715,7 +797,7 @@ fn settings_title_bar(ui: &mut egui::Ui, open: &mut bool) {
             vec2(24.0, 24.0),
         );
         if icon_button(ui, close, ui.scope_id().with("cerrar-ajustes"), Icon::Close)
-            .on_hover_text("Cerrar")
+            .on_hover_text(t("Cerrar"))
             .clicked()
         {
             *open = false;
@@ -725,7 +807,7 @@ fn settings_title_bar(ui: &mut egui::Ui, open: &mut bool) {
 
 /// "Más colores" with a Tabler chevron (right when closed, down when open).
 fn more_colors_header(ui: &mut egui::Ui, open: bool) -> bool {
-    disclosure(ui, "Más colores", open)
+    disclosure(ui, t("Más colores"), open)
 }
 
 /// A clickable header that opens and closes what is under it. True when clicked.
@@ -766,7 +848,7 @@ pub(super) fn disclosure(ui: &mut egui::Ui, text: &str, open: bool) -> bool {
 
 /// Search field with a Tabler icon on the left.
 fn search_field(ui: &mut egui::Ui, filter: &mut String) {
-    search_field_hint(ui, filter, "Buscar…");
+    search_field_hint(ui, filter, t("Buscar…"));
 }
 
 /// `search_field` with its own placeholder text.
@@ -882,9 +964,13 @@ fn font_preview(ui: &mut egui::Ui, settings: &Settings) {
         ui.painter().rect_filled(line, 0.0, t.line());
         ui.add_space(6.0);
         ui.label(
-            egui::RichText::new(format!(
-                "{} · {:.0} pt · interlineado {:.2}",
-                settings.font.family, settings.font.size, settings.font.line_height
+            egui::RichText::new(tf(
+                "{familia} · {tamano} pt · interlineado {alto}",
+                &[
+                    ("familia", &settings.font.family),
+                    ("tamano", &format!("{:.0}", settings.font.size)),
+                    ("alto", &format!("{:.2}", settings.font.line_height)),
+                ],
             ))
             .size(11.5)
             .color(t.muted()),
@@ -926,7 +1012,7 @@ fn warning(ui: &mut egui::Ui, text: &str) {
 /// The fonts that match the search, in a framed list with its own scroll. A click chooses one.
 /// Returns how many it shows.
 fn font_list(ui: &mut egui::Ui, new: &mut Settings, menu: &SettingsMenu) -> usize {
-    let t = theme();
+    let th = theme();
     let search = menu.search.trim().to_lowercase();
     let fonts: Vec<_> = menu
         .fonts
@@ -935,8 +1021,8 @@ fn font_list(ui: &mut egui::Ui, new: &mut Settings, menu: &SettingsMenu) -> usiz
         .filter(|f| f.label.to_lowercase().contains(&search))
         .collect();
     egui::Frame::new()
-        .fill(t.bg)
-        .stroke(egui::Stroke::new(1.0, t.line()))
+        .fill(th.bg)
+        .stroke(egui::Stroke::new(1.0, th.line()))
         .corner_radius(RADIUS + 1.0)
         .inner_margin(egui::Margin::same(4))
         .show(ui, |ui| {
@@ -945,11 +1031,14 @@ fn font_list(ui: &mut egui::Ui, new: &mut Settings, menu: &SettingsMenu) -> usiz
                 ui.add_space(14.0);
                 ui.vertical_centered(|ui| {
                     let text = if search.is_empty() {
-                        "No encontré fuentes instaladas.".to_string()
+                        t("No encontré fuentes instaladas.").to_string()
                     } else {
-                        format!("Ninguna fuente coincide con «{}».", menu.search.trim())
+                        {
+                            let search = [("busqueda", menu.search.trim())];
+                            tf("Ninguna fuente coincide con «{busqueda}».", &search)
+                        }
                     };
-                    ui.label(egui::RichText::new(text).color(t.muted()));
+                    ui.label(egui::RichText::new(text).color(th.muted()));
                 });
                 ui.add_space(14.0);
                 return;
@@ -970,22 +1059,22 @@ fn font_list(ui: &mut egui::Ui, new: &mut Settings, menu: &SettingsMenu) -> usiz
                         let (rect, response) = selectable_row(ui, 28.0, selected);
                         let y = rect.center().y;
                         let color = if selected || response.hovered() {
-                            t.fg
+                            th.fg
                         } else {
-                            t.secondary()
+                            th.secondary()
                         };
                         let mut right = rect.max.x - 12.0;
                         if selected {
-                            draw_icon_size(ui, Icon::Check, pos2(right - 2.0, y), t.fg, 14.0);
+                            draw_icon_size(ui, Icon::Check, pos2(right - 2.0, y), th.fg, 14.0);
                             right -= 22.0;
                         }
                         if !font.monospace {
                             let tag = ui.painter().text(
                                 pos2(right, y),
                                 egui::Align2::RIGHT_CENTER,
-                                "Proporcional",
+                                t("Proporcional"),
                                 egui::FontId::proportional(11.0),
-                                t.muted(),
+                                th.muted(),
                             );
                             right = tag.min.x - 10.0;
                         }

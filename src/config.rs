@@ -3,6 +3,7 @@
 use crate::assistant::AssistantSettings;
 use crate::backdrop::{BACKDROPS, find_backdrop};
 use crate::colors::{Overrides, THEMES, Theme, find_theme, parse_hex, to_hex};
+use crate::i18n::{Lang, t};
 use crate::pty::{SHELLS, find_shell};
 use eframe::egui::Color32;
 use std::path::PathBuf;
@@ -55,6 +56,11 @@ pub(crate) fn config_text(settings: &Settings) -> String {
     let backdrops: Vec<&str> = BACKDROPS.iter().map(|b| b.0).collect();
     let backdrops = backdrops.join(", ");
     let check_updates = settings.check_updates;
+    let language = match &settings.language {
+        Some(code) => format!("language = {}", toml::Value::String(code.clone())),
+        None => "# language = \"en\"".into(),
+    };
+    let languages = Lang::ALL.map(Lang::code).join(", ");
     let ui_scale = settings.ui_scale;
     let auto_executors = settings.auto_executors;
     let disabled_executors = toml::Value::Array(
@@ -158,6 +164,8 @@ pub(crate) fn config_text(settings: &Settings) -> String {
         r#"# Configuración de Orion. Se puede editar aquí o desde el menú ({key}+, o clic derecho).
 # Si editas a mano, los cambios se aplican apenas guardas el archivo.
 
+# Idioma de la interfaz. Hay: {languages}. Sin esta línea, el del sistema.
+{language}
 # Colores. Hay: {themes}.
 theme = {theme}
 # Material detrás de la terminal (Windows 11 y macOS). Hay: {backdrops}.
@@ -300,6 +308,8 @@ pub(crate) fn back_up(path: &std::path::Path) -> Option<PathBuf> {
 #[derive(serde::Deserialize, Clone, PartialEq)]
 #[serde(default)] // lo que falte en el archivo toma el valor por defecto
 pub(crate) struct Settings {
+    /// Código de `i18n::Lang`; None = el idioma del sistema.
+    pub(crate) language: Option<String>,
     /// Nombre de uno de los temas de `colors::THEMES`.
     pub(crate) theme: String,
     /// Nombre de una de las shells de `pty::SHELLS`.
@@ -353,7 +363,15 @@ pub(crate) enum LimitTool {
 impl LimitTool {
     pub(crate) const ALL: [Self; 3] = [Self::Total, Self::Claude, Self::Codex];
 
-    pub(crate) const fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Total => t("Total"),
+            _ => self.product(),
+        }
+    }
+
+    /// El nombre sin traducir: el del programa, como lo anota `usage`.
+    pub(crate) const fn product(self) -> &'static str {
         match self {
             Self::Total => "Total",
             Self::Claude => "Claude Code",
@@ -580,6 +598,7 @@ pub(crate) struct Agent {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            language: None,
             theme: THEMES[0].name.into(),
             shell: SHELLS[0].name.into(),
             backdrop: BACKDROPS[0].0.into(),
@@ -853,6 +872,11 @@ pub(crate) fn parse_settings(text: &str) -> Result<Settings, String> {
     settings.ui_scale = settings.ui_scale.clamp(UI_SCALE.0, UI_SCALE.1);
     settings.assistant.max_output_lines = settings.assistant.max_output_lines.clamp(5, 400);
     settings.colors.validate()?;
+    if let Some(code) = &settings.language {
+        let lang =
+            Lang::from_code(code).ok_or_else(|| format!("no conozco el idioma \"{code}\""))?;
+        settings.language = Some(lang.code().into());
+    }
     let mut tools = std::collections::HashSet::new();
     for limit in &settings.daily_limits {
         let tool = limit.tool.key();
@@ -932,6 +956,18 @@ pub(crate) fn load_settings() -> (Settings, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_is_saved_and_read_back() {
+        assert_eq!(parse_settings("").unwrap().language, None);
+        let settings = parse_settings("language = 'PT'").unwrap();
+        assert_eq!(settings.language.as_deref(), Some("pt"));
+        let back = parse_settings(&config_text(&settings)).unwrap();
+        assert_eq!(back.language, settings.language);
+        let default = config_text(&Settings::default());
+        assert_eq!(parse_settings(&default).unwrap().language, None);
+        assert!(parse_settings("language = 'ja'").is_err());
+    }
 
     #[test]
     fn write_atomic_replaces_the_file_whole_and_leaves_no_temp() {

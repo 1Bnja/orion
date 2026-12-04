@@ -213,6 +213,7 @@ impl Orion {
         if theme_changed {
             apply_theme(ctx, &new);
         }
+        crate::i18n::apply_language(new.language.as_deref());
         let backdrop_changed = new.backdrop != self.settings.backdrop;
         if new.renderer != self.settings.renderer {
             self.show_toast("Reinicia Orion para usar el motor gráfico nuevo");
