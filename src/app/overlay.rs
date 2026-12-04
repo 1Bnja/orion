@@ -1,5 +1,8 @@
-//! La base común de las ventanas flotantes (paleta y orquestador): el fondo atenuado, el panel con su
-//! sombra y su entrada animada, y las piezas con sus estados (botones, chips, teclas).
+//! La base común de las ventanas flotantes (paleta, orquestador, nuevo proyecto, ver cambios y
+//! los diálogos del Grafo): el fondo atenuado, el panel con su sombra y su entrada animada, el
+//! encabezado y el cuerpo con scroll que comparten todas, y las piezas con sus estados (botones,
+//! chips, teclas, campos). Lo que se repite entre ventanas vive acá, así se ven iguales y ninguna
+//! se corta al achicar la ventana de Orion.
 
 use super::chrome::{Icon, draw_icon_size, label, medium};
 use crate::colors::theme;
@@ -14,6 +17,18 @@ const CLOSE_SECONDS: f32 = 0.07;
 /// Lo que tarda un botón en encenderse bajo el mouse.
 const HOVER_SECONDS: f32 = 0.06;
 pub(super) const PANEL_RADIUS: u8 = 14;
+/// El margen de los lados de todas las ventanas: el encabezado, el cuerpo y el pie lo comparten,
+/// así los textos de las tres partes empiezan en la misma columna.
+pub(super) const PAD: i8 = 20;
+
+/// Dónde empiezan las ventanas con encabezado, cuerpo y pie (nuevo proyecto, orquestador), como
+/// fracción del alto: todas a la misma altura. La paleta va más abajo: es una búsqueda, no una hoja.
+pub(super) const SHEET_TOP: f32 = 0.06;
+
+/// Lo que separa el panel del borde de arriba de la ventana, y también del de abajo.
+fn edge_margin(screen: Rect, top: f32) -> f32 {
+    (screen.height() * top).max(24.0)
+}
 
 /// `a` llevado hacia `b` en una fracción `t`.
 pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -111,7 +126,7 @@ pub(super) fn show<R>(
             response.clicked()
         });
 
-    let y = screen.min.y + (screen.height() * top).max(24.0);
+    let y = screen.min.y + edge_margin(screen, top);
     let left = pos2(screen.center().x - width / 2.0, y);
     let panel = egui::Area::new(id.with("panel"))
         .order(egui::Order::Foreground)
@@ -184,6 +199,123 @@ fn press_started_inside(ctx: &egui::Context, id: egui::Id, panel: Rect) -> bool 
         }
         inside
     }
+}
+
+/// Lo que se tocó en el encabezado.
+pub(super) struct Header {
+    pub(super) close: bool,
+    /// La línea de abajo del título, para colgarle un tooltip (la ruta entera, por ejemplo).
+    pub(super) subtitle: Response,
+}
+
+/// El encabezado de todas las ventanas: el título, una línea tenue que dice de qué se trata y la
+/// × para cerrar. Sin ícono ni cajas: el título ya dice dónde estás. Sin `subtitle`, el título
+/// va solo y el encabezado es más bajo.
+pub(super) fn header(ui: &mut Ui, title: &str, subtitle: &str, close_tip: &str) -> Header {
+    let height = if subtitle.is_empty() { 52.0 } else { 60.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let line = |y: f32| {
+        Rect::from_min_max(
+            pos2(rect.min.x + PAD as f32, y - 9.0),
+            pos2(rect.max.x - 56.0, y + 9.0),
+        )
+    };
+    let painter = ui.painter();
+    let top = line(rect.center().y - if subtitle.is_empty() { 0.0 } else { 9.0 });
+    label(painter, top, title, medium(15.0), theme().fg);
+    let bottom = line(rect.center().y + 11.0);
+    label(
+        painter,
+        bottom,
+        subtitle,
+        FontId::proportional(12.0),
+        dim_text(),
+    );
+    let subtitle = ui.interact(bottom, ui.scope_id().with("subtitulo"), Sense::hover());
+
+    let close = Rect::from_center_size(pos2(rect.max.x - 30.0, rect.center().y), vec2(28.0, 28.0));
+    let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(close));
+    let close = icon_button(&mut corner, Icon::Close, close_tip).clicked();
+    Header { close, subtitle }
+}
+
+/// El cuerpo y el pie de una ventana. El cuerpo usa el alto que queda hasta el borde de abajo
+/// (con el mismo margen que arriba, `top` como en `show`) menos el pie, que nunca se va de la
+/// pantalla: si la ventana de Orion se achica, el cuerpo pasa a tener scroll en vez de cortarse.
+/// El alto del pie es el del frame anterior; el primero usa uno aproximado. `state` es lo que
+/// el cuerpo y el pie comparten (los dos pueden cambiarlo, uno después del otro).
+pub(super) fn body_and_footer<S>(
+    ui: &mut Ui,
+    id: egui::Id,
+    top: f32,
+    state: &mut S,
+    body: impl FnOnce(&mut Ui, &mut S),
+    footer: impl FnOnce(&mut Ui, &mut S),
+) {
+    let screen = ui.ctx().content_rect();
+    let footer_id = id.with("alto del pie");
+    let footer_height = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(footer_id))
+        .unwrap_or(72.0);
+    let bottom = screen.max.y - edge_margin(screen, top);
+    let room = (bottom - footer_height - ui.cursor().min.y).max(80.0);
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(room)
+        .show(ui, |ui| {
+            egui::Frame::new().inner_margin(PAD).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                body(ui, state);
+            });
+        });
+
+    let before = ui.cursor().min.y;
+    divider(ui);
+    footer(ui, state);
+    let height = ui.min_rect().max.y - before;
+    ui.ctx().data_mut(|d| d.insert_temp(footer_id, height));
+}
+
+/// Un campo de texto con el aspecto de las ventanas: relleno tenue y un borde que se aclara con
+/// el foco. `id` es el del campo, para saber si tiene el foco.
+pub(super) fn field(ui: &mut Ui, id: egui::Id, edit: egui::TextEdit<'_>) -> Response {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let focus = ui
+        .ctx()
+        .animate_bool_with_time(id.with("foco"), focused, 0.08);
+    egui::Frame::new()
+        .fill(tint(0.028))
+        .stroke(Stroke::new(1.0, tint(0.14 + 0.22 * focus)))
+        .corner_radius(9.0)
+        .inner_margin(egui::Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.add(
+                edit.id(id)
+                    .font(FontId::proportional(13.5))
+                    .frame(egui::Frame::NONE)
+                    .desired_width(f32::INFINITY),
+            )
+        })
+        .inner
+}
+
+/// El nombre de un campo, encima de él.
+pub(super) fn field_label(ui: &mut Ui, text: &str) {
+    ui.label(
+        egui::RichText::new(text)
+            .font(medium(12.5))
+            .color(theme().fg),
+    );
+}
+
+/// Texto de varias líneas en el color de apoyo.
+pub(super) fn paragraph(ui: &mut Ui, text: &str, color: Color32) {
+    let text = egui::RichText::new(text)
+        .font(FontId::proportional(12.5))
+        .color(color);
+    ui.add(egui::Label::new(text).wrap());
 }
 
 /// Una línea separadora de lado a lado.
@@ -561,5 +693,43 @@ mod tests {
         assert!(!press_started_inside(&ctx, id, panel));
         frame(0.5, vec![press(outside, false)]);
         assert!(!press_started_inside(&ctx, id, panel));
+    }
+
+    /// Con mucho contenido y una ventana baja, el cuerpo pasa a tener scroll y el pie queda
+    /// adentro de la pantalla, con el mismo margen abajo que arriba.
+    #[test]
+    fn un_cuerpo_alto_no_saca_el_pie_de_la_pantalla() {
+        let ctx = egui::Context::default();
+        let mut footer_bottom = 0.0;
+        // El pie se mide en un frame y se usa en el siguiente.
+        for frame in 0..3 {
+            let mut out = ctx.run_ui(input(frame as f64, vec![]), |ui| {
+                show(ui.ctx(), "prueba", true, 400.0, SHEET_TOP, |ui| {
+                    header(ui, "Título", "Detalle", "Cerrar");
+                    let id = egui::Id::unique("prueba: cuerpo");
+                    let body = |ui: &mut Ui, _: &mut ()| {
+                        ui.allocate_exact_size(vec2(100.0, 2000.0), Sense::hover());
+                    };
+                    let foot = |ui: &mut Ui, _: &mut ()| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(100.0, 50.0), Sense::hover());
+                        footer_bottom = rect.max.y;
+                    };
+                    body_and_footer(ui, id, SHEET_TOP, &mut (), body, foot);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        let screen = 700.0;
+        assert!(
+            footer_bottom
+                <= screen
+                    - edge_margin(
+                        Rect::from_min_size(Pos2::ZERO, vec2(900.0, screen)),
+                        SHEET_TOP
+                    )
+                    + 1.0,
+            "el pie termina en {footer_bottom}"
+        );
+        assert!(footer_bottom > 300.0, "el cuerpo usa el alto que hay");
     }
 }

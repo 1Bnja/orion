@@ -6,6 +6,7 @@ use super::chrome::{
     Icon, RADIUS, draw_icon, icon_button, icon_text_button, label, medium, selectable_row, toggle,
 };
 use super::graph_panels::change_icon;
+use super::overlay::{self, Button, Kind};
 use crate::agents::Merged;
 use crate::colors::{readable, theme};
 use crate::git_graph::{FileChange, Refs, joined};
@@ -1387,168 +1388,58 @@ impl Actions {
         }
     }
 
-    /// El diálogo abierto, si hay uno. Escape lo cierra.
+    /// El diálogo abierto, si hay uno, con el aspecto de las demás ventanas de Orion. Escape o
+    /// un clic afuera lo cierran.
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
         let idle = self.idle();
         let Some(dialog) = &mut self.dialog else {
+            // Cerrado, la entrada vuelve a cero: el próximo diálogo también entra animado.
+            overlay::visible(ctx, "grafo-dialogo", false);
             return;
         };
-        let mut close = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        let mut run: Option<(String, Job)> = None;
-        let title = match dialog {
-            Dialog::Confirm { title, .. } => title.clone(),
-            Dialog::Name {
-                kind: NameKind::Branch(_),
-                ..
-            } => "Rama nueva".into(),
-            Dialog::Name {
-                kind: NameKind::Tag(_),
-                ..
-            } => "Tag nuevo".into(),
-            Dialog::Name {
-                kind: NameKind::Rename(old),
-                ..
-            } => format!("Renombrar {old}"),
-            Dialog::Pr(form) => format!("Pull request de {}", form.head),
+        let escape = !egui::Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let (title, subtitle) = match &*dialog {
+            Dialog::Confirm { title, .. } => (title.clone(), String::new()),
+            Dialog::Name { kind, .. } => match kind {
+                NameKind::Branch(at) => ("Rama nueva".into(), at_text(at)),
+                NameKind::Tag(at) => ("Tag nuevo".into(), at_text(at)),
+                NameKind::Rename(old) => (format!("Renombrar {old}"), String::new()),
+            },
+            Dialog::Pr(form) => (
+                format!("Pull request de {}", form.head),
+                format!("{} → {}", form.head, form.base.trim()),
+            ),
         };
-        egui::Window::new(title)
-            .id(egui::Id::unique("grafo-dialogo"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 48.0))
-            .min_width(400.0)
-            .max_width(400.0)
-            .show(ctx, |ui| match dialog {
-                Dialog::Confirm { title, text, button, job } => {
-                    ui.horizontal_top(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                        draw_icon(ui, Icon::AlertTriangle, rect.center(), theme().ansi[3]);
-                        // Una lista larga de ramas no empuja los botones fuera de la ventana.
-                        egui::ScrollArea::vertical()
-                            .max_height(240.0)
-                            .show(ui, |ui| ui.add(egui::Label::new(text.as_str()).wrap()));
-                    });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if icon_text_button(ui, Icon::Close, "Cancelar", true).clicked() {
-                            close = true;
-                        }
-                        if icon_text_button(ui, Icon::Check, button, idle).clicked() && idle {
-                            run = job.take().map(|job| (title.clone(), job));
-                            close = true;
-                        }
-                    });
-                }
-                Dialog::Name { kind, value, checkout } => {
-                    match kind {
-                        NameKind::Branch(at) | NameKind::Tag(at) => {
-                            ui.weak(format!("En {}", if at == "HEAD" { "HEAD" } else { short(at) }));
-                        }
-                        NameKind::Rename(_) => {}
-                    }
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(value)
-                            .hint_text("Nombre")
-                            .desired_width(f32::INFINITY),
-                    );
-                    edit.request_focus();
-                    let enter = ui.input(|i| i.key_pressed(Key::Enter));
-                    if let NameKind::Branch(_) = kind {
-                        toggle(ui, "Cambiarse a la rama", checkout);
-                    }
-                    ui.add_space(6.0);
-                    let name = value.trim().to_string();
-                    let ready = idle && !name.is_empty();
-                    ui.horizontal(|ui| {
-                        if icon_text_button(ui, Icon::Close, "Cancelar", true).clicked() {
-                            close = true;
-                        }
-                        let ok = if let NameKind::Rename(_) = kind { "Renombrar" } else { "Crear" };
-                        if (icon_text_button(ui, Icon::Check, ok, ready).clicked() || enter) && ready {
-                            let checkout = *checkout;
-                            run = Some(match kind.clone() {
-                                NameKind::Branch(at) => (
-                                    format!("Crear la rama {name}"),
-                                    text(move |r| git_ops::create_branch(r, &name, &at, checkout)),
-                                ),
-                                NameKind::Tag(at) => (
-                                    format!("Crear el tag {name}"),
-                                    text(move |r| git_ops::create_tag(r, &name, &at)),
-                                ),
-                                NameKind::Rename(old) => (
-                                    format!("Renombrar {old}"),
-                                    text(move |r| git_ops::rename_branch(r, &old, &name)),
-                                ),
-                            });
-                            close = true;
-                        }
-                    });
-                }
-                Dialog::Pr(form) => {
-                    ui.label("Título");
-                    ui.add(egui::TextEdit::singleline(&mut form.title).desired_width(f32::INFINITY));
-                    ui.label("Descripción");
-                    ui.add(egui::TextEdit::multiline(&mut form.body).desired_rows(5).desired_width(f32::INFINITY));
-                    ui.label("Rama base");
-                    ui.add(egui::TextEdit::singleline(&mut form.base).desired_width(f32::INFINITY));
-                    ui.weak(format!("{} → {}", form.head, form.base.trim()));
-                    let push = format!("Subir {} antes de crear el PR", form.head);
-                    toggle(ui, &push, &mut form.push)
-                        .on_hover_text("GitHub solo puede abrir el PR si la rama está en el remoto");
-                    ui.add_space(6.0);
-                    if let Some(link) = &form.link {
-                        ui.label("PR creado:");
-                        ui.add(egui::Label::new(RichText::new(link).monospace()).selectable(true));
-                        if icon_text_button(ui, Icon::ExternalLink, "Abrir en el navegador", true).clicked() {
-                            links::open(Link::Url(link.clone()));
-                        }
-                    }
-                    if let Some((error, compare)) = &form.error {
-                        let text = RichText::new(error).monospace().color(theme().ansi[1]);
-                        ui.add(egui::Label::new(text).wrap().selectable(true));
-                        match compare {
-                            Some(url) => {
-                                ui.weak("Puedes abrirlo a mano en GitHub:");
-                                if icon_text_button(ui, Icon::ExternalLink, "Abrir la comparación", true).clicked() {
-                                    links::open(Link::Url(url.clone()));
-                                }
-                            }
-                            None if error.contains("GitHub") => {
-                                ui.weak("origin no es un repo de GitHub: no hay página para abrirlo a mano.");
-                            }
-                            None => {}
-                        }
-                    }
-                    ui.add_space(6.0);
-                    let ready = idle && form.link.is_none() && !form.title.trim().is_empty() && !form.base.trim().is_empty();
-                    ui.horizontal(|ui| {
-                        let cancel = if form.link.is_some() { "Cerrar" } else { "Cancelar" };
-                        if icon_text_button(ui, Icon::Close, cancel, true).clicked() {
-                            close = true;
-                        }
-                        if icon_text_button(ui, Icon::GitPullRequest, "Crear PR", ready).clicked() && ready {
-                            form.error = None;
-                            let (title, body) = (form.title.trim().to_string(), form.body.clone());
-                            let (base, head) = (form.base.trim().to_string(), form.head.clone());
-                            let push = form.push;
-                            run = Some((
-                                "Crear PR".into(),
-                                Box::new(move |r: &Path| {
-                                    if push && let Err(e) = git_ops::push(r, &head, false) {
-                                        return Done::Pr(Err((format!("El push de {head} falló:\n{e}"), None)));
-                                    }
-                                    Done::Pr(git_ops::create_pr(r, &title, &body, &base).map_err(|e| {
-                                        (e, git_ops::compare_url(r, &base, &head))
-                                    }))
-                                }),
-                            ));
-                        }
-                        if !idle {
-                            ui.spinner();
-                        }
-                    });
-                }
-            });
+        let mut state = DialogState {
+            dialog,
+            idle,
+            run: None,
+            close: escape,
+        };
+        let shown = overlay::show(
+            ctx,
+            "grafo-dialogo",
+            true,
+            WIDTH,
+            overlay::SHEET_TOP,
+            |ui| {
+                let top = overlay::header(ui, &title, &subtitle, "Cancelar (Esc)");
+                state.close |= top.close;
+                overlay::divider(ui);
+                let id = egui::Id::unique("grafo-dialogo: cuerpo");
+                overlay::body_and_footer(
+                    ui,
+                    id,
+                    overlay::SHEET_TOP,
+                    &mut state,
+                    dialog_body,
+                    dialog_footer,
+                );
+            },
+        );
+        let DialogState { run, close, .. } = state;
+        let close = close || shown.is_some_and(|s| s.clicked_outside);
         // El formulario de PR sigue abierto mientras gh trabaja: ahí se muestra el link.
         let keep = matches!(self.dialog, Some(Dialog::Pr(_))) && run.is_some();
         if let Some((label, job)) = run {
@@ -1556,6 +1447,193 @@ impl Actions {
         }
         if close && !keep {
             self.dialog = None;
+        }
+    }
+}
+
+/// El ancho de los diálogos del Grafo: son cortos, más angostos que las otras ventanas.
+const WIDTH: f32 = 460.0;
+
+/// Lo que comparten el cuerpo y el pie de un diálogo.
+struct DialogState<'a> {
+    dialog: &'a mut Dialog,
+    /// No hay otra operación de git en marcha.
+    idle: bool,
+    run: Option<(String, Job)>,
+    close: bool,
+}
+
+/// "En main" (o el commit corto) debajo del título de una rama o un tag nuevos.
+fn at_text(at: &str) -> String {
+    format!("En {}", if at == "HEAD" { "HEAD" } else { short(at) })
+}
+
+fn dialog_body(ui: &mut egui::Ui, state: &mut DialogState) {
+    match &mut *state.dialog {
+        Dialog::Confirm { text, .. } => overlay::paragraph(ui, text, overlay::dim_text()),
+        Dialog::Name {
+            kind,
+            value,
+            checkout,
+        } => {
+            let id = egui::Id::unique("grafo-dialogo: nombre");
+            let edit = egui::TextEdit::singleline(value).hint_text("Nombre");
+            overlay::field(ui, id, edit).request_focus();
+            if let NameKind::Branch(_) = kind {
+                toggle(ui, "Cambiarse a la rama", checkout);
+            }
+        }
+        Dialog::Pr(form) => {
+            overlay::field_label(ui, "Título");
+            let id = egui::Id::unique("pr: título");
+            overlay::field(ui, id, egui::TextEdit::singleline(&mut form.title));
+            overlay::field_label(ui, "Descripción");
+            let id = egui::Id::unique("pr: descripción");
+            let body = egui::TextEdit::multiline(&mut form.body).desired_rows(5);
+            overlay::field(ui, id, body);
+            overlay::field_label(ui, "Rama base");
+            let id = egui::Id::unique("pr: base");
+            overlay::field(ui, id, egui::TextEdit::singleline(&mut form.base));
+            let push = format!("Subir {} antes de crear el PR", form.head);
+            toggle(ui, &push, &mut form.push)
+                .on_hover_text("GitHub solo puede abrir el PR si la rama está en el remoto");
+            if let Some(link) = &form.link {
+                overlay::field_label(ui, "PR creado");
+                ui.add(egui::Label::new(RichText::new(link).monospace()).selectable(true));
+                if icon_text_button(ui, Icon::ExternalLink, "Abrir en el navegador", true).clicked()
+                {
+                    links::open(Link::Url(link.clone()));
+                }
+            }
+            if let Some((error, compare)) = &form.error {
+                let text = RichText::new(error).monospace().color(theme().ansi[1]);
+                ui.add(egui::Label::new(text).wrap().selectable(true));
+                match compare {
+                    Some(url) => {
+                        overlay::paragraph(
+                            ui,
+                            "Puedes abrirlo a mano en GitHub:",
+                            overlay::dim_text(),
+                        );
+                        if icon_text_button(ui, Icon::ExternalLink, "Abrir la comparación", true)
+                            .clicked()
+                        {
+                            links::open(Link::Url(url.clone()));
+                        }
+                    }
+                    None if error.contains("GitHub") => overlay::paragraph(
+                        ui,
+                        "origin no es un repo de GitHub: no hay página para abrirlo a mano.",
+                        overlay::dim_text(),
+                    ),
+                    None => {}
+                }
+            }
+        }
+    }
+}
+
+/// Cancelar a la izquierda y la acción a la derecha, como en las demás ventanas.
+fn dialog_footer(ui: &mut egui::Ui, state: &mut DialogState) {
+    let idle = state.idle;
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(overlay::PAD, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.set_height(34.0);
+                let cancel = match &*state.dialog {
+                    Dialog::Pr(form) if form.link.is_some() => "Cerrar",
+                    _ => "Cancelar",
+                };
+                if Button::new(cancel, Kind::Ghost).show(ui).clicked() {
+                    state.close = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    dialog_action(ui, state, idle);
+                });
+            });
+        });
+}
+
+/// El botón principal del diálogo y lo que pone en marcha.
+fn dialog_action(ui: &mut egui::Ui, state: &mut DialogState, idle: bool) {
+    match &mut *state.dialog {
+        Dialog::Confirm {
+            title, button, job, ..
+        } => {
+            let ok = Button::new(button, Kind::Primary).enabled(idle).show(ui);
+            if ok.clicked() && idle {
+                state.run = job.take().map(|job| (title.clone(), job));
+                state.close = true;
+            }
+        }
+        Dialog::Name {
+            kind,
+            value,
+            checkout,
+        } => {
+            let name = value.trim().to_string();
+            let ready = idle && !name.is_empty();
+            let ok = if let NameKind::Rename(_) = kind {
+                "Renombrar"
+            } else {
+                "Crear"
+            };
+            let enter = ui.input(|i| i.key_pressed(Key::Enter));
+            let button = Button::new(ok, Kind::Primary)
+                .keys("Enter")
+                .enabled(ready)
+                .show(ui);
+            if (button.clicked() || enter) && ready {
+                let checkout = *checkout;
+                state.run = Some(match kind.clone() {
+                    NameKind::Branch(at) => (
+                        format!("Crear la rama {name}"),
+                        text(move |r| git_ops::create_branch(r, &name, &at, checkout)),
+                    ),
+                    NameKind::Tag(at) => (
+                        format!("Crear el tag {name}"),
+                        text(move |r| git_ops::create_tag(r, &name, &at)),
+                    ),
+                    NameKind::Rename(old) => (
+                        format!("Renombrar {old}"),
+                        text(move |r| git_ops::rename_branch(r, &old, &name)),
+                    ),
+                });
+                state.close = true;
+            }
+        }
+        Dialog::Pr(form) => {
+            let ready = idle
+                && form.link.is_none()
+                && !form.title.trim().is_empty()
+                && !form.base.trim().is_empty();
+            let create = Button::new("Crear PR", Kind::Primary)
+                .icon(Icon::GitPullRequest)
+                .enabled(ready)
+                .show(ui);
+            if create.clicked() && ready {
+                form.error = None;
+                let (title, body) = (form.title.trim().to_string(), form.body.clone());
+                let (base, head) = (form.base.trim().to_string(), form.head.clone());
+                let push = form.push;
+                state.run = Some((
+                    "Crear PR".into(),
+                    Box::new(move |r: &Path| {
+                        if push && let Err(e) = git_ops::push(r, &head, false) {
+                            return Done::Pr(Err((format!("El push de {head} falló:\n{e}"), None)));
+                        }
+                        Done::Pr(
+                            git_ops::create_pr(r, &title, &body, &base)
+                                .map_err(|e| (e, git_ops::compare_url(r, &base, &head))),
+                        )
+                    }),
+                ));
+            }
+            if !idle {
+                ui.spinner();
+            }
         }
     }
 }

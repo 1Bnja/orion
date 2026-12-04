@@ -7,7 +7,8 @@ use super::chrome::{
     self, Icon, LOGO_SPACE, RADIUS, draw_icon, draw_logo, icon_button, label, logo_image, medium,
 };
 use super::{
-    Action, Content, MAC, Orion, Tab, default_shell, folder_name, plain_title, render, tab_label,
+    Action, Content, MAC, Orion, Tab, TabDrag, default_shell, folder_name, plain_title, render,
+    tab_label,
 };
 use crate::blocks::Status;
 use crate::colors::{surface, theme};
@@ -113,57 +114,6 @@ fn side_button(row: Rect, line_y: f32) -> Rect {
     Rect::from_center_size(pos2(row.max.x - 15.0, row.min.y + line_y), vec2(20.0, 20.0))
 }
 
-/// A button with a small branch drawn in lines: two commits on a trunk and a side branch.
-/// ponytail: drawn by hand because there is no Tabler PNG for it in `assets/icons`.
-fn graph_button(ui: &egui::Ui, rect: Rect, id: egui::Id) -> egui::Response {
-    let response = ui.interact(rect, id, Sense::click());
-    let color = if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, RADIUS - 1.0, theme().hover());
-        theme().fg
-    } else {
-        theme().muted()
-    };
-    let painter = ui.painter();
-    let c = rect.center();
-    let (top, bottom, side) = (
-        c + vec2(-3.0, -5.0),
-        c + vec2(-3.0, 5.0),
-        c + vec2(4.0, -2.0),
-    );
-    let stroke = Stroke::new(1.5, color);
-    painter.line_segment([top, bottom], stroke);
-    painter.line_segment([side, c + vec2(-3.0, 3.0)], stroke);
-    for node in [top, bottom, side] {
-        painter.circle_filled(node, 2.0, color);
-    }
-    response
-}
-
-/// Un botón con tres círculos conectados dibujados con líneas: el mapa de archivos.
-/// ponytail: dibujado a mano porque no hay ícono PNG para esto en `assets/icons`.
-fn nodes_button(ui: &egui::Ui, rect: Rect, id: egui::Id) -> egui::Response {
-    let response = ui.interact(rect, id, Sense::click());
-    let color = if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, RADIUS - 1.0, theme().hover());
-        theme().fg
-    } else {
-        theme().muted()
-    };
-    let painter = ui.painter();
-    let c = rect.center();
-    let (top, left, right) = (c + vec2(0.0, -4.5), c + vec2(-4.5, 3.5), c + vec2(4.5, 3.5));
-    let stroke = Stroke::new(1.2, color);
-    painter.line_segment([top, left], stroke);
-    painter.line_segment([top, right], stroke);
-    painter.line_segment([left, right], stroke);
-    for node in [top, left, right] {
-        painter.circle_filled(node, 2.0, color);
-    }
-    response
-}
-
 /// The buttons of a repo header.
 struct HeaderButtons {
     /// Another agent or a terminal in that repo.
@@ -194,14 +144,22 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<He
     );
     label(ui.painter(), text, name, medium(11.5), theme().muted());
     let repo = repo?;
-    let files = nodes_button(ui, files_rect, row.id.with("archivos"));
-    let graph = graph_button(ui, graph_rect, row.id.with("grafo"));
-    // El mismo ícono que encabeza la ventana del orquestador.
+    // Los accesos del repo aparecen con el mouse encima (o con el menú de «+» abierto): con
+    // poco abierto, cuatro íconos fijos eran más ruido que ayuda.
+    let menu = egui::Popup::is_id_open(ui.ctx(), row.id.with("mas").with("popup"));
+    if !(ui.rect_contains_pointer(rect) || menu) {
+        row.on_hover_text(repo.display().to_string());
+        return None;
+    }
+    // Tres íconos que no se confunden: el orquestador reparte una tarea (el mismo que encabeza
+    // su ventana), el mapa son archivos unidos y el grafo es el de git.
+    let files = icon_button(ui, files_rect, row.id.with("archivos"), Icon::GraphNodes);
+    let graph = icon_button(ui, graph_rect, row.id.with("grafo"), Icon::GitBranch);
     let orchestrate = icon_button(
         ui,
         orchestrate_rect,
         row.id.with("orquestar"),
-        Icon::GitMerge,
+        Icon::Sitemap,
     );
     let plus = icon_button(ui, plus_rect, row.id.with("mas"), Icon::Plus);
     row.on_hover_text(repo.display().to_string());
@@ -224,10 +182,10 @@ impl Orion {
     }
 
     pub(super) fn tab_sidebar(&self, ui: &mut egui::Ui) -> Option<Action> {
-        // Hidden: the panel is not drawn and the terminal uses the full width.
-        if self.sidebar_hidden {
-            return None;
-        }
+        // Oculta, el panel se desliza hacia la izquierda y la terminal se queda con todo el
+        // ancho. Arrastrar el borde más allá del mínimo (o un doble clic en él) también la
+        // oculta: egui cambia `expanded` y se avisa con la misma acción que el botón.
+        let mut expanded = !self.sidebar_hidden;
         let mut action = None;
         let margin = egui::Margin {
             left: 8,
@@ -244,8 +202,9 @@ impl Orion {
             .min_size(140.0)
             .max_size(360.0)
             .show_separator_line(false)
+            .drag_to_open(false)
             .frame(frame)
-            .show(ui, |ui| {
+            .show_collapsible(ui, &mut expanded, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 self.new_tab_button(ui, &mut action);
                 ui.add_space(8.0);
@@ -265,6 +224,9 @@ impl Orion {
                 self.today_row(ui, today, &mut action);
                 self.footer(ui, footer, &mut action);
             });
+        if expanded == self.sidebar_hidden {
+            action = action.or(Some(Action::ToggleSidebar));
+        }
         action
     }
 
@@ -281,9 +243,12 @@ impl Orion {
         } else {
             Color32::TRANSPARENT
         };
-        let line = Stroke::new(1.0, theme().frame_line());
-        painter.rect(rect, RADIUS, fill, line, egui::StrokeKind::Inside);
-        painter.vline(more_rect.min.x, rect.y_range().shrink(8.0), line);
+        // Sin borde: como las filas de abajo, solo se ilumina bajo el mouse.
+        painter.rect_filled(rect, RADIUS, fill);
+        if new.hovered() || more.hovered() {
+            let line = Stroke::new(1.0, theme().frame_line());
+            painter.vline(more_rect.min.x, rect.y_range().shrink(8.0), line);
+        }
         let color = |hovered: bool| {
             if hovered {
                 theme().fg
@@ -386,8 +351,9 @@ impl Orion {
     fn tab_rows(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         let has_repos = self.tabs.iter().any(|t| t.repo.is_some());
         let mut shown: Option<Option<&PathBuf>> = None;
-        // Si ya se puso el rótulo de las ramas de este repo (`tab_order` las deja al final).
-        let mut branches = false;
+        // Si ya se puso el rótulo de las ramas de este repo (`tab_order` las deja al final), y si
+        // el grupo tiene una terminal del repo de la que haya que separarlas.
+        let (mut branches, mut parent) = (false, false);
         for (place, i) in self.tab_order().into_iter().enumerate() {
             let tab = &self.tabs[i];
             if has_repos && shown != Some(tab.repo.as_ref()) {
@@ -411,14 +377,17 @@ impl Orion {
                         *action = Some(Action::OrchestrateIn(i));
                     }
                 }
-                (shown, branches) = (Some(tab.repo.as_ref()), false);
+                (shown, branches, parent) = (Some(tab.repo.as_ref()), false, false);
             }
             // Dentro de un repo, sus ramas van bajo su propio rótulo: arriba queda la terminal
             // del repo (la «padre»), abajo los agentes, cada uno en la suya.
             if tab.worktree.is_some() && !branches {
                 branches = true;
-                group_header(ui, "Ramas de agentes", None);
+                if parent {
+                    group_header(ui, "Ramas de agentes", None);
+                }
             }
+            parent |= tab.worktree.is_none();
             self.tab_row(ui, i, place, action);
         }
     }
@@ -468,17 +437,48 @@ impl Orion {
         let task = tab.task_line();
         let height = if task.is_some() { TASK_ROW } else { TAB_ROW };
         let size = vec2(ui.available_width(), height);
-        let (rect, row) = ui.allocate_exact_size(size, Sense::click());
+        // Una terminal se arrastra sobre los paneles para verla al lado de otra.
+        let sense = if tab.is_terminal() {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let (rect, row) = ui.allocate_exact_size(size, sense);
+        if row.drag_started() {
+            let drag = TabDrag {
+                id: tab.id,
+                title: tab.drag_title(),
+            };
+            egui::DragAndDrop::set_payload(ui.ctx(), drag);
+        }
         let close_rect = side_button(rect, TITLE_Y);
         let hovered = row.hovered() || ui.rect_contains_pointer(close_rect);
         let active = i == self.active;
+        // El atajo de la fila (⌘1…) solo mientras tienes apretada su tecla, como en los
+        // navegadores: el resto del tiempo sobra.
+        let held = ui.input(|i| {
+            if MAC {
+                i.modifiers.mac_cmd
+            } else {
+                i.modifiers.alt
+            }
+        });
+        // Las otras que se ven ahora, al lado de la activa: con su borde, sin el fondo.
+        let in_view =
+            (self.view.as_ref()).is_some_and(|v| v.leaves().len() > 1 && v.get(tab.id).is_some());
         let painter = ui.painter();
         if active {
             // The active tab has the color of the terminal: it reads as part of it.
             let line = Stroke::new(1.0, theme().line());
             painter.rect(rect, RADIUS, theme().bg, line, egui::StrokeKind::Inside);
-        } else if hovered {
-            painter.rect_filled(rect, RADIUS, theme().hover());
+        } else {
+            if hovered {
+                painter.rect_filled(rect, RADIUS, theme().hover());
+            }
+            if in_view {
+                let line = Stroke::new(1.0, theme().line());
+                painter.rect_stroke(rect, RADIUS, line, egui::StrokeKind::Inside);
+            }
         }
 
         // A pane of the tab asking for attention replaces the dot with a pulse of the accent.
@@ -503,7 +503,7 @@ impl Orion {
         let mut title_end = rect.max.x - 10.0;
         if hovered {
             title_end = close_rect.min.x - 4.0;
-        } else if let Some(shortcut) = tab_shortcut(place) {
+        } else if let Some(shortcut) = tab_shortcut(place).filter(|_| held) {
             let font = FontId::proportional(11.0);
             let pos = pos2(rect.max.x - 10.0, rect.min.y + TITLE_Y);
             let drawn = painter.text(
@@ -561,30 +561,49 @@ impl Orion {
             y += LINE;
         }
         // Abajo el estado, con su color, y después la rama.
+        // La rama se reserva su lugar (hasta la mitad de la línea): un estado largo, como un
+        // comando, se corta antes en vez de empujarla fuera de la fila.
         let font = FontId::proportional(11.5);
-        let at = line(y, rect.max.x - 10.0);
-        let used = label(painter, at, &detail.state, font.clone(), detail.color);
-        if let Some(branch) = &detail.branch {
+        let at = line(y, rect.max.x - 12.0);
+        let branch = detail.branch.as_ref().map(|b| format!("· {b}"));
+        let branch_width = branch.as_ref().map_or(0.0, |b| {
+            let galley = painter.layout_no_wrap(b.clone(), font.clone(), theme().muted());
+            (galley.size().x + 6.0).min(at.width() / 2.0)
+        });
+        let state = at.with_max_x(at.max.x - branch_width);
+        let used = label(painter, state, &detail.state, font.clone(), detail.color);
+        if let Some(branch) = branch {
             let rest = Rect::from_x_y_ranges(at.min.x + used + 6.0..=at.max.x, at.y_range());
-            label(painter, rest, format!("· {branch}"), font, theme().muted());
+            label(painter, rest, branch, font, theme().muted());
         }
         // Una pestaña de worktree lleva una barra del acento al costado: se ve de un vistazo
         // cuáles filas son ramas de agentes y cuál es la terminal del repo.
         if tab.worktree.is_some() {
+            // Adentro de la fila (no sobre su borde), a la altura del texto.
             let bar =
-                Rect::from_min_size(rect.min + vec2(0.0, 5.0), vec2(2.5, rect.height() - 10.0));
+                Rect::from_min_size(rect.min + vec2(3.0, 8.0), vec2(2.0, rect.height() - 16.0));
             ui.painter().rect_filled(bar, 1.25, theme().accent());
         }
 
         if hovered {
             let close = icon_button(ui, close_rect, row.id.with("cerrar"), Icon::Close);
-            if close.on_hover_text("Cerrar pestaña").clicked() {
+            let tip = if tab.is_terminal() {
+                "Cerrar la terminal"
+            } else {
+                "Cerrar pestaña"
+            };
+            if close.on_hover_text(tip).clicked() {
                 *action = Some(Action::CloseTab(i));
             }
         }
+        let hint = if tab.is_terminal() {
+            "Arrástrala sobre un panel para verla al lado\nClic del medio para cerrar"
+        } else {
+            "Clic del medio para cerrar"
+        };
         let mut tip = match session.and_then(|s| s.last_command()) {
-            Some(command) => format!("Último comando: {command}\nClic del medio para cerrar"),
-            None => "Clic del medio para cerrar".into(),
+            Some(command) => format!("Último comando: {command}\n{hint}"),
+            None => hint.into(),
         };
         if let Some(alert) = &alert {
             tip = format!("🔔 {alert}\n{tip}");

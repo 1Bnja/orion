@@ -145,7 +145,7 @@ Lo escribe Orion y se pone al día desde la paleta («Actualizar el mapa del pro
 - `orchestrate.rs` — La ventana del orquestador: escribes la tarea, Claude Code la planifica en un hilo aparte, revisas y editas las subtareas, sus modelos y…
 - `overlay.rs` — La base común de las ventanas flotantes (paleta y orquestador): el fondo atenuado, el panel con su sombra y su entrada animada, y las…
 - `palette.rs` — Paleta de comandos (Ctrl+Shift+P; Cmd+Shift+P en Mac): buscar cualquier acción de Orion por su nombre
-- `panes.rs` — Splits: una pestaña se divide en paneles, cada uno con su propia shell
+- `panes.rs` — Splits: la vista reparte la ventana entre varias pestañas, una por panel
 - `project.rs` — La ventana de "Nuevo proyecto": un repo y uno o varios agentes, cada uno en su pestaña
 - `render.rs` — Dibujar la terminal: celdas con sus colores y estilos, cursor, selección y mouse
 - `review.rs` — La ventana "Ver cambios" de una pestaña con worktree: qué hizo el agente en su rama, y desde ahí fusionarla o descartarla

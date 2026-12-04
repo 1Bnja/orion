@@ -145,8 +145,11 @@ impl Command {
         self
     }
 
+    /// Si `off`, queda apagado con ese motivo. Se encadena: manda el primer motivo que aplica.
     fn disabled_if(mut self, off: bool, why: &'static str) -> Self {
-        self.disabled = off.then_some(why);
+        if off && self.disabled.is_none() {
+            self.disabled = Some(why);
+        }
         self
     }
 }
@@ -441,6 +444,7 @@ impl Orion {
         let a = self.active;
         let no_tab = self.tabs.is_empty();
         let one_tab = self.tabs.len() < 2;
+        let split_view = self.view.as_ref().is_some_and(|v| v.leaves().len() > 1);
         const NO_TAB: &str = "No hay ninguna pestaña abierta";
         const ONE_TAB: &str = "Solo hay una pestaña";
 
@@ -463,7 +467,7 @@ impl Orion {
             .keys(keys!("+Shift+O")),
             Command::run(
                 Start,
-                Icon::GitMerge,
+                Icon::Sitemap,
                 "Orquestar tarea con agentes…",
                 "Divide una tarea y reparte cada parte a un agente",
                 Action::Orchestrate,
@@ -678,7 +682,8 @@ impl Orion {
                 Action::Split(true),
             )
             .keys(keys!("+Shift+D"))
-            .disabled_if(no_tab, NO_TAB),
+            .disabled_if(no_tab, NO_TAB)
+            .disabled_if(self.view_full(), "Caben hasta 4 paneles"),
             Command::run(
                 View,
                 Icon::ArrowBarToDown,
@@ -687,10 +692,17 @@ impl Orion {
                 Action::Split(false),
             )
             .keys(keys!("+Shift+E"))
-            .disabled_if(no_tab, NO_TAB),
-            Command::run(View, Icon::Close, "Cerrar panel", "", Action::ClosePane)
-                .keys(keys!("+Shift+W"))
-                .disabled_if(no_tab, NO_TAB),
+            .disabled_if(no_tab, NO_TAB)
+            .disabled_if(self.view_full(), "Caben hasta 4 paneles"),
+            Command::run(
+                View,
+                Icon::Close,
+                "Quitar de la vista",
+                "La terminal sigue abierta en la barra lateral",
+                Action::ClosePane,
+            )
+            .keys(keys!("+Shift+W"))
+            .disabled_if(!split_view, "Solo se ve una pestaña"),
             Command::run(
                 View,
                 Icon::Sidebar,

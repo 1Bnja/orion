@@ -30,10 +30,8 @@ const HEAD: f32 = 26.0;
 const TEXT: f32 = 18.0;
 /// Aire arriba y abajo.
 const PAD: f32 = 5.0;
-/// La barra de color del costado.
-const EDGE: f32 = 3.0;
-/// Desde dónde empieza el contenido (después de la barra).
-const LEFT: f32 = EDGE + 9.0;
+/// Desde dónde empieza el contenido, desde el borde del panel.
+const LEFT: f32 = 12.0;
 /// Entre una pieza y la siguiente de la línea de arriba.
 const GAP: f32 = 8.0;
 /// Debajo de esto, la banda se come la terminal: mejor no dibujarla.
@@ -131,6 +129,11 @@ impl Band {
     }
 }
 
+/// La altura de la primera línea de la banda que ocupa `rect`: ahí va la × del panel.
+pub(super) fn first_line_y(rect: Rect) -> f32 {
+    rect.min.y + PAD + HEAD / 2.0
+}
+
 /// Cómo va un agente, en dos palabras y con su color; lo usan la banda y la barra lateral.
 /// «Te espera» es solo cuando te pide algo: si contestó y no necesita nada, «Terminó», igual
 /// que cuando se cierra.
@@ -178,8 +181,9 @@ fn chip(ui: &egui::Ui, at: Pos2, icon: Option<Icon>, text: &str, color: Color32)
 
 /// Dibuja la banda en `rect` (la franja de arriba del panel, ya descontada de la terminal).
 /// `radius` es el redondeo del panel: la banda redondea sus esquinas de arriba igual.
-/// `pane` es el id del panel, para que cada banda tenga el suyo en egui.
-pub(super) fn draw(ui: &egui::Ui, rect: Rect, band: &Band, radius: f32, pane: u64) {
+/// `pane` es el id del panel, para que cada banda tenga el suyo en egui. `reserve` es lo que
+/// queda libre a la derecha (para la × de cerrar el panel).
+pub(super) fn draw(ui: &egui::Ui, rect: Rect, band: &Band, radius: f32, pane: u64, reserve: f32) {
     let edge = band.place.color();
     let painter = ui.painter();
     let corner = CornerRadius {
@@ -198,19 +202,15 @@ pub(super) fn draw(ui: &egui::Ui, rect: Rect, band: &Band, radius: f32, pane: u6
     // La franja, un escalón sobre la terminal y teñida con el color del lugar.
     let fill = surface(theme().bg.lerp_to_gamma(edge, 0.1));
     painter.rect_filled(rect, corner, fill);
-    // La barra del costado y la línea que la separa de la terminal.
-    let bar = rect.with_max_x(rect.min.x + EDGE);
-    let bar_corner = CornerRadius {
-        nw: corner.nw,
-        ..Default::default()
-    };
-    painter.rect_filled(bar, bar_corner, edge);
+    // Sin barra de color al costado: con la terminal del repo (gris) se veía como un recuadro
+    // suelto en la esquina de cada panel. El tinte de la franja, el ícono de carpeta o rama y
+    // el borde del panel (acento en un worktree) ya dicen de dónde es. Solo la línea de abajo.
     painter.hline(rect.x_range(), rect.max.y, Stroke::new(1.0, theme().line()));
 
     // Arriba, de izquierda a derecha y en este orden: quién, cómo va, dónde, con qué modelo y
     // desde cuándo. Lo que no entra se cae por la derecha, empezando por lo menos importante.
     let mid = rect.min.y + PAD + HEAD / 2.0;
-    let end = rect.max.x - 10.0;
+    let end = rect.max.x - 10.0 - reserve;
     let mut x = rect.min.x + LEFT;
     if let Some(logo) = band.logo {
         draw_logo(ui, logo, pos2(x, mid), edge);
@@ -324,7 +324,7 @@ mod tests {
         band.since = Some(Duration::from_secs(90));
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(900.0, band.height(400.0)));
         let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
-            draw(ui, rect, &band, 10.0, 1);
+            draw(ui, rect, &band, 10.0, 1, 0.0);
         });
         output.textures_delta.clear(); // sin ventana no hay dónde subir las letras
         let texts: Vec<(String, f32)> = output

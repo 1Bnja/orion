@@ -1,10 +1,12 @@
-//! The title bar. Orion draws its own instead of the system one: the logo and the name on the
-//! left, the folder of the focused pane in the middle and Orion's buttons on the right.
-//! On Windows it also draws minimize / maximize / close. On Mac the three circles are the native
-//! ones: the bar only leaves room for them on the left.
-//! Dragging the bar moves the window; a double click maximizes it.
+//! La barra de título. Orion dibuja la suya en vez de la del sistema, al estilo de Claude Code,
+//! Zed o VS Code: a la izquierda el botón de la barra lateral (en Mac, justo después de los tres
+//! círculos) y dónde estás (la carpeta del panel enfocado y su rama de git); a la derecha, solo
+//! las acciones de todos los días. El nombre de la app no va: ya lo dice el Dock.
+//! En Windows también dibuja minimizar / maximizar / cerrar. En Mac los círculos son los nativos:
+//! la barra solo les deja lugar a la izquierda.
+//! Arrastrar la barra mueve la ventana; doble clic la maximiza.
 
-use super::chrome::{Icon, icon_button, medium};
+use super::chrome::{Icon, icon_button, medium, paint_icon};
 use super::{Action, Content, MAC, Orion};
 use crate::colors::{surface, theme};
 use eframe::egui::text::{LayoutJob, TextFormat};
@@ -18,6 +20,8 @@ const WINDOW_BUTTON: f32 = 46.0;
 const LIGHTS_WIDTH: f32 = 72.0;
 const BUTTON: egui::Vec2 = vec2(28.0, 24.0);
 const BUTTON_GAP: f32 = 2.0;
+/// Cada cuánto se vuelve a mirar la rama de la carpeta (un `git checkout` en la shell la cambia).
+const BRANCH_REFRESH: f64 = 2.0;
 
 /// The folder as (parents, name), with the home folder written as "~":
 /// "/home/ana/code/orion" is ("~/code/", "orion").
@@ -51,6 +55,63 @@ fn home() -> Option<PathBuf> {
     std::env::var_os(var).map(PathBuf::from)
 }
 
+/// Lo que dice `HEAD`: el nombre de la rama, o el commit corto si está suelto.
+fn parse_head(head: &str) -> Option<String> {
+    let head = head.trim();
+    match head.strip_prefix("ref:") {
+        Some(reference) => {
+            let reference = reference.trim();
+            let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+            (!name.is_empty()).then(|| name.to_string())
+        }
+        None => (head.len() >= 7 && head.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| head[..7].to_string()),
+    }
+}
+
+/// La rama del repo que contiene `dir`, leyendo `.git/HEAD` directamente: lanzar `git` en cada
+/// frame sería caro, y esto es leer un archivo. En un worktree `.git` es un archivo que dice
+/// dónde está su carpeta (`gitdir: …`).
+fn head_branch(dir: &Path) -> Option<String> {
+    for folder in dir.ancestors() {
+        let git = folder.join(".git");
+        let git_dir = if git.is_dir() {
+            git
+        } else if git.is_file() {
+            let text = std::fs::read_to_string(&git).ok()?;
+            let target = text.trim().strip_prefix("gitdir:")?.trim();
+            folder.join(target)
+        } else {
+            continue;
+        };
+        return parse_head(&std::fs::read_to_string(git_dir.join("HEAD")).ok()?);
+    }
+    None
+}
+
+/// `head_branch` guardada unos segundos por carpeta, para no tocar el disco en cada frame.
+fn cached_branch(ctx: &egui::Context, dir: &Path) -> Option<String> {
+    let id = egui::Id::unique(("rama-de-la-barra", dir));
+    let now = ctx.input(|i| i.time);
+    if let Some((when, branch)) = ctx.data(|d| d.get_temp::<(f64, Option<String>)>(id))
+        && now - when < BRANCH_REFRESH
+    {
+        return branch;
+    }
+    let branch = head_branch(dir);
+    ctx.data_mut(|d| d.insert_temp(id, (now, branch.clone())));
+    branch
+}
+
+/// Dónde está el panel enfocado: su carpeta (como `(padres, nombre)`), la carpeta en sí para
+/// buscar su rama y la rama del worktree si la pestaña tiene uno.
+struct Location {
+    parents: String,
+    name: String,
+    dir: Option<PathBuf>,
+    branch: Option<String>,
+}
+
 impl Orion {
     pub(super) fn title_bar(&self, ui: &mut egui::Ui) -> Option<Action> {
         let mut action = None;
@@ -77,59 +138,76 @@ impl Orion {
                 }
                 let mid = bar.center().y;
 
-                // Left: the logo and the name.
-                let left = bar.min.x + if MAC { LIGHTS_WIDTH + 8.0 } else { 12.0 };
-                let logo = Rect::from_min_size(Pos2::new(left, mid - 8.0), vec2(16.0, 16.0));
-                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                ui.painter().image(self.logo.id(), logo, uv, theme().fg);
-                let name = ui.painter().text(
-                    Pos2::new(logo.max.x + 7.0, mid),
-                    egui::Align2::LEFT_CENTER,
-                    "Orion",
-                    medium(13.0),
-                    theme().fg,
-                );
+                // Izquierda: la barra lateral, donde la buscan los que vienen de otros editores.
+                let left = bar.min.x + if MAC { LIGHTS_WIDTH + 4.0 } else { 8.0 };
+                let toggle = Rect::from_min_size(Pos2::new(left, mid - BUTTON.y / 2.0), BUTTON);
+                let tip = if self.sidebar_hidden {
+                    keys!("Mostrar la barra lateral   ", "+B", "")
+                } else {
+                    keys!("Ocultar la barra lateral   ", "+B", "")
+                };
+                let button = icon_button(ui, toggle, ui.scope_id().with("lateral"), Icon::Sidebar);
+                if button.on_hover_text(tip).clicked() {
+                    action = Some(Action::ToggleSidebar);
+                }
 
-                // Right: Orion's buttons (before the window buttons on Windows). The theme is
-                // changed from the palette, not from here.
-                let buttons = [
-                    (
-                        Icon::Sidebar,
-                        keys!("Mostrar/ocultar barra lateral   ", "+B", ""),
-                        Action::ToggleSidebar,
-                    ),
-                    (
+                // Derecha: lo de todos los días (antes de los botones de la ventana en Windows).
+                // La paleta no va: es un atajo, y lo que no está acá se busca ahí.
+                let mut buttons = vec![(
+                    Icon::Plus,
+                    keys!("Nueva pestaña   ", "+Shift+T", ""),
+                    Action::NewTab(None),
+                )];
+                // Dividir solo tiene sentido con una terminal enfocada y lugar en la vista.
+                if self
+                    .tabs
+                    .get(self.active)
+                    .and_then(|t| t.focused())
+                    .is_some()
+                    && !self.view_full()
+                {
+                    buttons.push((
                         Icon::Split,
-                        keys!("Dividir a la derecha   ", "+Shift+D", ""),
-                        Action::Split(true),
-                    ),
-                    (
-                        Icon::Palette,
-                        keys!("Paleta de comandos   ", "+Shift+P", ""),
-                        Action::Palette,
-                    ),
-                    (
-                        Icon::Gear,
-                        keys!("Configuración   ", "+,", ""),
-                        Action::OpenSettings,
-                    ),
-                ];
+                        "Dividir: a la derecha o hacia abajo, según el espacio\n\
+                         Clic derecho para elegir el lado",
+                        Action::SplitAuto,
+                    ));
+                }
+                buttons.push((
+                    Icon::Gear,
+                    keys!("Configuración   ", "+,", ""),
+                    Action::OpenSettings,
+                ));
                 let right = bar.max.x - if MAC { 8.0 } else { 3.0 * WINDOW_BUTTON + 6.0 };
                 let buttons_left = right - buttons.len() as f32 * (BUTTON.x + BUTTON_GAP);
                 let mut x = buttons_left;
                 for (icon, tip, act) in buttons {
                     let rect = Rect::from_min_size(Pos2::new(x, mid - BUTTON.y / 2.0), BUTTON);
                     let button = icon_button(ui, rect, ui.scope_id().with(tip), icon);
+                    // Clic derecho en Dividir: elegir el lado.
+                    if matches!(act, Action::SplitAuto) {
+                        button.context_menu(|ui| {
+                            for (text, right) in [
+                                (keys!("Dividir a la derecha   ", "+Shift+D", ""), true),
+                                (keys!("Dividir hacia abajo   ", "+Shift+E", ""), false),
+                            ] {
+                                if ui.button(text).clicked() {
+                                    action = Some(Action::Split(right));
+                                }
+                            }
+                        });
+                    }
                     if button.on_hover_text(tip).clicked() {
                         action = Some(act);
                     }
                     x += BUTTON.x + BUTTON_GAP;
                 }
 
-                // Middle: where the focused pane is.
                 let space =
-                    Rect::from_x_y_ranges(name.max.x + 16.0..=buttons_left - 16.0, bar.y_range());
-                self.draw_location(ui, space, bar.center().x);
+                    Rect::from_x_y_ranges(toggle.max.x + 10.0..=buttons_left - 16.0, bar.y_range());
+                if let Some(location) = self.location() {
+                    draw_location(ui, space, location);
+                }
 
                 if !MAC {
                     windows_buttons(ui, bar, maximized);
@@ -138,49 +216,95 @@ impl Orion {
         action
     }
 
-    /// The folder of the focused pane, centered on `center` when it fits in `space`: the parent
-    /// folders in a quiet color and the last one in the text color. If the shell did not report
-    /// a folder, the title of the pane.
-    fn draw_location(&self, ui: &egui::Ui, space: Rect, center: f32) {
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
-        let (mut parents, name) = match &tab.content {
-            Content::FileGraph(fg) => breadcrumb(fg.root(), home().as_deref()),
+    /// La carpeta del panel enfocado o, si la shell no la dijo, el título del panel. None sin
+    /// pestañas (en el inicio no hay nada que ubicar).
+    fn location(&self) -> Option<Location> {
+        let tab = self.tabs.get(self.active)?;
+        let dir = match &tab.content {
+            Content::FileGraph(fg) => Some(fg.root().to_path_buf()),
             _ => {
-                let Some(session) = tab.focused() else {
-                    return;
-                };
-                match &session.cwd {
-                    Some(cwd) => breadcrumb(cwd, home().as_deref()),
-                    None => (String::new(), session.title()),
+                let session = tab.focused()?;
+                if session.cwd.is_none() {
+                    return Some(Location {
+                        parents: String::new(),
+                        name: session.title(),
+                        dir: None,
+                        branch: tab.branch.clone(),
+                    });
                 }
+                session.cwd.clone()
             }
-        };
-        let layout = |parents: &str| {
-            let quiet = TextFormat::simple(FontId::proportional(12.5), theme().muted());
-            let mut job = LayoutJob::default();
-            job.append(parents, 0.0, quiet);
-            job.append(&name, 0.0, TextFormat::simple(medium(12.5), theme().fg));
-            ui.painter().layout_job(job)
-        };
-        let mut galley = layout(&parents);
-        // Too long: drop folders from the left until it fits.
-        while galley.size().x > space.width()
-            && let Some(shorter) = drop_first(&parents)
-        {
-            parents = shorter;
-            galley = layout(&parents);
-        }
-        let half = galley.size().x / 2.0;
-        let x = center.clamp(
-            space.min.x + half,
-            (space.max.x - half).max(space.min.x + half),
+        }?;
+        let (parents, name) = breadcrumb(&dir, home().as_deref());
+        Some(Location {
+            parents,
+            name,
+            dir: Some(dir),
+            branch: tab.branch.clone(),
+        })
+    }
+}
+
+/// La ubicación, alineada a la izquierda de `space`: las carpetas de arriba en un color
+/// tenue, la última en el del texto y, si es un repo, su rama con el ícono de rama, también
+/// tenue. Si no entra se acortan las carpetas desde la izquierda y, en último caso, se quita
+/// la rama.
+fn draw_location(ui: &egui::Ui, space: Rect, location: Location) {
+    let Location {
+        mut parents,
+        name,
+        dir,
+        branch,
+    } = location;
+    let branch = branch.or_else(|| cached_branch(ui.ctx(), dir.as_deref()?));
+    let font = FontId::proportional(12.5);
+    let layout = |parents: &str| {
+        let mut job = LayoutJob::default();
+        job.append(
+            parents,
+            0.0,
+            TextFormat::simple(font.clone(), theme().muted()),
         );
-        let pos = Pos2::new(x - half, space.center().y - galley.size().y / 2.0);
+        job.append(&name, 0.0, TextFormat::simple(medium(12.5), theme().fg));
+        ui.painter().layout_job(job)
+    };
+    const ICON: f32 = 14.0;
+    const BRANCH_GAP: f32 = 14.0;
+    let branch = branch.map(|b| {
         ui.painter()
-            .with_clip_rect(space)
-            .galley(pos, galley, theme().fg);
+            .layout_no_wrap(b, font.clone(), theme().muted())
+    });
+    let branch_w = |b: &Option<std::sync::Arc<egui::Galley>>| {
+        b.as_ref()
+            .map_or(0.0, |g| BRANCH_GAP + ICON + 4.0 + g.size().x)
+    };
+    let mut galley = layout(&parents);
+    while galley.size().x + branch_w(&branch) > space.width()
+        && let Some(shorter) = drop_first(&parents)
+    {
+        parents = shorter;
+        galley = layout(&parents);
+    }
+    let fits = galley.size().x + branch_w(&branch) <= space.width();
+    let branch = branch.filter(|_| fits);
+
+    let painter = ui.painter().with_clip_rect(space);
+    let y = space.center().y;
+    let end = space.min.x + galley.size().x;
+    painter.galley(
+        Pos2::new(space.min.x, y - galley.size().y / 2.0),
+        galley,
+        theme().fg,
+    );
+    if let Some(branch) = branch {
+        let icon = Pos2::new(end + BRANCH_GAP + ICON / 2.0, y);
+        paint_icon(&painter, Icon::GitBranch, icon, theme().muted(), ICON);
+        let x = end + BRANCH_GAP + ICON + 4.0;
+        painter.galley(
+            Pos2::new(x, y - branch.size().y / 2.0),
+            branch,
+            theme().muted(),
+        );
     }
 }
 
@@ -308,5 +432,42 @@ mod tests {
         assert_eq!(step("…/rust/"), Some(native("…/")));
         assert_eq!(step("…/"), None);
         assert_eq!(step(""), None);
+    }
+
+    #[test]
+    fn head_dice_la_rama_o_el_commit_corto() {
+        assert_eq!(parse_head("ref: refs/heads/main\n"), Some("main".into()));
+        assert_eq!(
+            parse_head("ref: refs/heads/feat/inicio"),
+            Some("feat/inicio".into())
+        );
+        assert_eq!(
+            parse_head("d130983eb2b80573049f8a5619fd858c59f79b37\n"),
+            Some("d130983".into())
+        );
+        assert_eq!(parse_head(""), None);
+        assert_eq!(parse_head("ref: "), None);
+    }
+
+    #[test]
+    fn la_rama_se_lee_tambien_desde_una_subcarpeta_y_un_worktree() {
+        let root = std::env::temp_dir().join(format!("orion-barra-{}", std::process::id()));
+        let repo = root.join("repo");
+        let deep = repo.join("src").join("app");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(repo.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(head_branch(&deep), Some("main".into()));
+
+        // Un worktree: `.git` es un archivo que apunta a su carpeta dentro del repo.
+        let meta = repo.join(".git").join("worktrees").join("otra");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("HEAD"), "ref: refs/heads/orion/otra-1\n").unwrap();
+        let tree = root.join("otra");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", meta.display())).unwrap();
+        assert_eq!(head_branch(&tree), Some("orion/otra-1".into()));
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

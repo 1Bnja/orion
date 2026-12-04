@@ -63,7 +63,7 @@ use alacritty_terminal::term::TermMode;
 use eframe::egui;
 use menu::SettingsMenu;
 use palette::Palette;
-use panes::Split;
+use panes::{Side, Split};
 use project::Project;
 use session::{AgentStatus, AgentWatch, Session};
 use std::path::PathBuf;
@@ -72,6 +72,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Lo que muestra una pestaña.
 enum Content {
+    /// Una shell. Va en un `Split` de una sola hoja: los splits de la vista combinan pestañas
+    /// (ver `Orion::view`), así cada terminal tiene su fila en la barra lateral.
     Terminal(Split<Session>),
     /// El grafo de commits de `Tab::repo`: sin shell, sin splits y sin teclado para una terminal.
     Graph(Box<graph::GraphTab>),
@@ -79,13 +81,13 @@ enum Content {
     FileGraph(Box<file_graph::FileGraphTab>),
 }
 
-/// Una pestaña: sus paneles y cuál tiene el foco.
+/// Una pestaña: una fila de la barra lateral y, en la vista, un panel.
 struct Tab {
+    /// Fijo mientras viva (el índice en `Orion::tabs` cambia al cerrar otras): la vista lo usa.
+    id: u64,
     content: Content,
-    /// El `id` del panel que recibe el teclado (en una pestaña Grafo no apunta a nada).
+    /// El `id` de su shell (en una pestaña Grafo no apunta a nada).
     focus: u64,
-    /// Dónde se dibujó cada panel en el último frame (para mover el foco con Ctrl+Alt+flechas).
-    rects: Vec<(u64, egui::Rect)>,
     /// Raíz del repo al que pertenece (para agrupar la barra lateral); None = terminal suelta.
     repo: Option<PathBuf>,
     /// El agente con que se abrió, para distinguir varias pestañas de un mismo proyecto.
@@ -140,7 +142,9 @@ impl Tab {
     }
 
     fn with(content: Content, focus: u64) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             repo: None,
             agent: None,
             agent_command: None,
@@ -156,7 +160,6 @@ impl Tab {
             repo_check: None,
             focus,
             content,
-            rects: Vec::new(),
         }
     }
 
@@ -166,6 +169,16 @@ impl Tab {
             Content::Terminal(panes) => Some(panes),
             Content::Graph(_) | Content::FileGraph(_) => None,
         }
+    }
+
+    /// Cómo se llama mientras la arrastras: quién trabaja en ella o su título.
+    fn drag_title(&self) -> String {
+        (self.who()).unwrap_or_else(|| tab_label(None, plain_title(&self.title())))
+    }
+
+    /// Si es una terminal (la única que puede compartir la vista con otras).
+    fn is_terminal(&self) -> bool {
+        matches!(self.content, Content::Terminal(_))
     }
 
     fn panes_mut(&mut self) -> Option<&mut Split<Session>> {
@@ -397,8 +410,24 @@ fn last_row(session: &Session) -> Option<String> {
 pub(crate) struct Orion {
     /// Las pestañas abiertas, de arriba abajo.
     tabs: Vec<Tab>,
-    /// La pestaña que se ve.
+    /// La pestaña con el foco: la que recibe el teclado.
     active: usize,
+    /// Qué pestañas se ven y cómo se reparten la ventana (ids de `Tab`). La activa siempre está;
+    /// las demás siguen vivas en la barra lateral aunque no se vean. None = no hay pestañas.
+    view: Option<Split<u64>>,
+    /// La vista de terminales que tapó un Grafo (que va solo): vuelve al elegir una de ellas.
+    stash: Option<Split<u64>>,
+    /// El `id` de la pestaña activa la última vez que se acomodó la vista (ver `sync_view`).
+    shown: u64,
+    /// Dónde se dibujó cada pestaña de la vista en el último frame (para Ctrl+Alt+flechas).
+    view_rects: Vec<(u64, egui::Rect)>,
+    /// Cuántas veces empezaste a arrastrar una terminal: cada arrastre anima desde cero.
+    drag_count: u64,
+    /// Si en el frame anterior se arrastraba una terminal.
+    dragging: bool,
+    /// Lo último que mostró la vista previa al arrastrar: se mantiene en los huecos entre
+    /// lugares, para que no parpadee.
+    drop_last: Option<(u64, Option<Side>)>,
     settings: Settings,
     menu: SettingsMenu,
     palette: Palette,
@@ -447,8 +476,6 @@ pub(crate) struct Orion {
     /// Buscaste actualizaciones a mano: avisar también si está al día o si falló.
     /// (La revisión automática al abrir es silenciosa: sin internet no hay nada que molestar.)
     update_asked: bool,
-    /// El ícono de Orion, para la barra de arriba.
-    logo: egui::TextureHandle,
     /// Fallback grid size when no tab is open yet (from the initial window estimate).
     default_grid: (u16, u16),
     /// Mac: la barra de menú del sistema, con las opciones de Orion.
@@ -487,6 +514,8 @@ impl Perf {
 
 /// Space between the terminal panes and the window edges, and between two panes.
 const PANE_GAP: f32 = 8.0;
+/// Cuántas pestañas caben a la vez en la vista: con más, cada terminal queda angosta.
+const MAX_PANES: usize = 4;
 /// Corner radius of a terminal pane.
 const PANE_RADIUS: f32 = 10.0;
 
@@ -508,6 +537,9 @@ enum Action {
     SelectTab(usize),
     /// Dividir el panel con foco: a la derecha (true) o hacia abajo.
     Split(bool),
+    /// Dividir el panel con foco por su lado largo: un panel ancho, a la derecha; uno alto,
+    /// hacia abajo. Así, de a uno, los cuatro quedan en una grilla de 2 × 2.
+    SplitAuto,
     ClosePane,
     /// Mover el foco al panel de al lado, ej. (1, 0) = el de la derecha.
     Focus(egui::Vec2),
@@ -719,6 +751,13 @@ impl Orion {
             // Start on the empty home; the first terminal opens from a shortcut or the sidebar.
             tabs: Vec::new(),
             active: 0,
+            view: None,
+            stash: None,
+            shown: 0,
+            view_rects: Vec::new(),
+            drag_count: 0,
+            dragging: false,
+            drop_last: None,
             settings,
             menu: SettingsMenu::default(),
             palette: Palette::default(),
@@ -745,11 +784,6 @@ impl Orion {
             window_unsaved: None,
             updater: Updater::new(),
             update_asked: false,
-            logo: cc.egui_ctx.load_texture(
-                "logo",
-                egui::ColorImage::from_rgba_unmultiplied([64, 64], &crate::icon::render(64)),
-                egui::TextureOptions::LINEAR,
-            ),
             default_grid: grid,
             #[cfg(target_os = "macos")]
             mac_menu: macmenu::MacMenu::install(&cc.egui_ctx),
@@ -1188,6 +1222,15 @@ impl Orion {
     /// Cierra una pestaña (y las shells de todos sus paneles). Si era la última, queda el inicio vacío.
     fn close_tab(&mut self, ctx: &egui::Context, index: usize) {
         let tab = self.remove_tab(ctx, index);
+        // Otra terminal sigue en ese worktree (un split): ni se borra ni hay nada que avisar.
+        let shared = |path: &std::path::Path| {
+            let key = same_path_key(path);
+            (self.tabs.iter())
+                .any(|t| t.worktree.as_deref().map(same_path_key) == Some(key.clone()))
+        };
+        if tab.worktree.as_deref().is_some_and(shared) {
+            return;
+        }
         // Un worktree sin trabajo (nada sin commitear ni commits propios) se borra sin preguntar.
         // ponytail: git en el hilo de la ventana (tarda poco).
         if let (Some(path), Some(repo)) = (&tab.worktree, &tab.repo) {
@@ -1317,8 +1360,14 @@ impl Orion {
             return;
         };
         let branch = crate::agents::current_branch(&worktree);
-        // Primero se cierran las shells (en Windows bloquean la carpeta) y la pestaña, sin el aviso de worktree.
+        // Primero se cierran las shells (en Windows bloquean la carpeta): la de la pestaña y las
+        // de los splits que abriste en el mismo worktree. Sin el aviso de worktree.
         self.close_tab(ctx, i);
+        let key = same_path_key(&worktree);
+        let inside = |t: &Tab| t.worktree.as_deref().map(same_path_key) == Some(key.clone());
+        while let Some(n) = self.tabs.iter().position(inside) {
+            self.remove_tab(ctx, n);
+        }
         self.review = None;
         let result =
             branch.and_then(|b| crate::agents::discard_worktree(&repo, &worktree, &b).map(|_| b));
@@ -1328,51 +1377,134 @@ impl Orion {
         });
     }
 
-    /// Divide el panel con foco con una shell nueva, que queda con el foco.
+    /// Divide la vista: una terminal nueva, en la misma carpeta que la del foco, al lado (`right`)
+    /// o debajo. Es una pestaña más (tiene su fila en la barra lateral) y queda con el foco.
     fn split(&mut self, ctx: &egui::Context, right: bool) {
-        // El panel nuevo abre la misma shell, y se ajusta a su tamaño al dibujarse.
-        let Some(&mut Session { grid, kind, .. }) = self.session() else {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if self.view_full() {
+            return self.show_toast(FULL_VIEW);
+        }
+        let Some(&Session { kind, .. }) = tab.focused() else {
             return; // una pestaña Grafo no se divide
         };
-        match Session::new(ctx, grid, kind) {
-            Ok(session) => {
-                let id = session.id;
-                let tab = &mut self.tabs[self.active];
-                let focus = tab.focus;
-                if let Some(panes) = tab.panes_mut()
-                    && panes.split(focus, right, session).is_ok()
-                {
-                    tab.focus = id;
-                }
-            }
-            Err(e) => self.show_toast(format!("No pude abrir otro panel: {e}")),
+        let from = tab.id;
+        let grid = tab.focused().map_or(self.default_grid, |s| s.grid);
+        // Arranca ya en esa carpeta: un `cd` escrito quedaría como su último comando.
+        let cwd = (tab.focused().and_then(|s| s.cwd.clone())).filter(|d| d.is_dir());
+        // Se agrupa con la de origen: mismo repo y, si está en un worktree, el mismo.
+        let (repo, worktree, branch) = (tab.repo.clone(), tab.worktree.clone(), tab.branch.clone());
+        let mut session = match Session::new_in(ctx, grid, kind, cwd.as_deref()) {
+            Ok(session) => session,
+            Err(e) => return self.show_toast(format!("No pude abrir otra terminal: {e}")),
+        };
+        session.cwd = cwd;
+        let mut tab = Tab::new(session);
+        (tab.repo, tab.worktree, tab.branch) = (repo, worktree, branch);
+        let id = tab.id;
+        self.tabs.push(tab);
+        let side = if right { Side::Right } else { Side::Bottom };
+        self.move_tab(from, id, Some(side));
+    }
+
+    /// Si la vista ya tiene `MAX_PANES` pestañas: no se divide más.
+    fn view_full(&self) -> bool {
+        (self.view.as_ref()).is_some_and(|v| v.leaves().len() >= MAX_PANES)
+    }
+
+    /// Divide el panel con foco por su lado largo (ver `Action::SplitAuto`).
+    fn split_auto(&mut self, ctx: &egui::Context) {
+        let focus = self.tabs.get(self.active).map(|t| t.id);
+        let rect = (self.view_rects.iter()).find(|(id, _)| Some(*id) == focus);
+        let right = rect.is_none_or(|(_, r)| r.width() >= r.height());
+        self.split(ctx, right);
+    }
+
+    /// Pone la pestaña `id` del lado `side` del panel `target` o, sin lado, en su lugar (ver
+    /// `moved`), y le da el foco. Sobre un Grafo, que va solo, la vista se acomoda sola (ver
+    /// `sync_view`).
+    fn move_tab(&mut self, target: u64, id: u64, side: Option<Side>) {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        if !(self.tabs.iter()).any(|t| t.id == target && t.is_terminal()) {
+            self.active = index;
+            return;
+        }
+        let Some(view) = &self.view else {
+            return;
+        };
+        if side.is_some() && view.get(id).is_none() && self.view_full() {
+            return self.show_toast(FULL_VIEW);
+        }
+        if let Some(next) = moved(view, target, id, side) {
+            self.view = Some(next);
+            (self.active, self.shown) = (index, id);
         }
     }
 
-    /// Cierra el panel `id` de la pestaña `index` (y su shell). Si era el único (o la pestaña es
-    /// un Grafo, que no tiene paneles), se cierra la pestaña.
-    fn close_pane(&mut self, ctx: &egui::Context, index: usize, id: u64) {
-        let tab = &mut self.tabs[index];
-        let (focus, rects) = (tab.focus, &tab.rects);
-        let Some(panes) = (match &mut tab.content {
-            Content::Terminal(panes) if panes.leaves().len() > 1 => Some(panes),
-            _ => None,
-        }) else {
-            self.close_tab(ctx, index);
+    /// Saca la pestaña `id` de la vista sin cerrarla: sigue corriendo en la barra lateral. El
+    /// foco pasa al panel de al lado. Si es la única que se ve, no hace nada.
+    fn hide(&mut self, id: u64) {
+        let Some(view) = &mut self.view else {
             return;
         };
+        if view.leaves().len() < 2 || view.get(id).is_none() {
+            return;
+        }
         // El foco pasa al vecino más cercano: el de la izquierda, arriba, derecha o abajo.
         let dirs = [(-1.0, 0.0), (0.0, -1.0), (1.0, 0.0), (0.0, 1.0)];
         let next = dirs
             .into_iter()
-            .find_map(|(x, y)| panes::neighbor(rects, id, egui::vec2(x, y)));
-        if let Some(mut session) = panes.remove(id) {
-            let _ = session.shell.child.kill();
+            .find_map(|(x, y)| panes::neighbor(&self.view_rects, id, egui::vec2(x, y)));
+        view.remove(id);
+        let next = next
+            .filter(|&n| view.get(n).is_some())
+            .unwrap_or(*view.leaves()[0]);
+        if let Some(index) = self.tabs.iter().position(|t| t.id == next) {
+            (self.active, self.shown) = (index, next);
         }
-        if panes.get(focus).is_none() {
-            let first = panes.leaves()[0].id;
-            tab.focus = next.filter(|&n| panes.get(n).is_some()).unwrap_or(first);
+    }
+
+    /// Acomoda la vista a la pestaña activa, que pudo cambiar desde cualquier lado (la barra, un
+    /// atajo, una pestaña nueva, el orquestador). Si ya se ve, solo se queda con el foco; si no,
+    /// toma el lugar del panel que lo tenía. Un Grafo va solo: la vista de terminales que tapa
+    /// se guarda en `stash` y vuelve al elegir una de ellas.
+    fn sync_view(&mut self) {
+        let tabs = &self.tabs;
+        let alive = |id: u64| tabs.iter().any(|t| t.id == id);
+        let terminal = |id: u64| tabs.iter().any(|t| t.id == id && t.is_terminal());
+        // Lo que se cerró sale de la vista.
+        for tree in [&mut self.view, &mut self.stash] {
+            if let Some(split) = tree {
+                let dead: Vec<u64> = split
+                    .leaves()
+                    .into_iter()
+                    .copied()
+                    .filter(|&id| !alive(id))
+                    .collect();
+                for id in dead {
+                    split.remove(id);
+                }
+                if split.leaves().is_empty() {
+                    *tree = None;
+                }
+            }
         }
+        // Cerraste la que tenía el foco: lo toma otra de las que se siguen viendo.
+        if !alive(self.shown)
+            && let Some(&first) = self.view.as_ref().and_then(|v| v.leaves().first().copied())
+            && let Some(index) = tabs.iter().position(|t| t.id == first)
+        {
+            (self.active, self.shown) = (index, first);
+        }
+        let Some(focus) = tabs.get(self.active).map(|t| t.id) else {
+            (self.view, self.stash) = (None, None);
+            return;
+        };
+        arrange_view(&mut self.view, &mut self.stash, self.shown, focus, terminal);
+        self.shown = focus;
     }
 
     /// Atajos de pestañas y paneles. Se "consumen": así no llegan a la shell.
@@ -1393,7 +1525,7 @@ impl Orion {
                 if i.consume_key(cmd_shift, Key::O) {
                     return Some(Action::NewProject);
                 }
-                // Splits: D = a la derecha, E = hacia abajo. W cierra el panel.
+                // Splits: D = a la derecha, E = hacia abajo. W saca el panel de la vista.
                 if i.consume_key(cmd_shift, Key::D) {
                     return Some(Action::Split(true));
                 }
@@ -1516,14 +1648,14 @@ impl Orion {
             Action::CloseTab(i) => self.close_tab(ctx, i),
             Action::SelectTab(i) => self.active = i,
             Action::Split(right) => self.split(ctx, right),
-            Action::ClosePane => {
-                let id = self.tabs[self.active].focus;
-                self.close_pane(ctx, self.active, id);
-            }
+            Action::SplitAuto => self.split_auto(ctx),
+            Action::ClosePane => self.hide(self.tabs[self.active].id),
             Action::Focus(dir) => {
-                let tab = &mut self.tabs[self.active];
-                if let Some(id) = panes::neighbor(&tab.rects, tab.focus, dir) {
-                    tab.focus = id;
+                let from = self.tabs[self.active].id;
+                let next = panes::neighbor(&self.view_rects, from, dir)
+                    .and_then(|id| self.tabs.iter().position(|t| t.id == id));
+                if let Some(index) = next {
+                    self.active = index;
                 }
             }
             Action::Palette => self.palette.toggle(),
@@ -1641,9 +1773,10 @@ impl Orion {
         }
     }
 
-    /// Dibuja los paneles de la pestaña activa en `area`.
+    /// Dibuja las pestañas de la vista en `area`, una por panel.
     /// Devuelve true si algún panel pidió abrir la configuración.
     fn draw_panes(&mut self, ui: &mut egui::Ui, area: egui::Rect) -> bool {
+        self.sync_view();
         let ctx = ui.ctx().clone();
         // Con el menú o la paleta abiertos, la rueda y el mouse son para ellos.
         let menu_open =
@@ -1661,72 +1794,38 @@ impl Orion {
             || self.orchestrate.open
             || self.project.open
             || self.review.is_some());
-        // Las bandas se arman antes de tomar la pestaña para dibujar: necesitan leerla entera
-        // (su repo, su rama, su agente) y adentro del bucle solo queda prestado un panel.
-        let (bands, worktree) = {
-            let tab = &self.tabs[self.active];
-            // Si en este repo hay agentes: solo entonces la terminal del repo lleva banda, para
-            // que se vea cuál es la «padre» y cuáles son las ramas.
-            let project = tab.repo.as_deref().is_some_and(|repo| {
-                (self.tabs.iter()).any(|t| t.repo.as_deref() == Some(repo) && t.agent.is_some())
-            });
-            let ids: Vec<u64> = tab
-                .panes()
-                .map(|panes| panes.leaves().iter().map(|s| s.id).collect())
-                .unwrap_or_default();
-            let bands: Vec<(u64, agentbar::Band)> = ids
-                .into_iter()
-                .filter_map(|id| Some((id, tab.band(id, project)?)))
-                .collect();
-            (bands, tab.worktree.is_some())
+        let Some(view) = &self.view else {
+            return false;
         };
-        let tab = &mut self.tabs[self.active];
-        tab.rects.clear();
-        let panes = match &mut tab.content {
-            Content::Terminal(panes) => panes,
-            Content::Graph(graph) => {
-                // Un solo "panel", con el mismo marco y fondo que una terminal.
-                let frame = surface(theme().sidebar());
-                let hole = [inner.shrink(1.0)];
-                chrome::paint_around(ui.painter(), area, hole, PANE_RADIUS - 1.0, frame);
-                let builder = egui::UiBuilder::new().max_rect(inner).id_salt("grafo");
-                let mut pane_ui = ui.new_child(builder);
-                egui::Frame::central_panel(pane_ui.style())
-                    .fill(surface(theme().bg))
-                    .corner_radius(PANE_RADIUS)
-                    .show(&mut pane_ui, |ui| {
-                        graph.keys = keys;
-                        graph.ui(ui);
-                    });
-                let stroke = egui::Stroke::new(1.0, theme().line());
-                ui.painter()
-                    .rect_stroke(inner, PANE_RADIUS, stroke, egui::StrokeKind::Inside);
-                return false;
-            }
-            Content::FileGraph(fg) => {
-                let frame = surface(theme().sidebar());
-                let hole = [inner.shrink(1.0)];
-                chrome::paint_around(ui.painter(), area, hole, PANE_RADIUS - 1.0, frame);
-                let builder = egui::UiBuilder::new()
-                    .max_rect(inner)
-                    .id_salt("mapa-archivos");
-                let mut pane_ui = ui.new_child(builder);
-                egui::Frame::central_panel(pane_ui.style())
-                    .fill(surface(theme().bg))
-                    .corner_radius(PANE_RADIUS)
-                    .show(&mut pane_ui, |ui| {
-                        fg.keys = keys;
-                        fg.ui(ui);
-                    });
-                let stroke = egui::Stroke::new(1.0, theme().line());
-                ui.painter()
-                    .rect_stroke(inner, PANE_RADIUS, stroke, egui::StrokeKind::Inside);
-                return false;
-            }
-        };
-        panes.layout(inner, PANE_GAP, &mut tab.rects);
+        let mut rects = Vec::new();
+        view.layout(inner, PANE_GAP, &mut rects);
+        self.view_rects = rects.clone();
+        let index = |tabs: &[Tab], id: u64| tabs.iter().position(|t| t.id == id);
+        // Un Grafo o un mapa de archivos va solo.
+        if let [(id, _)] = rects[..]
+            && let Some(i) = index(&self.tabs, id)
+            && !self.tabs[i].is_terminal()
+        {
+            self.draw_alone(ui, area, inner, i, keys);
+            self.drop_tab(ui, &rects);
+            return false;
+        }
+        // Las bandas se arman antes de tomar cada pestaña para dibujar: necesitan leerlas todas
+        // (su repo, su rama, su agente) y adentro del bucle solo queda prestada una.
+        let bands: Vec<(u64, agentbar::Band)> = rects
+            .iter()
+            .filter_map(|&(id, _)| {
+                let tab = self.tabs.iter().find(|t| t.id == id)?;
+                // Si en este repo hay agentes: solo entonces la terminal del repo lleva banda,
+                // para que se vea cuál es la «padre» y cuáles son las ramas.
+                let project = tab.repo.as_deref().is_some_and(|repo| {
+                    (self.tabs.iter()).any(|t| t.repo.as_deref() == Some(repo) && t.agent.is_some())
+                });
+                Some((id, tab.band(tab.focus, project)?))
+            })
+            .collect();
         // The frame goes one pixel under each pane, so no seam shows between them.
-        let holes = tab.rects.iter().map(|(_, rect)| rect.shrink(1.0));
+        let holes = rects.iter().map(|(_, rect)| rect.shrink(1.0));
         let frame = surface(theme().sidebar());
         chrome::paint_around(ui.painter(), area, holes, PANE_RADIUS - 1.0, frame);
 
@@ -1734,15 +1833,23 @@ impl Orion {
         let press = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()));
         if let Some(pos) = press.flatten()
             && ctx.layer_id_at(pos) == Some(ui.layer_id())
-            && let Some(&(id, _)) = tab.rects.iter().find(|(_, r)| r.contains(pos))
+            && let Some(&(id, _)) = rects.iter().find(|(_, r)| r.contains(pos))
+            && let Some(i) = index(&self.tabs, id)
         {
-            tab.focus = id;
+            (self.active, self.shown) = (i, id);
         }
 
-        let several = tab.rects.len() > 1;
+        let several = rects.len() > 1;
+        let focus = self.tabs.get(self.active).map(|t| t.id);
         let (mut open_menu, mut split, mut toast) = (false, None, None);
-        for &(id, rect) in &tab.rects {
-            let Some(session) = panes.get_mut(id) else {
+        let mut close = None;
+        for &(id, rect) in &rects {
+            let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+                continue;
+            };
+            let worktree = tab.worktree.is_some();
+            let drag_title = several.then(|| tab.drag_title());
+            let Some(session) = tab.focused_mut() else {
                 continue;
             };
             // Arriba, la banda del agente; la terminal se queda con el resto del panel.
@@ -1751,11 +1858,63 @@ impl Orion {
             let terminal = rect.with_min_y(rect.min.y + head);
             // Cada panel dibuja en su pedazo; id_salt separa los ids de egui de un panel y otro.
             let mut pane_ui = ui.new_child(egui::UiBuilder::new().max_rect(terminal).id_salt(id));
-            let active = id == tab.focus;
+            let active = Some(id) == focus;
             open_menu |= session.draw(&mut pane_ui, &self.settings.font, menu_open, active);
+            // Con varios paneles, cada uno tiene arriba a la derecha su asa (para llevarlo a
+            // otro lugar) y su × (lo saca de la vista; la terminal sigue en la barra lateral).
+            // En la banda van siempre a la vista; sin banda, sobre la terminal, solo con el
+            // mouse encima, para no tapar texto.
+            let close_at = several.then(|| {
+                let y = if head > 0.0 {
+                    agentbar::first_line_y(rect)
+                } else {
+                    rect.min.y + 16.0
+                };
+                egui::Rect::from_center_size(
+                    egui::pos2(rect.max.x - 18.0, y),
+                    egui::vec2(22.0, 22.0),
+                )
+            });
             if let Some(band) = band.filter(|_| head > 0.0) {
                 let strip = rect.with_max_y(rect.min.y + head);
-                agentbar::draw(ui, strip, band, PANE_RADIUS, id);
+                let reserve = if several { 50.0 } else { 0.0 };
+                agentbar::draw(ui, strip, band, PANE_RADIUS, id, reserve);
+            }
+            let dragging = egui::DragAndDrop::has_payload_of_type::<TabDrag>(&ctx);
+            if let Some(at) = close_at
+                && let Some(title) = drag_title
+                && !dragging
+                && (head > 0.0 || ui.rect_contains_pointer(rect))
+            {
+                let grip = at.translate(egui::vec2(-24.0, 0.0));
+                let grip = ui.interact(
+                    grip,
+                    ui.scope_id().with(("mover-panel", id)),
+                    egui::Sense::drag(),
+                );
+                draw_grip(ui, grip.rect, grip.hovered() || grip.dragged());
+                if grip.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                }
+                if grip.drag_started() {
+                    egui::DragAndDrop::set_payload(&ctx, TabDrag { id, title });
+                }
+                grip.on_hover_text("Arrástrala a otro lugar de la vista");
+            }
+            if let Some(at) = close_at
+                && !dragging
+                && (head > 0.0 || ui.rect_contains_pointer(rect))
+            {
+                let button_id = ui.scope_id().with(("quitar-panel", id));
+                let button = chrome::icon_button(ui, at, button_id, chrome::Icon::Close);
+                let tip = keys!(
+                    "Quitar de la vista   ",
+                    "+Shift+W",
+                    "\nSigue abierta en la barra lateral"
+                );
+                if button.on_hover_text(tip).clicked() {
+                    close = Some(id);
+                }
             }
             if several && !active {
                 // Los paneles sin foco, un poco más oscuros: se ve dónde vas a escribir.
@@ -1778,18 +1937,344 @@ impl Orion {
             ui.painter()
                 .rect_stroke(rect, PANE_RADIUS, stroke, egui::StrokeKind::Inside);
             if let Some(right) = session.split_request.take() {
-                tab.focus = id;
-                split = Some(right);
+                split = Some((id, right));
             }
             toast = session.toast.take().or(toast);
         }
-        if let Some(right) = split {
+        if let Some((id, right)) = split
+            && let Some(i) = index(&self.tabs, id)
+        {
+            (self.active, self.shown) = (i, id);
             self.split(&ctx, right);
+        }
+        if let Some(id) = close {
+            self.hide(id);
         }
         if let Some(text) = toast {
             self.show_toast(text);
         }
+        self.drop_tab(ui, &rects);
         open_menu
+    }
+
+    /// Una pestaña Grafo o Mapa de archivos, que ocupa toda la vista: un solo "panel", con el
+    /// mismo marco y fondo que una terminal.
+    fn draw_alone(
+        &mut self,
+        ui: &mut egui::Ui,
+        area: egui::Rect,
+        inner: egui::Rect,
+        i: usize,
+        keys: bool,
+    ) {
+        let frame = surface(theme().sidebar());
+        let hole = [inner.shrink(1.0)];
+        chrome::paint_around(ui.painter(), area, hole, PANE_RADIUS - 1.0, frame);
+        let salt = match self.tabs[i].content {
+            Content::Graph(_) => "grafo",
+            _ => "mapa-archivos",
+        };
+        let builder = egui::UiBuilder::new().max_rect(inner).id_salt(salt);
+        let mut pane_ui = ui.new_child(builder);
+        egui::Frame::central_panel(pane_ui.style())
+            .fill(surface(theme().bg))
+            .corner_radius(PANE_RADIUS)
+            .show(&mut pane_ui, |ui| match &mut self.tabs[i].content {
+                Content::Graph(graph) => {
+                    graph.keys = keys;
+                    graph.ui(ui);
+                }
+                Content::FileGraph(fg) => {
+                    fg.keys = keys;
+                    fg.ui(ui);
+                }
+                Content::Terminal(_) => {}
+            });
+        let stroke = egui::Stroke::new(1.0, theme().line());
+        ui.painter()
+            .rect_stroke(inner, PANE_RADIUS, stroke, egui::StrokeKind::Inside);
+    }
+
+    /// Arrastrando una terminal (desde la barra lateral o del asa de un panel): sobre la vista se
+    /// muestra cómo quedaría entera, con todas sus terminales, y dónde cae la que llevas. Lo que
+    /// se elige es el lugar más cercano al puntero (ver `drop_options`); los recuadros se deslizan
+    /// de una forma a la otra. Al soltarla, la vista queda así.
+    fn drop_tab(&mut self, ui: &egui::Ui, rects: &[(u64, egui::Rect)]) {
+        let ctx = ui.ctx().clone();
+        let Some(dragged) = egui::DragAndDrop::payload::<TabDrag>(&ctx) else {
+            (self.dragging, self.drop_last) = (false, None);
+            return;
+        };
+        if !self.dragging {
+            (self.dragging, self.drop_last) = (true, None);
+            self.drag_count += 1;
+        }
+        let (id, title, count) = (dragged.id, dragged.title.clone(), self.drag_count);
+        let Some(pos) = ctx.pointer_latest_pos() else {
+            return;
+        };
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::unique("soltar-pestaña"),
+        ));
+        let inner = (rects.iter()).fold(egui::Rect::NOTHING, |all, (_, r)| all.union(*r));
+        let over = self.view.is_some() && inner.contains(pos);
+        let options = match &self.view {
+            Some(view) if over => {
+                let room = view.get(id).is_some() || !self.view_full();
+                let tabs = &self.tabs;
+                let terminal = |t: u64| tabs.iter().any(|tab| tab.id == t && tab.is_terminal());
+                drop_options(view, id, inner, room, terminal)
+            }
+            _ => Vec::new(),
+        };
+        // Sobre su propio lugar se queda donde está; en un hueco entre lugares sigue lo último
+        // que se mostró (si no, la vista previa parpadearía al pasar).
+        let own = rects.iter().any(|(t, r)| *t == id && r.contains(pos));
+        let last = self.drop_last;
+        let choice = pick_drop(&options, pos).or_else(|| {
+            let (target, side) = last.filter(|_| !own)?;
+            options
+                .iter()
+                .find(|o| o.target == target && o.side == side)
+        });
+        self.drop_last = choice.map(|c| (c.target, c.side));
+        let layout = choice.map_or_else(|| rects.to_vec(), |c| c.layout.clone());
+        let stays = choice.is_none();
+
+        // El velo y la vista previa entran y salen con un fundido corto.
+        let shown =
+            ctx.animate_bool_with_time(egui::Id::unique(("soltar-velo", count)), over, 0.12);
+        if shown > 0.0 {
+            let accent = theme().accent();
+            let veil = theme().sidebar().gamma_multiply(0.94 * shown);
+            painter.rect_filled(inner.expand(1.0), PANE_RADIUS, veil);
+            for &(tab, rect) in &layout {
+                // Cada recuadro se desliza a su lugar nuevo.
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(
+                        glide(&ctx, (count, tab, 0), rect.min.x),
+                        glide(&ctx, (count, tab, 1), rect.min.y),
+                    ),
+                    egui::pos2(
+                        glide(&ctx, (count, tab, 2), rect.max.x),
+                        glide(&ctx, (count, tab, 3), rect.max.y),
+                    ),
+                )
+                .shrink(3.0);
+                let landing = tab == id;
+                let (fill, stroke, color) = if landing {
+                    let stroke = egui::Stroke::new(1.5, accent.gamma_multiply(shown));
+                    (accent.gamma_multiply(0.16 * shown), stroke, theme().fg)
+                } else {
+                    let stroke = egui::Stroke::new(1.0, theme().line().gamma_multiply(shown));
+                    (
+                        theme().bg.gamma_multiply(0.9 * shown),
+                        stroke,
+                        theme().muted(),
+                    )
+                };
+                painter.rect(rect, PANE_RADIUS, fill, stroke, egui::StrokeKind::Inside);
+                let name = (self.tabs.iter().find(|t| t.id == tab))
+                    .map_or_else(String::new, Tab::drag_title);
+                let size = if landing { 14.0 } else { 13.0 };
+                let galley = painter.layout(
+                    name,
+                    egui::FontId::proportional(size),
+                    color.gamma_multiply(shown),
+                    (rect.width() - 24.0).max(0.0),
+                );
+                let note = (landing && stays).then(|| {
+                    painter.layout_no_wrap(
+                        "Se queda aquí".into(),
+                        egui::FontId::proportional(12.0),
+                        theme().muted().gamma_multiply(shown),
+                    )
+                });
+                let height = galley.size().y + note.as_ref().map_or(0.0, |n| n.size().y + 2.0);
+                let top = rect.center().y - height / 2.0;
+                let at = egui::pos2(rect.center().x - galley.size().x / 2.0, top);
+                let below = top + galley.size().y + 2.0;
+                painter.galley(at, galley, color);
+                if let Some(note) = note {
+                    let at = egui::pos2(rect.center().x - note.size().x / 2.0, below);
+                    painter.galley(at, note, theme().muted());
+                }
+            }
+        }
+        // Fuera de la vista, su nombre acompaña al puntero.
+        if shown < 1.0 {
+            let fade = 1.0 - shown;
+            let font = egui::FontId::proportional(12.5);
+            let galley = painter.layout_no_wrap(title, font, theme().fg.gamma_multiply(fade));
+            let pill = egui::Rect::from_min_size(pos + egui::vec2(14.0, 10.0), galley.size())
+                .expand2(egui::vec2(9.0, 5.0));
+            let line = egui::Stroke::new(1.0, theme().line().gamma_multiply(fade));
+            let fill = theme().bg.gamma_multiply(fade);
+            painter.rect(pill, 6.0, fill, line, egui::StrokeKind::Inside);
+            painter.galley(pill.min + egui::vec2(9.0, 5.0), galley, theme().fg);
+        }
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        if !ui.input(|i| i.pointer.any_released()) {
+            return;
+        }
+        egui::DragAndDrop::clear_payload(&ctx);
+        (self.dragging, self.drop_last) = (false, None);
+        if let Some(choice) = choice {
+            let (target, side) = (choice.target, choice.side);
+            self.move_tab(target, id, side);
+        }
+    }
+}
+
+/// Un borde de la vista previa al arrastrar, que se desliza hasta `to` en vez de saltar.
+fn glide(ctx: &egui::Context, key: (u64, u64, u8), to: f32) -> f32 {
+    ctx.animate_value_with_time(egui::Id::unique(("soltar-borde", key)), to, 0.14)
+}
+
+/// Una forma de soltar una terminal en la vista: junto al panel `target` (del lado `side`) o en
+/// su lugar (sin lado), cómo quedaría la vista entera y el lugar de la que llevas.
+struct DropOption {
+    target: u64,
+    side: Option<Side>,
+    layout: Vec<(u64, egui::Rect)>,
+    landing: egui::Rect,
+}
+
+/// La vista después de poner `id` del lado `side` de `target` o, sin lado, en su lugar: si `id`
+/// ya se veía, cambian de lugar; si no, `target` sale de la vista (sigue en la barra lateral).
+/// None si no se puede (son la misma o `target` no se ve).
+fn moved(view: &Split<u64>, target: u64, id: u64, side: Option<Side>) -> Option<Split<u64>> {
+    if id == target || view.get(target).is_none() {
+        return None;
+    }
+    let mut next = view.clone();
+    let seen = next.get(id).is_some();
+    match side {
+        Some(side) => {
+            if seen {
+                next.remove(id);
+            }
+            next.split_at(target, side, id).ok()?;
+        }
+        None if seen => {
+            next.replace(id, u64::MAX).ok()?;
+            next.replace(target, id).ok()?;
+            next.replace(u64::MAX, target).ok()?;
+        }
+        None => next.replace(target, id).ok()?,
+    }
+    Some(next)
+}
+
+/// Todas las formas distintas de soltar `id` en la vista que ocupa `inner`, sin las que la
+/// dejan igual. Con `room` (cabe una más, o ya se ve) puede ir al lado de cualquiera; si no,
+/// solo en lugar de otra. Al lado de un Grafo (`terminal` dice que no) no se puede.
+fn drop_options(
+    view: &Split<u64>,
+    id: u64,
+    inner: egui::Rect,
+    room: bool,
+    terminal: impl Fn(u64) -> bool,
+) -> Vec<DropOption> {
+    let layout = |split: &Split<u64>| {
+        let mut out = Vec::new();
+        split.layout(inner, PANE_GAP, &mut out);
+        out
+    };
+    let now = layout(view);
+    let sides = [Side::Left, Side::Right, Side::Top, Side::Bottom];
+    let mut options: Vec<DropOption> = Vec::new();
+    for &target in view.leaves() {
+        let mut ways = vec![None];
+        if room && terminal(target) {
+            ways.extend(sides.map(Some));
+        }
+        for side in ways {
+            let Some(next) = moved(view, target, id, side) else {
+                continue;
+            };
+            let after = layout(&next);
+            let repeated = after == now || options.iter().any(|o| o.layout == after);
+            let landing = after.iter().find(|(t, _)| *t == id).map(|(_, r)| *r);
+            if let (false, Some(landing)) = (repeated, landing) {
+                options.push(DropOption {
+                    target,
+                    side,
+                    layout: after,
+                    landing,
+                });
+            }
+        }
+    }
+    options
+}
+
+/// El lugar en que cae la terminal con el puntero en `pos`: de los que lo tienen adentro, el de
+/// centro más cercano (así se elige entre un lugar chico, como un tercio, y uno grande, como la
+/// mitad, según dónde estés). None si no hay ninguno.
+fn pick_drop(options: &[DropOption], pos: egui::Pos2) -> Option<&DropOption> {
+    let distance = |o: &&DropOption| (o.landing.center() - pos).length_sq();
+    let inside = options.iter().filter(|o| o.landing.contains(pos));
+    inside.min_by(|a, b| distance(a).total_cmp(&distance(b)))
+}
+
+/// Pone `focus` en la vista (ver `Orion::sync_view`): si ya está, nada; si no, en el lugar de
+/// `shown` (la que tenía el foco). Un Grafo (`terminal` dice que no) va solo y guarda en `stash`
+/// la vista de terminales que tapa, que vuelve al elegir una de ellas.
+fn arrange_view(
+    view: &mut Option<Split<u64>>,
+    stash: &mut Option<Split<u64>>,
+    shown: u64,
+    focus: u64,
+    terminal: impl Fn(u64) -> bool,
+) {
+    let seen = |tree: &Option<Split<u64>>| tree.as_ref().is_some_and(|v| v.get(focus).is_some());
+    if seen(view) {
+        return;
+    }
+    if !terminal(focus) {
+        let terminals = (view.as_ref()).is_some_and(|v| v.leaves().iter().any(|&&id| terminal(id)));
+        if terminals {
+            *stash = view.take();
+        }
+        *view = Some(Split::new(focus));
+    } else if seen(stash) {
+        *view = stash.take();
+    } else {
+        let replaced = (view.as_mut())
+            .filter(|_| terminal(shown))
+            .is_some_and(|v| v.replace(shown, focus).is_ok());
+        if !replaced {
+            *view = Some(Split::new(focus));
+        }
+        // Ya hay otra vista de terminales: la que tapó el Grafo no vuelve.
+        *stash = None;
+    }
+}
+
+/// El aviso al querer una pestaña más en una vista llena.
+const FULL_VIEW: &str =
+    "Caben hasta 4 paneles: quita uno con su × o suelta la terminal en el centro de otro";
+
+/// Lo que se arrastra desde la barra lateral: una terminal (su `Tab::id`) y su nombre, que va
+/// junto al puntero.
+pub(super) struct TabDrag {
+    pub(super) id: u64,
+    pub(super) title: String,
+}
+
+/// El asa de un panel: dos columnas de tres puntos, como las que se arrastran en todos lados.
+fn draw_grip(ui: &egui::Ui, rect: egui::Rect, hot: bool) {
+    if hot {
+        ui.painter().rect_filled(rect, 5.0, theme().hover());
+    }
+    let color = if hot { theme().fg } else { theme().muted() };
+    for col in [-2.5, 2.5] {
+        for row in [-4.5, 0.0, 4.5] {
+            let at = rect.center() + egui::vec2(col, row);
+            ui.painter().circle_filled(at, 1.3, color);
+        }
     }
 }
 
@@ -1927,16 +2412,17 @@ impl eframe::App for Orion {
         if pending {
             ctx.request_repaint(); // quedó salida: seguir en el próximo frame
         }
-        // Paneles cuya shell terminó (escribiste `exit`): se cierran solos.
-        while let Some((t, id)) = self.tabs.iter_mut().enumerate().find_map(|(t, tab)| {
+        // Terminales cuya shell terminó (escribiste `exit`): se cierran solas.
+        while let Some(t) = (self.tabs.iter_mut()).position(|tab| {
             let mut sessions = tab.panes_mut().into_iter().flat_map(Split::leaves_mut);
-            sessions.find_map(|s| s.exited().then_some((t, s.id)))
+            sessions.any(|s| s.exited())
         }) {
-            self.close_pane(ctx, t, id);
+            self.close_tab(ctx, t);
             if self.tabs.is_empty() {
                 return;
             }
         }
+        self.sync_view();
         if let Some(rx) = &self.cleaning {
             match rx.try_recv() {
                 Ok(text) => {
@@ -2166,6 +2652,81 @@ impl eframe::App for Orion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ids(view: &Option<Split<u64>>) -> Vec<u64> {
+        view.as_ref()
+            .map(|v| v.leaves().into_iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_tab_from_the_sidebar_takes_the_place_of_the_focused_pane() {
+        let mut view = Some(Split::new(1));
+        view.as_mut().unwrap().split(1, true, 2).unwrap(); // 1 | 2
+        let mut stash = None;
+        let terminal = |_| true;
+        // Ya se ve: no cambia nada.
+        arrange_view(&mut view, &mut stash, 2, 1, terminal);
+        assert_eq!(ids(&view), [1, 2]);
+        // La 3 entra donde estaba la 2, que tenía el foco.
+        arrange_view(&mut view, &mut stash, 2, 3, terminal);
+        assert_eq!(ids(&view), [1, 3]);
+    }
+
+    #[test]
+    fn a_graph_goes_alone_and_the_split_comes_back() {
+        let mut view = Some(Split::new(1));
+        view.as_mut().unwrap().split(1, true, 2).unwrap(); // 1 | 2
+        let mut stash = None;
+        let terminal = |id| id != 9; // la 9 es un Grafo
+        arrange_view(&mut view, &mut stash, 2, 9, terminal);
+        assert_eq!(ids(&view), [9]);
+        assert_eq!(ids(&stash), [1, 2]);
+        // Volver a una de las terminales trae la vista entera.
+        arrange_view(&mut view, &mut stash, 9, 1, terminal);
+        assert_eq!(ids(&view), [1, 2]);
+        assert!(stash.is_none());
+        // Desde el Grafo a otra terminal: va sola y la vista guardada se olvida.
+        arrange_view(&mut view, &mut stash, 1, 9, terminal);
+        arrange_view(&mut view, &mut stash, 9, 3, terminal);
+        assert_eq!(ids(&view), [3]);
+        assert!(stash.is_none());
+    }
+
+    #[test]
+    fn dropping_shows_where_each_terminal_ends_up() {
+        let inner = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
+        let mut view = Split::new(1);
+        view.split(1, true, 2).unwrap(); // 1 | 2
+        let terminal = |_| true;
+        // Una tercera: al lado o en lugar de cualquiera, sin layouts repetidos.
+        let options = drop_options(&view, 3, inner, true, terminal);
+        assert!(
+            options
+                .iter()
+                .all(|o| o.layout.len() == 3 || o.side.is_none())
+        );
+        let layouts: Vec<_> = options.iter().map(|o| &o.layout).collect();
+        for (i, a) in layouts.iter().enumerate() {
+            assert!(layouts[i + 1..].iter().all(|b| b != a));
+        }
+        // Junto al borde izquierdo cae en el tercio de la izquierda; en el medio de la mitad
+        // izquierda, en lugar de la 1.
+        let left = pick_drop(&options, egui::pos2(10.0, 100.0)).unwrap();
+        assert_eq!((left.target, left.side), (1, Some(Side::Left)));
+        let middle = pick_drop(&options, egui::pos2(100.0, 100.0)).unwrap();
+        assert_eq!((middle.target, middle.side), (1, None));
+        // Sin lugar (ya hay 4): solo en lugar de otra.
+        let full = drop_options(&view, 3, inner, false, terminal);
+        assert!(full.iter().all(|o| o.side.is_none()));
+        // Mover la 2 a su propio lugar no es una opción: la vista quedaría igual.
+        let own = drop_options(&view, 2, inner, true, terminal);
+        assert!(own.iter().all(|o| o.layout != {
+            let mut now = Vec::new();
+            view.layout(inner, PANE_GAP, &mut now);
+            now
+        }));
+    }
 
     #[test]
     fn closing_tabs_keeps_the_right_one_active() {

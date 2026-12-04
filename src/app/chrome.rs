@@ -68,6 +68,14 @@ pub(super) enum Icon {
     /// Menú de más acciones.
     Dots = 38,
     ChartBar = 39,
+    /// Orquestar: una tarea que se reparte en subtareas.
+    Sitemap = 40,
+    /// El mapa de archivos: nodos unidos por sus vínculos.
+    GraphNodes = 41,
+    /// Los agentes de código.
+    Robot = 42,
+    /// El asistente: lo que sugiere un modelo.
+    Sparkles = 43,
 }
 
 impl Icon {
@@ -113,6 +121,10 @@ impl Icon {
             Icon::ExternalLink => include_bytes!("../../assets/icons/external-link.png"),
             Icon::Dots => include_bytes!("../../assets/icons/dots.png"),
             Icon::ChartBar => include_bytes!("../../assets/icons/chart-bar.png"),
+            Icon::Sitemap => include_bytes!("../../assets/icons/sitemap.png"),
+            Icon::GraphNodes => include_bytes!("../../assets/icons/graph-nodes.png"),
+            Icon::Robot => include_bytes!("../../assets/icons/robot.png"),
+            Icon::Sparkles => include_bytes!("../../assets/icons/sparkles.png"),
         }
     }
 }
@@ -143,7 +155,7 @@ pub(super) fn inset_scrollbar(ui: &mut egui::Ui) {
     let scroll = &mut ui.spacing_mut().scroll;
     scroll.floating = false;
     scroll.bar_width = 5.0;
-    scroll.bar_inner_margin = 8.0;
+    scroll.bar_inner_margin = 12.0;
     scroll.bar_outer_margin = 0.0;
 }
 
@@ -462,8 +474,13 @@ pub(super) fn label(
     font: FontId,
     color: Color32,
 ) -> f32 {
+    // Sin lugar ni para una letra no se dibuja nada: un «…» solo, fuera de su espacio, se
+    // vería como un desborde.
+    if rect.width() < font.size {
+        return 0.0;
+    }
     let mut job = LayoutJob::simple_singleline(text.into(), font, color);
-    job.wrap = TextWrapping::truncate_at_width(rect.width().max(0.0));
+    job.wrap = TextWrapping::truncate_at_width(rect.width());
     let galley = painter.layout_job(job);
     let width = galley.size().x;
     let pos = pos2(rect.min.x, rect.center().y - galley.size().y / 2.0);
@@ -662,6 +679,10 @@ mod tests {
             Icon::ExternalLink,
             Icon::Dots,
             Icon::ChartBar,
+            Icon::Sitemap,
+            Icon::GraphNodes,
+            Icon::Robot,
+            Icon::Sparkles,
         ] {
             let image = image::load_from_memory(icon.png()).expect("png");
             assert_eq!(image.width(), 48);

@@ -1,9 +1,12 @@
 //! La ventana "Ver cambios" de una pestaña con worktree: qué hizo el agente en su rama,
 //! y desde ahí fusionarla o descartarla.
 
+use super::chrome::medium;
+use super::overlay::{self, Button, Kind, dim_text};
 use super::{Action, Orion};
 use crate::agents::{self, BranchSummary};
-use eframe::egui;
+use crate::colors::theme;
+use eframe::egui::{self, FontId, RichText, Ui};
 use std::path::PathBuf;
 
 pub(super) struct Review {
@@ -33,7 +36,11 @@ impl Review {
 impl Orion {
     /// Dibuja la ventana si está abierta. Devuelve la acción que se pidió desde ella.
     pub(super) fn review_window(&mut self, ctx: &egui::Context) -> Option<Action> {
-        let review = self.review.as_mut()?;
+        let Some(review) = self.review.as_mut() else {
+            // Cerrada, la entrada vuelve a cero: la próxima vez también entra animada.
+            overlay::visible(ctx, "ver cambios", false);
+            return None;
+        };
         let tab = self
             .tabs
             .iter()
@@ -42,74 +49,111 @@ impl Orion {
             self.review = None; // la pestaña ya no existe
             return None;
         };
-        let (mut open, mut action) = (true, None);
-        egui::Window::new(format!("Cambios de {}", review.branch))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
-            .min_width(480.0)
-            .max_width(480.0)
-            .show(ctx, |ui| {
-                match &review.summary {
-                    Err(e) => {
-                        ui.colored_label(ui.visuals().error_fg_color, e);
-                    }
-                    Ok(s) => {
-                        if s.commits.is_empty() {
-                            ui.label("La rama no tiene commits propios.");
-                        } else {
-                            ui.strong(format!("{} commits en {}", s.commits.len(), review.branch));
-                        }
-                        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                            for line in &s.commits {
-                                ui.monospace(line);
-                            }
-                            if !s.stat.is_empty() {
-                                ui.add_space(6.0);
-                                ui.monospace(&s.stat);
-                            }
-                        });
-                        if s.dirty {
-                            ui.add_space(4.0);
-                            ui.colored_label(
-                                ui.visuals().warn_fg_color,
-                                "Hay cambios sin commitear en el worktree.",
-                            );
-                        }
-                    }
-                }
-                ui.add_space(8.0);
-                if review.confirm {
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        format!(
-                            "Se borran el worktree y la rama {}, incluidos los cambios sin guardar. No se puede deshacer.",
-                            review.branch
-                        ),
-                    );
-                    ui.horizontal(|ui| {
-                        if ui.button("Descartar").clicked() {
-                            action = Some(Action::Discard(tab));
-                        }
-                        if ui.button("Cancelar").clicked() {
-                            review.confirm = false;
-                        }
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        if ui.button(format!("Fusionar en {}", review.into)).clicked() {
-                            action = Some(Action::Merge(tab));
-                        }
-                        if ui.button("Descartar rama…").clicked() {
-                            review.confirm = true;
-                        }
-                    });
-                }
-            });
-        if !open || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        let mut action = None;
+        let mut close = !egui::Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let title = format!("Cambios de {}", review.branch);
+        let subtitle = format!(
+            "Lo que hizo el agente en su rama, para fusionarlo en {}",
+            review.into
+        );
+        let shown = overlay::show(ctx, "ver cambios", true, WIDTH, overlay::SHEET_TOP, |ui| {
+            let top = overlay::header(ui, &title, &subtitle, "Cerrar (Esc)");
+            close |= top.close;
+            overlay::divider(ui);
+            let body = |ui: &mut Ui, review: &mut Review| summary(ui, review);
+            let foot = |ui: &mut Ui, review: &mut Review| footer(ui, review, tab, &mut action);
+            let id = egui::Id::unique("ver cambios: cuerpo");
+            overlay::body_and_footer(ui, id, overlay::SHEET_TOP, review, body, foot);
+        });
+        if close || shown.is_some_and(|s| s.clicked_outside) {
             self.review = None;
         }
         action
     }
+}
+
+const WIDTH: f32 = 560.0;
+
+/// Los commits de la rama y qué archivos tocan, en monoespaciada y tenue: es salida de git.
+fn summary(ui: &mut Ui, review: &Review) {
+    let mono = |text: &str| RichText::new(text).monospace().size(12.0);
+    match &review.summary {
+        Err(e) => {
+            ui.label(mono(e).color(theme().ansi[1]));
+        }
+        Ok(s) => {
+            let title = if s.commits.is_empty() {
+                "La rama no tiene commits propios".to_string()
+            } else if s.commits.len() == 1 {
+                "1 commit".to_string()
+            } else {
+                format!("{} commits", s.commits.len())
+            };
+            ui.label(RichText::new(title).font(medium(13.0)).color(theme().fg));
+            for line in &s.commits {
+                ui.label(mono(line).color(dim_text()));
+            }
+            if !s.stat.is_empty() {
+                ui.add_space(4.0);
+                ui.label(mono(&s.stat).color(dim_text()));
+            }
+            if s.dirty {
+                ui.add_space(4.0);
+                let text = "Hay cambios sin commitear en el worktree.";
+                ui.label(RichText::new(text).size(12.0).color(theme().ansi[3]));
+            }
+        }
+    }
+}
+
+/// Fusionar o descartar (las dos cierran la ventana al terminar, ver `merge_tab`). Descartar
+/// pide confirmación en el mismo pie: es lo único que no se puede deshacer.
+fn footer(ui: &mut Ui, review: &mut Review, tab: usize, action: &mut Option<Action>) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(overlay::PAD, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if review.confirm {
+                let warning = format!(
+                    "Se borran el worktree y la rama {}, incluidos los cambios sin guardar. \
+                     No se puede deshacer.",
+                    review.branch
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(warning)
+                            .font(FontId::proportional(12.0))
+                            .color(theme().ansi[1]),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(10.0);
+            }
+            ui.horizontal(|ui| {
+                ui.set_height(34.0);
+                if review.confirm {
+                    if Button::new("Cancelar", Kind::Ghost).show(ui).clicked() {
+                        review.confirm = false;
+                    }
+                } else if Button::new("Descartar rama…", Kind::Danger)
+                    .show(ui)
+                    .clicked()
+                {
+                    review.confirm = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if review.confirm {
+                        if Button::new("Descartar", Kind::Primary).show(ui).clicked() {
+                            *action = Some(Action::Discard(tab));
+                        }
+                    } else {
+                        let merge = format!("Fusionar en {}", review.into);
+                        if Button::new(&merge, Kind::Primary).show(ui).clicked() {
+                            *action = Some(Action::Merge(tab));
+                        }
+                    }
+                });
+            });
+        });
 }

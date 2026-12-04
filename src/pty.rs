@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::io::Read;
 use std::io::Write;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::mpsc;
@@ -171,8 +172,8 @@ pub(crate) fn antigravity_bin_dir() -> Option<std::path::PathBuf> {
 }
 
 impl ShellKind {
-    /// Lanza esta shell en un PTY nuevo.
-    pub(crate) fn spawn(&self, size: PtySize) -> Result<Shell, Error> {
+    /// Lanza esta shell en un PTY nuevo, en la carpeta `cwd` (None = la de Orion).
+    pub(crate) fn spawn(&self, size: PtySize, cwd: Option<&Path>) -> Result<Shell, Error> {
         let args: Vec<String> = if self.powershell {
             shell_args(self.args)
         } else {
@@ -180,7 +181,7 @@ impl ShellKind {
         };
         #[cfg(not(windows))]
         if self.zsh {
-            return spawn_zsh(size, self.program, &args);
+            return spawn_zsh(size, self.program, &args, cwd);
         }
         #[cfg(windows)]
         if let Some(dir) = antigravity_bin_dir() {
@@ -190,11 +191,12 @@ impl ShellKind {
             if !paths.contains(&dir) {
                 paths.push(dir);
                 if let Ok(path) = std::env::join_paths(paths) {
-                    return spawn_program(size, self.program, &args, &[("PATH", &path)]);
+                    let env = [("PATH", path.as_os_str())];
+                    return spawn_program_in(size, self.program, &args, &env, cwd);
                 }
             }
         }
-        spawn_program(size, self.program, &args, &[])
+        spawn_program_in(size, self.program, &args, &[], cwd)
     }
 
     /// Una ruta lista para escribirla en esta shell: entre comillas si hace falta y,
@@ -260,15 +262,30 @@ fn powershell_quote(text: &str) -> String {
 ///
 /// Ojo: ConPTY arranca preguntando la posición del cursor (ESC[6n) y no lanza la shell
 /// hasta recibir respuesta. En la app la responde el Term; quien use esto sin Term debe responderla.
+#[cfg(test)]
 pub(crate) fn spawn_program(
     size: PtySize,
     program: &str,
     args: &[impl AsRef<OsStr>],
     extra_env: &[(&str, &OsStr)],
 ) -> Result<Shell, Error> {
+    spawn_program_in(size, program, args, extra_env, None)
+}
+
+/// Como `spawn_program`, pero arranca en la carpeta `cwd` si se la das.
+fn spawn_program_in(
+    size: PtySize,
+    program: &str,
+    args: &[impl AsRef<OsStr>],
+    extra_env: &[(&str, &OsStr)],
+    cwd: Option<&Path>,
+) -> Result<Shell, Error> {
     let pair = native_pty_system().openpty(size)?;
     let mut cmd = CommandBuilder::new(program);
     cmd.args(args);
+    if let Some(dir) = cwd {
+        cmd.cwd(dir);
+    }
     // En macOS, una app abierta desde Finder no trae TERM ni LANG: sin ellos no hay colores
     // y los acentos se ven mal. (En Windows ConPTY no los usa.)
     #[cfg(not(windows))]
@@ -331,14 +348,25 @@ fn zsh_zdotdir(dir: &std::path::Path, zdotdir_src: &std::path::Path) -> Result<(
 
 /// Lanza zsh con la integración de Orion cargada vía un ZDOTDIR temporal.
 #[cfg(not(windows))]
-fn spawn_zsh(size: PtySize, program: &str, args: &[String]) -> Result<Shell, Error> {
+fn spawn_zsh(
+    size: PtySize,
+    program: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+) -> Result<Shell, Error> {
     let zdotdir_src = std::env::var_os("ZDOTDIR")
         .or_else(|| std::env::var_os("HOME"))
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
     let zdotdir = std::env::temp_dir().join(format!("orion_zsh_{}", std::process::id()));
     zsh_zdotdir(&zdotdir, &zdotdir_src)?;
-    spawn_program(size, program, args, &[("ZDOTDIR", zdotdir.as_os_str())])
+    spawn_program_in(
+        size,
+        program,
+        args,
+        &[("ZDOTDIR", zdotdir.as_os_str())],
+        cwd,
+    )
 }
 
 /// PowerShell (pwsh, o powershell.exe si no está) con `args`. Para los tests.
@@ -455,6 +483,17 @@ mod tests {
             spawn_program(pty_size((80, 24)), "sh", &["-c", "echo orion-$TERM"], &[]).unwrap();
         let rx = spawn_reader(&*shell.master, || {}).unwrap();
         wait_for(&rx, &mut String::new(), "orion-xterm-256color");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_shell_can_start_in_a_folder() {
+        let dir = std::env::temp_dir().join("orion-carpeta-de-inicio");
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = ["-c", "echo en-$(basename \"$PWD\")"];
+        let shell = spawn_program_in(pty_size((80, 24)), "sh", &args, &[], Some(&dir)).unwrap();
+        let rx = spawn_reader(&*shell.master, || {}).unwrap();
+        wait_for(&rx, &mut String::new(), "en-orion-carpeta-de-inicio");
     }
 
     #[test]

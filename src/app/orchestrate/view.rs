@@ -25,8 +25,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 pub(super) const WIDTH: f32 = 720.0;
-/// La distancia del panel al borde de arriba, como fracción del alto (y la misma abajo).
-pub(super) const TOP: f32 = 0.045;
+/// La distancia del panel al borde de arriba (y la misma abajo): la de todas las hojas.
+pub(super) const TOP: f32 = overlay::SHEET_TOP;
 /// Cada cuánto se repinta mientras algo gira: la ventana entera, así que no al máximo.
 const SPINNER_FRAME: std::time::Duration = super::super::agentbar::FRAME;
 /// Una vuelta del destello que recorre el título de una subtarea en marcha.
@@ -287,45 +287,27 @@ pub(super) fn panel(
     stepper(ui, current);
     overlay::divider(ui);
 
-    // El contenido usa todo el alto que queda hasta el borde de abajo (con el mismo margen que
-    // arriba), menos el pie: así solo hay scroll si de verdad no cabe. El alto del pie es el del
-    // frame anterior; el primer frame usa uno aproximado.
-    let screen = ui.ctx().content_rect();
-    let margin = (screen.height() * TOP).max(24.0);
-    let footer_id = egui::Id::unique("orquestador: alto del pie");
-    let footer_height = ui
-        .ctx()
-        .data(|d| d.get_temp::<f32>(footer_id))
-        .unwrap_or(72.0);
-    let room = (screen.max.y - margin - footer_height - ui.cursor().min.y).max(80.0);
-    egui::ScrollArea::vertical()
-        .id_salt(("orquestador", current))
-        .max_height(room)
-        .show(ui, |ui| {
-            egui::Frame::new().inner_margin(PAD).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                if !o.plan.is_empty() {
-                    running(ui, o, activity, spend, out);
-                } else {
-                    match step {
-                        Step::Writing => writing(ui, o, team, out),
-                        Step::Planning => planning(ui, o, out),
-                        Step::Ready(subtasks, offered, note, files) => {
-                            let files = files.as_deref();
-                            review(ui, o, subtasks, offered, team, note, files, out)
-                        }
-                        Step::Failed(e) => failed(ui, e),
-                    }
+    // El cuerpo cambia de scroll en cada paso: al pasar al plan, arranca desde arriba.
+    let id = egui::Id::unique(("orquestador", current));
+    let body = |ui: &mut Ui, (o, out): &mut (&mut Orchestrate, &mut Vec<Intent>)| {
+        if !o.plan.is_empty() {
+            running(ui, o, activity, spend, out);
+        } else {
+            match step {
+                Step::Writing => writing(ui, o, team, out),
+                Step::Planning => planning(ui, o, out),
+                Step::Ready(subtasks, offered, note, files) => {
+                    let files = files.as_deref();
+                    review(ui, o, subtasks, offered, team, note, files, out)
                 }
-            });
-        });
-
-    let before = ui.cursor().min.y;
-    overlay::divider(ui);
-    footer(ui, o, step, team, out);
-    let height = ui.min_rect().max.y - before;
-    ui.ctx().data_mut(|d| d.insert_temp(footer_id, height));
+                Step::Failed(e) => failed(ui, e),
+            }
+        }
+    };
+    let foot = |ui: &mut Ui, (o, out): &mut (&mut Orchestrate, &mut Vec<Intent>)| {
+        footer(ui, o, step, team, out)
+    };
+    overlay::body_and_footer(ui, id, TOP, &mut (o, out), body, foot);
 }
 
 /// Arriba de todo, una pastilla por proyecto (la del que se ve, marcada) con su estado, y una ×
@@ -366,60 +348,16 @@ pub(super) fn project_tabs(ui: &mut Ui, tabs: &[ProjectTab], shown: usize, out: 
 }
 
 fn header(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
-    let tile = Rect::from_center_size(pos2(rect.min.x + 36.0, rect.center().y), vec2(34.0, 34.0));
-    ui.painter().rect(
-        tile,
-        9.0,
-        tint(0.08),
-        Stroke::new(1.0, tint(0.16)),
-        StrokeKind::Inside,
-    );
-    draw_icon_size(ui, Icon::GitMerge, tile.center(), theme().fg, 18.0);
-
-    let text = |y: f32| {
-        Rect::from_min_max(
-            pos2(tile.max.x + 12.0, y - 9.0),
-            pos2(rect.max.x - 60.0, y + 9.0),
-        )
-    };
-    overlay::line_at(
-        ui.painter(),
-        text(rect.center().y - 9.0),
-        "Orquestador",
-        medium(15.5),
-        theme().fg,
-    );
     // Solo el nombre del repo: la ruta completa queda al pasar el mouse.
     let repo = super::super::folder_name(&o.dir);
-    let line = text(rect.center().y + 10.0);
-    draw_icon_size(
+    let top = overlay::header(
         ui,
-        Icon::Folder,
-        pos2(line.min.x + 6.0, line.center().y),
-        faint_text(),
-        12.0,
-    );
-    let name = Rect::from_min_max(pos2(line.min.x + 17.0, line.min.y), line.max);
-    overlay::line_at(
-        ui.painter(),
-        name,
+        "Orquestador",
         &repo,
-        FontId::proportional(12.0),
-        dim_text(),
-    );
-    ui.interact(line, ui.scope_id().with("repo"), Sense::hover())
-        .on_hover_text(o.dir.display().to_string());
-
-    let close = Rect::from_center_size(pos2(rect.max.x - 28.0, rect.center().y), vec2(28.0, 28.0));
-    let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(close));
-    if overlay::icon_button(
-        &mut corner,
-        Icon::Close,
         "Cerrar (Esc). El plan se conserva mientras Orion siga abierto.",
-    )
-    .clicked()
-    {
+    );
+    top.subtitle.on_hover_text(o.dir.display().to_string());
+    if top.close {
         out.push(Intent::Close);
     }
 }

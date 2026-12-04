@@ -65,12 +65,36 @@ impl Section {
             Self::Colores => Icon::Colors,
             Self::Fuente => Icon::Font,
             Self::Terminal => Icon::Terminal,
-            // Columnas: varios agentes trabajando en paralelo.
-            Self::Agentes => Icon::Split,
-            // El prompt: el asistente sugiere ahí.
-            Self::Asistente => Icon::Palette,
+            Self::Agentes => Icon::Robot,
+            // Destellos: lo que propone un modelo, distinto del ícono de Terminal.
+            Self::Asistente => Icon::Sparkles,
             Self::Consumo => Icon::ChartBar,
             Self::Avanzado => Icon::Advanced,
+        }
+    }
+
+    /// Para qué sirve la sección, en una línea: va debajo de su título.
+    fn about(self) -> &'static str {
+        match self {
+            Self::Apariencia => "El tema, lo que se ve detrás de la terminal y el tamaño de todo.",
+            Self::Colores => "Cambia colores sueltos del tema. Lo que no toques sigue al tema.",
+            Self::Fuente => {
+                "La letra de la terminal: cuál, de qué tamaño y cuánto aire entre líneas."
+            }
+            Self::Terminal => {
+                "Qué shell abren las pestañas nuevas y si Orion busca versiones nuevas."
+            }
+            Self::Agentes => {
+                "Los agentes de código (Claude Code, Codex…) que Orion abre y entre los que \
+                 reparte tareas."
+            }
+            Self::Asistente => {
+                "Un modelo que te explica por qué falló un comando y cómo arreglarlo."
+            }
+            Self::Consumo => {
+                "Topes diarios de tokens y de costo, para que ningún agente gaste de más."
+            }
+            Self::Avanzado => "Ajustes que casi nunca hace falta tocar.",
         }
     }
 
@@ -278,10 +302,12 @@ impl Orion {
 fn settings_body(ui: &mut egui::Ui, new: &mut Settings, menu: &mut SettingsMenu) {
     let width = ui.available_width();
     if width < 230.0 {
-        egui::ComboBox::from_id_salt("sección-mínima")
-            .width((width - 14.0).max(60.0))
-            .selected_text(menu.section.title())
-            .show_ui(ui, |ui| {
+        dropdown(
+            ui,
+            egui::ComboBox::from_id_salt("sección-mínima")
+                .width((width - 14.0).max(60.0))
+                .selected_text(menu.section.title()),
+            |ui| {
                 search_field(ui, &mut menu.filter);
                 let matches = sections_matching(&menu.filter);
                 if matches.is_empty() {
@@ -295,7 +321,8 @@ fn settings_body(ui: &mut egui::Ui, new: &mut Settings, menu: &mut SettingsMenu)
                         ui.close();
                     }
                 }
-            });
+            },
+        );
         ui.add_space(6.0);
         section_content(ui, menu.section, new, menu);
         return;
@@ -311,14 +338,17 @@ fn settings_body(ui: &mut egui::Ui, new: &mut Settings, menu: &mut SettingsMenu)
             if matches.is_empty() {
                 ui.weak("Sin resultados");
             } else {
-                egui::ComboBox::from_id_salt("sección-compacta")
-                    .width((ui.available_width() - 14.0).max(60.0))
-                    .selected_text(menu.section.title())
-                    .show_ui(ui, |ui| {
+                dropdown(
+                    ui,
+                    egui::ComboBox::from_id_salt("sección-compacta")
+                        .width((ui.available_width() - 14.0).max(60.0))
+                        .selected_text(menu.section.title()),
+                    |ui| {
                         for section in matches {
                             ui.selectable_value(&mut menu.section, section, section.title());
                         }
-                    });
+                    },
+                );
             }
         });
         ui.add_space(8.0);
@@ -355,8 +385,8 @@ fn settings_body(ui: &mut egui::Ui, new: &mut Settings, menu: &mut SettingsMenu)
                 },
             )
             .inner;
-        ui.separator();
-        ui.add_space(6.0);
+        // Sin línea: el aire y el fondo de la fila elegida ya separan la navegación.
+        ui.add_space(16.0);
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), height),
             egui::Layout::top_down(egui::Align::Min),
@@ -386,15 +416,23 @@ fn section_content(
     new: &mut Settings,
     menu: &mut SettingsMenu,
 ) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::hover());
-        draw_icon(ui, section.icon(), rect.center(), theme().fg);
-        ui.heading(section.title());
-    });
-    ui.add_space(6.0);
-    if section == Section::Consumo {
-        super::chrome::inset_scrollbar(ui);
-    }
+    // Como el título de las demás ventanas: sin ícono (ya está en la navegación) y sin el
+    // tamaño de `heading`, que gritaba al lado del resto.
+    ui.label(
+        egui::RichText::new(section.title())
+            .font(medium(15.0))
+            .color(theme().fg),
+    );
+    ui.add_space(2.0);
+    ui.label(
+        egui::RichText::new(section.about())
+            .size(12.0)
+            .color(theme().muted()),
+    );
+    ui.add_space(14.0);
+    // En todas las secciones la barra de scroll tiene su propio carril: flotando encima, los
+    // desplegables, campos e interruptores del borde derecho quedaban pegados a ella.
+    super::chrome::inset_scrollbar(ui);
     egui::ScrollArea::vertical()
         .min_scrolled_height(0.0)
         .id_salt(("ajustes", section.title()))
@@ -403,38 +441,34 @@ fn section_content(
             Section::Apariencia => {
                 menu::theme_preview(ui, new);
                 ui.add_space(10.0);
-                setting_row(ui, "Tema", "Los colores de la terminal y de las ventanas", |ui| {
-                    egui::ComboBox::from_id_salt("tema")
+                let about = "Los colores de la terminal y de todas las ventanas de Orion";
+                setting_row(ui, "Tema", about, |ui| {
+                    let combo = egui::ComboBox::from_id_salt("tema")
                         .width(160.0)
-                        .selected_text(&new.theme)
-                        .show_ui(ui, |ui| {
-                            for t in &THEMES {
-                                ui.selectable_value(&mut new.theme, t.name.to_string(), t.name);
+                        .selected_text(&new.theme);
+                    dropdown(ui, combo, |ui| {
+                        for t in &THEMES {
+                            ui.selectable_value(&mut new.theme, t.name.to_string(), t.name);
+                        }
+                        if !new.custom_themes.is_empty() {
+                            ui.separator();
+                            for t in &new.custom_themes {
+                                let name = t.name.as_str();
+                                ui.selectable_value(&mut new.theme, t.name.clone(), name);
                             }
-                            if !new.custom_themes.is_empty() {
-                                ui.separator();
-                                for t in &new.custom_themes {
-                                    ui.selectable_value(
-                                        &mut new.theme,
-                                        t.name.clone(),
-                                        t.name.as_str(),
-                                    );
-                                }
-                            }
-                        });
+                        }
+                    });
                 });
-                setting_row(ui, "Guardar", "Guarda los colores actuales con un nombre", |ui| {
+                let about = "Guarda los colores de ahora con un nombre, para volver a ellos";
+                setting_row(ui, "Guardar como tema", about, |ui| {
+                    // De derecha a izquierda: el botón queda al borde y el nombre antes.
+                    let ready = !menu.theme_name.trim().is_empty();
+                    let save = ui.add_enabled(ready, egui::Button::new("Guardar"));
                     ui.add(
                         egui::TextEdit::singleline(&mut menu.theme_name)
-                            .hint_text("Nombre…")
-                            .desired_width(110.0),
+                            .hint_text("Nombre del tema")
+                            .desired_width(130.0),
                     );
-                    ui.add_space(4.0);
-                    let save = ui
-                        .add_sized(egui::vec2(28.0, 24.0), egui::Button::new(""))
-                        .on_hover_text("Guardar como tema");
-                    let center = save.rect.center();
-                    draw_icon(ui, Icon::Save, center, theme().secondary());
                     if save.clicked() {
                         let name = menu.theme_name.clone();
                         match menu::save_as_theme(new, &name) {
@@ -450,44 +484,48 @@ fn section_content(
                     ui.colored_label(ui.visuals().error_fg_color, err);
                 }
                 if new.custom_themes.iter().any(|t| t.name == new.theme) {
-                    setting_row(ui, "Borrar tema", "Quita el tema propio seleccionado", |ui| {
+                    let about = "Quita de la lista este tema que guardaste";
+                    setting_row(ui, "Borrar tema", about, |ui| {
                         if ui.button("Borrar").clicked() {
                             new.custom_themes.retain(|t| t.name != new.theme);
                             new.theme = THEMES[0].name.into();
                         }
                     });
                 }
-                setting_row(ui, "Fondo", "El material detrás de la terminal", |ui| {
-                    let response = egui::ComboBox::from_id_salt("fondo")
+                let about = "Sólido, o translúcido para que se adivine lo que hay detrás";
+                setting_row(ui, "Fondo", about, |ui| {
+                    let combo = egui::ComboBox::from_id_salt("fondo")
                         .width(160.0)
-                        .selected_text(&new.backdrop)
-                        .show_ui(ui, |ui| {
-                            for (name, _) in BACKDROPS {
-                                ui.selectable_value(&mut new.backdrop, name.to_string(), name);
-                            }
-                        })
-                        .response;
+                        .selected_text(&new.backdrop);
+                    let response = dropdown(ui, combo, |ui| {
+                        for (name, _) in BACKDROPS {
+                            ui.selectable_value(&mut new.backdrop, name.to_string(), name);
+                        }
+                    })
+                    .response;
                     let _ = response.on_hover_text(
-                        "Mica: tinte suave y casi sólido. Acrílico: desenfoca lo de atrás. En Windows 11 y macOS.",
+                        "Mica: un tinte suave, casi sólido. Acrílico: desenfoca lo de atrás. \
+                         En Windows 11 y macOS.",
                     );
                 });
-                setting_row(ui, "Escala", "Tamaño de toda la interfaz, sobre el del sistema", |ui| {
+                let about = "Agranda o achica todo Orion: textos, botones y terminal";
+                setting_row(ui, "Escala", about, |ui| {
                     // Una lista y no un slider: al arrastrar, la ventana cambiaría de tamaño bajo el mouse.
                     let percent = |scale: f32| format!("{:.0} %", scale * 100.0);
-                    egui::ComboBox::from_id_salt("escala")
+                    let combo = egui::ComboBox::from_id_salt("escala")
                         .width(160.0)
-                        .selected_text(percent(new.ui_scale))
-                        .show_ui(ui, |ui| {
-                            for scale in [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
-                                ui.selectable_value(&mut new.ui_scale, scale, percent(scale));
-                            }
-                        })
-                        .response
-                        .on_hover_text(if MAC {
-                            "También con Cmd+= y Cmd+- (Cmd+0 vuelve a 100 %)"
-                        } else {
-                            "También con Ctrl+= y Ctrl+- (Ctrl+0 vuelve a 100 %)"
-                        });
+                        .selected_text(percent(new.ui_scale));
+                    dropdown(ui, combo, |ui| {
+                        for scale in [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+                            ui.selectable_value(&mut new.ui_scale, scale, percent(scale));
+                        }
+                    })
+                    .response
+                    .on_hover_text(if MAC {
+                        "También con Cmd+= y Cmd+- (Cmd+0 vuelve a 100 %)"
+                    } else {
+                        "También con Ctrl+= y Ctrl+- (Ctrl+0 vuelve a 100 %)"
+                    });
                 });
             }
             Section::Colores => {
@@ -545,14 +583,14 @@ fn section_content(
 
                 group_heading(ui, "Tamaño y espaciado");
                 ui.spacing_mut().slider_width = 160.0;
-                setting_row(ui, "Tamaño", "Alto de la letra, en puntos", |ui| {
+                setting_row(ui, "Tamaño", "Qué tan grande se ve la letra de la terminal", |ui| {
                     let size = egui::Slider::new(&mut new.font.size, 8.0..=48.0);
                     ui.add(size.step_by(1.0).fixed_decimals(0).suffix(" pt"));
                 });
                 setting_row(
                     ui,
                     "Interlineado",
-                    "Alto de cada línea respecto de la letra",
+                    "Cuánto aire queda entre una línea y la siguiente",
                     |ui| {
                         let line_height = egui::Slider::new(&mut new.font.line_height, 1.0..=2.0);
                         ui.add(line_height.step_by(0.05).fixed_decimals(2).suffix(" ×"));
@@ -588,72 +626,66 @@ fn section_content(
                 );
             }
             Section::Terminal => {
-                setting_row(
-                    ui,
-                    "Shell por defecto",
-                    "La de las pestañas nuevas",
-                    |ui| {
-                        let response = egui::ComboBox::from_id_salt("shell")
-                            .selected_text(&new.shell)
-                            .show_ui(ui, |ui| {
-                                for &i in installed_shells() {
-                                    let name = SHELLS[i].name;
-                                    ui.selectable_value(&mut new.shell, name.to_string(), name);
-                                }
-                            })
-                            .response;
-                        let _ = response.on_hover_text(keys!(
-                            "La de las pestañas nuevas (",
-                            "+Shift+T",
-                            ")"
-                        ));
-                    },
-                );
-                setting_row(
-                    ui,
-                    "Buscar actualizaciones al abrir",
-                    "Revisa si hay una versión nueva en GitHub",
-                    |ui| {
-                        ui.checkbox(&mut new.check_updates, "");
-                    },
-                );
+                let about = "El programa que recibe tus comandos en cada pestaña nueva";
+                setting_row(ui, "Shell por defecto", about, |ui| {
+                    let combo = egui::ComboBox::from_id_salt("shell").selected_text(&new.shell);
+                    let response = dropdown(ui, combo, |ui| {
+                        for &i in installed_shells() {
+                            let name = SHELLS[i].name;
+                            ui.selectable_value(&mut new.shell, name.to_string(), name);
+                        }
+                    })
+                    .response;
+                    let _ = response.on_hover_text(keys!(
+                        "Abre una pestaña nueva con ",
+                        "+Shift+T",
+                        ""
+                    ));
+                });
+                let about = "Al abrir Orion, revisa en GitHub si hay una versión nueva y te avisa";
+                setting_row(ui, "Buscar actualizaciones", about, |ui| {
+                    toggle(ui, "", &mut new.check_updates);
+                });
             }
             Section::Agentes => settings_agents::section(ui, new, &mut menu.agents),
             Section::Asistente => settings_assistant::section(ui, new, &mut menu.assistant),
             Section::Consumo => settings_usage::section(ui, &mut new.daily_limits, &mut menu.usage),
             Section::Avanzado => {
-                let active = format!("En uso: {}. Se aplica al reiniciar.", renderer::describe());
+                // Lo que hace primero, y después qué se usa ahora: así se entiende sin saber qué es
+                // Metal o DirectX.
+                let active = format!(
+                    "Cómo dibuja Orion en la pantalla. Déjalo en Automático salvo que algo se vea \
+                     mal. Ahora: {}. Se aplica al reiniciar.",
+                    renderer::describe()
+                );
                 setting_row(ui, "Motor gráfico", &active, |ui| {
-                    egui::ComboBox::from_id_salt("renderer")
-                        .selected_text(&new.renderer)
-                        .show_ui(ui, |ui| {
-                            for (name, gpu) in renderer::GPUS {
-                                if gpu.available() {
-                                    ui.selectable_value(&mut new.renderer, name.to_string(), name);
-                                }
+                    let combo =
+                        egui::ComboBox::from_id_salt("renderer").selected_text(&new.renderer);
+                    dropdown(ui, combo, |ui| {
+                        for (name, gpu) in renderer::GPUS {
+                            if gpu.available() {
+                                ui.selectable_value(&mut new.renderer, name.to_string(), name);
                             }
-                        })
-                        .response
-                        .on_hover_text(
-                            "Automático usa el nativo del sistema (DirectX 12 en Windows, Metal en \
-                             macOS) y, si no arranca, prueba los demás. Cambia a OpenGL si algo se ve mal.",
-                        );
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Automático usa el nativo del sistema (DirectX 12 en Windows, Metal en \
+                         macOS) y, si no arranca, prueba los demás. Cambia a OpenGL si algo se \
+                         ve mal.",
+                    );
                 });
                 if let Some(path) = config_path() {
-                    setting_row(
-                        ui,
-                        "Archivo de configuración",
-                        "Se abre con tu editor predeterminado",
-                        |ui| {
-                            if ui.button("Abrir config.toml").clicked() {
-                                open(Link::File {
-                                    path: path.clone(),
-                                    line: None,
-                                    col: None,
-                                });
-                            }
-                        },
-                    );
+                    let about = "Todos estos ajustes en texto (config.toml), para editarlos a mano";
+                    setting_row(ui, "Archivo de configuración", about, |ui| {
+                        if ui.button("Abrir").clicked() {
+                            open(Link::File {
+                                path: path.clone(),
+                                line: None,
+                                col: None,
+                            });
+                        }
+                    });
                 } else {
                     ui.weak("No encuentro la carpeta de configuración.");
                 }
@@ -922,9 +954,15 @@ fn font_list(ui: &mut egui::Ui, new: &mut Settings, menu: &SettingsMenu) -> usiz
                 ui.add_space(14.0);
                 return;
             }
+            // Hasta ocho fuentes a la vista, y si hay menos, justo las que hay. Dentro del scroll
+            // de la sección egui le da a este solo lo que queda visible debajo (y como mínimo
+            // 64 pt, dos filas): sin `min_scrolled_height` la lista se veía de dos en dos.
+            let rows = fonts.len().min(8) as f32;
+            let height = rows * (28.0 + ui.spacing().item_spacing.y);
             egui::ScrollArea::vertical()
                 .id_salt("lista de fuentes")
-                .max_height(240.0)
+                .min_scrolled_height(height)
+                .max_height(height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for font in &fonts {
@@ -983,16 +1021,27 @@ pub(super) fn setting_row(
     control: impl FnOnce(&mut egui::Ui),
 ) {
     let full = ui.available_width();
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
+        // El texto se lleva lo que sobra del control y, si no entra, pasa a otra línea: una
+        // descripción cortada no explica nada.
         ui.allocate_ui_with_layout(
-            egui::vec2((full * 0.48).clamp(180.0, 260.0), 40.0),
+            egui::vec2((full * 0.58).clamp(180.0, 380.0), 36.0),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                ui.label(egui::RichText::new(name).strong());
+                ui.spacing_mut().item_spacing.y = 3.0;
                 ui.label(
-                    egui::RichText::new(description)
-                        .size(11.5)
-                        .color(theme().muted()),
+                    egui::RichText::new(name)
+                        .font(medium(13.0))
+                        .color(theme().fg),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(description)
+                            .size(12.0)
+                            .color(theme().muted()),
+                    )
+                    .wrap(),
                 );
             },
         );
@@ -1001,15 +1050,146 @@ pub(super) fn setting_row(
             control(ui);
         });
     });
-    ui.add_space(4.0);
-    ui.separator();
-    ui.add_space(2.0);
+    ui.add_space(8.0);
+    // Una línea apenas visible entre ajustes: separa sin dibujar una tabla.
+    let (line, _) = ui.allocate_exact_size(vec2(full, 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(line, 0.0, theme().frame_line().gamma_multiply(0.6));
+}
+
+/// Las teclas de un atajo, una por tecla: «Ctrl+Shift+I» son tres, y «⌘I» son dos (en Mac los
+/// modificadores van pegados, como en los menús del sistema). «Esc» o «→» son una sola.
+fn key_caps(keys: &str) -> Vec<String> {
+    let mut caps = Vec::new();
+    for part in keys.split('+').filter(|p| !p.is_empty()) {
+        let mut rest = part;
+        while let Some(glyph) = rest.chars().next().filter(|c| "⌘⇧⌥⌃".contains(*c)) {
+            caps.push(glyph.to_string());
+            rest = &rest[glyph.len_utf8()..];
+        }
+        if !rest.is_empty() {
+            caps.push(rest.to_string());
+        }
+    }
+    caps
+}
+
+const CAP_H: f32 = 20.0;
+const CAP_GAP: f32 = 3.0;
+
+/// El ancho que ocupan las teclas de `keys` dibujadas con `draw_keys`.
+fn keys_width(ui: &egui::Ui, keys: &str) -> f32 {
+    let caps = key_caps(keys);
+    let widths: f32 = caps.iter().map(|c| cap_width(ui, c)).sum();
+    widths + CAP_GAP * caps.len().saturating_sub(1) as f32
+}
+
+fn cap_width(ui: &egui::Ui, cap: &str) -> f32 {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(cap.to_string(), medium(11.5), theme().fg);
+    (galley.size().x + 12.0).max(CAP_H)
+}
+
+/// Dibuja las teclas de un atajo desde `left`, centradas en `y`: cajitas tenues con la letra,
+/// para que se lean como teclas y no como texto.
+fn draw_keys(ui: &egui::Ui, left: f32, y: f32, keys: &str) {
+    let t = theme();
+    let tone = |k: f32| super::overlay::mix(t.sidebar(), t.fg, k);
+    let mut x = left;
+    for cap in key_caps(keys) {
+        let width = cap_width(ui, &cap);
+        let rect = egui::Rect::from_min_size(pos2(x, y - CAP_H / 2.0), vec2(width, CAP_H));
+        ui.painter().rect(
+            rect,
+            5.0,
+            tone(0.07),
+            egui::Stroke::new(1.0, tone(0.18)),
+            egui::StrokeKind::Inside,
+        );
+        // Una sombra de un píxel abajo: el borde de la tecla.
+        ui.painter().hline(
+            rect.x_range().shrink(3.0),
+            rect.max.y,
+            egui::Stroke::new(1.0, tone(0.12)),
+        );
+        let galley = ui.painter().layout_no_wrap(cap, medium(11.5), t.fg);
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, t.fg);
+        x += width + CAP_GAP;
+    }
+}
+
+/// «Cómo se usa»: una tecla (o atajo) por línea y lo que hace al lado, con las teclas en una
+/// columna para que los textos empiecen todos en el mismo lugar.
+pub(super) fn how_to(ui: &mut egui::Ui, steps: &[(&str, &str)]) {
+    let column = steps
+        .iter()
+        .map(|(keys, _)| keys_width(ui, keys))
+        .fold(0.0, f32::max)
+        + 14.0;
+    for (keys, text) in steps {
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+        draw_keys(ui, row.min.x, row.center().y, keys);
+        let rest = egui::Rect::from_min_max(pos2(row.min.x + column, row.min.y), row.max);
+        super::chrome::label(
+            ui.painter(),
+            rest,
+            *text,
+            egui::FontId::proportional(13.0),
+            theme().secondary(),
+        );
+    }
+}
+
+/// Un desplegable con el aspecto de Orion: un relleno tenue con borde fino que se aclara bajo
+/// el mouse, y un chevron en vez del triángulo de egui. Devuelve lo mismo que `show_ui`.
+pub(super) fn dropdown<R>(
+    ui: &mut egui::Ui,
+    combo: egui::ComboBox,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    ui.scope(|ui| {
+        let t = theme();
+        let tone = |k: f32| super::overlay::mix(t.sidebar(), t.fg, k);
+        let w = &mut ui.visuals_mut().widgets;
+        for (state, fill, line) in [
+            (&mut w.inactive, 0.05, 0.12),
+            (&mut w.hovered, 0.09, 0.22),
+            (&mut w.active, 0.11, 0.26),
+            (&mut w.open, 0.09, 0.22),
+        ] {
+            state.weak_bg_fill = tone(fill);
+            state.bg_fill = tone(fill);
+            state.bg_stroke = egui::Stroke::new(1.0, tone(line));
+            state.fg_stroke.color = t.fg;
+            state.corner_radius = 7.into();
+            state.expansion = 0.0;
+        }
+        ui.spacing_mut().button_padding = vec2(10.0, 5.0);
+        combo
+            .icon(|ui, rect, _, open| {
+                let color = if open { theme().fg } else { theme().muted() };
+                draw_icon_size(ui, Icon::Chevron, rect.center(), color, 14.0);
+            })
+            .show_ui(ui, contents)
+    })
+    .inner
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn un_atajo_se_dibuja_tecla_por_tecla() {
+        assert_eq!(key_caps("⌘I"), ["⌘", "I"]);
+        assert_eq!(key_caps("⇧⌘P"), ["⇧", "⌘", "P"]);
+        assert_eq!(key_caps("Ctrl+Shift+I"), ["Ctrl", "Shift", "I"]);
+        assert_eq!(key_caps("Esc"), ["Esc"]);
+        assert_eq!(key_caps("→"), ["→"]);
+    }
 
     #[test]
     fn consumo_y_agentes_caben_al_plegar_la_navegacion() {
