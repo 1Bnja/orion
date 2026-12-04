@@ -85,6 +85,10 @@ its own branch, and Orion tells you when one of them needs you.
   based on the same daily usage report. Models without a price only count toward token limits.
 - **Alerts**: a tab shows a pulsing dot when an agent finishes or asks for permission, even if
   you're looking at another tab.
+- **Terminal assistant** (optional, off by default): when a command fails, `Cmd+I`
+  (`Ctrl+Shift+I` on Windows and Linux) asks a language model why and how to fix it — a local
+  Ollama model, DeepSeek or any OpenAI-compatible API. `→` types the fix on the line; it never
+  runs it. Set it up in Settings → Asistente.
 - **`Shift+Enter`** adds a new line, for multi-line prompts.
 - **Drag files or images** onto the window to type their paths.
 - **`Ctrl+click`** opens links in your browser, and paths such as `src/app.rs:42` in your editor,
@@ -181,7 +185,8 @@ switch tabs. `Cmd+1` … `Cmd+9` go to a tab.
 | `Ctrl+↑` / `Ctrl+↓` | Jump to the previous / next block |
 | `Ctrl+C` | Copy the selection or the marked block; with nothing selected, interrupt |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste |
-| `→` | Accept the suggestion (`F2` shows several in a list) |
+| `Ctrl+Shift+I` (`Cmd+I` on macOS) | After a command fails, ask the assistant why |
+| `→` | Accept the suggestion (`F2` shows several in a list); on an empty line, type the assistant's fix |
 | `Shift+Enter` | New line without running |
 | `Ctrl+click` | Open the link or path under the mouse |
 
@@ -212,6 +217,15 @@ line_height = 1.2         # 1.0 = tight lines, 1.5 = very spaced out
 name = "My agent"
 command = "my-agent"    # what gets typed into the shell to launch it
 worktree = true         # first create a git worktree in .orion/worktrees/ on a new branch (orion/my-agent-1)
+
+# The terminal assistant (Settings → Asistente).
+[assistant]
+enabled = true
+provider = "ollama"     # "ollama", or "openai" for any compatible API (DeepSeek, OpenAI, LM Studio…)
+base_url = ""           # empty with Ollama = http://localhost:11434
+model = "llama3.1:8b"
+api_key_env = ""        # the NAME of the environment variable holding the key, e.g. "DEEPSEEK_API_KEY"
+auto_suggest = false    # true = ask on every failed command, without waiting for the shortcut
 ```
 
 Blocks and folder titles work in PowerShell and zsh, and history suggestions in PowerShell.

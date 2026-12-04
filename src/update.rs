@@ -101,9 +101,9 @@ impl Updater {
 }
 
 #[cfg(windows)]
-const CURL: &str = "curl.exe";
+pub(crate) const CURL: &str = "curl.exe";
 #[cfg(not(windows))]
-const CURL: &str = "curl";
+pub(crate) const CURL: &str = "curl";
 /// Adónde tirar lo que no nos interesa guardar.
 #[cfg(windows)]
 const NULL: &str = "NUL";

@@ -12,6 +12,7 @@
 
 mod agents;
 mod app;
+mod assistant;
 mod backdrop;
 mod blocks;
 mod colors;

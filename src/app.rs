@@ -24,6 +24,7 @@ macro_rules! keys {
 }
 
 mod agentbar;
+mod assist;
 mod chrome;
 mod file_graph;
 mod graph;
@@ -43,6 +44,7 @@ mod review;
 mod session;
 mod settings;
 mod settings_agents;
+mod settings_assistant;
 mod settings_usage;
 mod sidebar;
 mod titlebar;
@@ -1908,6 +1910,7 @@ impl eframe::App for Orion {
         }
         for session in sessions {
             pending |= session.process_output_until(deadline);
+            session.update_assist(&self.settings.assistant, ctx);
             copied = session.take_copied().or(copied);
         }
         // Un programa copió algo (OSC 52, ej. "copiar respuesta" en un agente): al portapapeles.

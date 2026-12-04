@@ -1,5 +1,6 @@
 //! Configuración del usuario: leer y guardar %APPDATA%\orion\config.toml.
 
+use crate::assistant::AssistantSettings;
 use crate::backdrop::{BACKDROPS, find_backdrop};
 use crate::colors::{Overrides, THEMES, Theme, find_theme, parse_hex, to_hex};
 use crate::pty::{SHELLS, find_shell};
@@ -79,6 +80,7 @@ pub(crate) fn config_text(settings: &Settings) -> String {
     if themes_extra.is_empty() {
         themes_extra = "\n# Temas propios (Apariencia → Guardar como tema).\n# [[custom_theme]]\n# name = \"Mio\"\n# fg = \"#DCE3EE\"\n# bg = \"#121821\"\n# selection = \"#263A5C\"\n".into();
     }
+    let assistant = assistant_text(&settings.assistant);
     let mut agents = String::new();
     for agent in &settings.agents {
         let name = toml::Value::String(agent.name.clone());
@@ -192,7 +194,7 @@ family = {family}
 size = {:.1}
 # Alto de cada línea respecto de la letra: 1.0 = pegadas, 1.2 = con aire, 1.5 = muy espaciadas.
 line_height = {:.2}
-
+{assistant}
 # Agentes: cada [[agent]] aparece en la paleta ({key}+Shift+P) y en el menú de
 # "+ Nueva pestaña". Abre una pestaña en la carpeta actual y escribe `command`.
 # Con worktree = true, antes crea un git worktree en .orion/worktrees/ dentro del repo,
@@ -227,6 +229,37 @@ line_height = {:.2}
     );
     // Los precios van primero: su explicación cierra el texto de arriba.
     text + &prices + &limits + &themes_extra + &agents + &executors
+}
+
+/// La tabla [assistant] de config.toml.
+fn assistant_text(a: &AssistantSettings) -> String {
+    let base_url = toml::Value::String(a.base_url.clone());
+    let model = toml::Value::String(a.model.clone());
+    let api_key_env = toml::Value::String(a.api_key_env.clone());
+    format!(
+        r#"
+# Asistente (Configuración → Asistente): cuando un comando falla, Cmd+I (Ctrl+Shift+I en
+# Windows y Linux) le pregunta a un modelo de lenguaje por qué y cómo arreglarlo; → escribe el
+# arreglo en la línea (sin ejecutarlo). Opcional y apagado por defecto.
+# auto_suggest = true pregunta solo en cada error, sin esperar al atajo.
+# provider: "ollama" (local) u "openai" (cualquier API compatible: DeepSeek, OpenAI, LM Studio…).
+# base_url vacío con Ollama = http://localhost:11434. La clave no va aquí: api_key_env es el
+# nombre de la variable de entorno que la tiene (ej. "DEEPSEEK_API_KEY").
+# Con un proveedor remoto, el comando y el final de su salida salen de tu equipo.
+[assistant]
+enabled = {}
+provider = "{}"
+base_url = {base_url}
+model = {model}
+api_key_env = {api_key_env}
+auto_suggest = {}
+max_output_lines = {}
+"#,
+        a.enabled,
+        a.provider.key(),
+        a.auto_suggest,
+        a.max_output_lines
+    )
 }
 
 /// Guarda la configuración en config.toml (creando la carpeta si hace falta).
@@ -304,6 +337,8 @@ pub(crate) struct Settings {
     pub(crate) prices: Vec<Price>,
     #[serde(rename = "daily_limit")]
     pub(crate) daily_limits: Vec<DailyLimit>,
+    /// El asistente de la terminal ([assistant] en el archivo).
+    pub(crate) assistant: AssistantSettings,
 }
 
 #[derive(serde::Deserialize, Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -562,6 +597,7 @@ impl Default for Settings {
             executors: Vec::new(),
             prices: Vec::new(),
             daily_limits: Vec::new(),
+            assistant: AssistantSettings::default(),
         }
     }
 }
@@ -815,6 +851,7 @@ pub(crate) fn parse_settings(text: &str) -> Result<Settings, String> {
     settings.font.size = settings.font.size.clamp(6.0, 72.0);
     settings.font.line_height = settings.font.line_height.clamp(1.0, 3.0);
     settings.ui_scale = settings.ui_scale.clamp(UI_SCALE.0, UI_SCALE.1);
+    settings.assistant.max_output_lines = settings.assistant.max_output_lines.clamp(5, 400);
     settings.colors.validate()?;
     let mut tools = std::collections::HashSet::new();
     for limit in &settings.daily_limits {
@@ -1090,6 +1127,15 @@ tokens = 800000
             worktree: true,
         }];
         s.disabled_executors = vec!["codex".into(), r#"raro "id" \x"#.into()];
+        s.assistant = AssistantSettings {
+            enabled: true,
+            provider: crate::assistant::Protocol::OpenAi,
+            base_url: "https://api.deepseek.com".into(),
+            model: r#"deep "seek""#.into(),
+            api_key_env: "DEEPSEEK_API_KEY".into(),
+            auto_suggest: true,
+            max_output_lines: 25,
+        };
         s.simple_executor = "codex".into();
         s.complex_executor = String::new(); // «lo elige el planificador» también se guarda
         s.executors = vec![Executor {

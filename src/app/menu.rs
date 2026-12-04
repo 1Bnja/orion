@@ -29,6 +29,8 @@ pub(crate) struct SettingsMenu {
     pub(crate) section: Section,
     /// Estado de la sección Agentes (formulario y modelos de Ollama).
     pub(super) agents: super::settings_agents::AgentsPanel,
+    /// Estado de la sección Asistente (modelos de Ollama y la prueba).
+    pub(super) assistant: super::settings_assistant::AssistantPanel,
     pub(super) usage: super::settings_usage::DailyLimitsEditor,
     /// Name typed in "Guardar como tema".
     pub(crate) theme_name: String,

@@ -1036,6 +1036,25 @@ impl Session {
                 let row = cursor.point.line.0 + offset as i32;
                 // Si scrolleaste hacia arriba (#12), el cursor puede quedar fuera de la vista.
                 let in_view = (0..self.grid.1 as i32).contains(&row);
+                // El asistente: el comando sugerido en gris desde el cursor, como si ya estuviera
+                // escrito (va antes que el cursor: el bloque tapa su primera letra, como en fish),
+                // y al lado del prompt, una tarjeta con la explicación y los botones.
+                if in_view {
+                    let x = rect.min.x + cursor.point.column.0 as f32 * cell.x;
+                    let cursor_cell =
+                        egui::Rect::from_min_size(egui::pos2(x, tops[row as usize]), cell);
+                    if let Some(command) = self.ghost_command() {
+                        let pos = cursor_cell.min + egui::vec2(0.0, text_dy);
+                        painter.with_clip_rect(rect).text(
+                            pos,
+                            egui::Align2::LEFT_TOP,
+                            command,
+                            font.clone(),
+                            theme().muted(),
+                        );
+                    }
+                    self.draw_assist_card(ui, cursor_cell, rect);
+                }
                 if shape != CursorShape::Hidden && in_view && cursor_on(blinking, since) {
                     let x = rect.min.x + cursor.point.column.0 as f32 * cell.x;
                     let min = egui::pos2(x, tops[row as usize]);

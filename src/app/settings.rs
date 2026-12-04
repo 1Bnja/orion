@@ -4,7 +4,7 @@ use super::MAC;
 use super::Orion;
 use super::chrome::{Icon, RADIUS, draw_icon, icon_button, medium};
 use super::menu::{self, SettingsMenu, color_table};
-use super::{settings_agents, settings_usage};
+use super::{settings_agents, settings_assistant, settings_usage};
 use crate::backdrop::BACKDROPS;
 use crate::colors::{THEMES, theme};
 use crate::config::{Settings, config_path};
@@ -25,18 +25,20 @@ pub(crate) enum Section {
     Fuente,
     Terminal,
     Agentes,
+    Asistente,
     Consumo,
     Avanzado,
 }
 
 impl Section {
     /// Todas, en el orden en que se muestran.
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Apariencia,
         Self::Colores,
         Self::Fuente,
         Self::Terminal,
         Self::Agentes,
+        Self::Asistente,
         Self::Consumo,
         Self::Avanzado,
     ];
@@ -49,6 +51,7 @@ impl Section {
             Self::Fuente => "Fuente",
             Self::Terminal => "Terminal",
             Self::Agentes => "Agentes",
+            Self::Asistente => "Asistente",
             Self::Consumo => "Consumo",
             Self::Avanzado => "Avanzado",
         }
@@ -62,6 +65,8 @@ impl Section {
             Self::Terminal => Icon::Terminal,
             // Columnas: varios agentes trabajando en paralelo.
             Self::Agentes => Icon::Split,
+            // El prompt: el asistente sugiere ahí.
+            Self::Asistente => Icon::Palette,
             Self::Consumo => Icon::ChartBar,
             Self::Avanzado => Icon::Advanced,
         }
@@ -104,6 +109,16 @@ impl Section {
                 "opencode",
                 "deepseek",
                 "modelo",
+            ],
+            Self::Asistente => &[
+                "asistente",
+                "ia",
+                "llm",
+                "sugerencia",
+                "sugerir",
+                "error",
+                "api",
+                "clave",
             ],
             Self::Consumo => &[
                 "tope",
@@ -599,6 +614,7 @@ fn section_content(
                 );
             }
             Section::Agentes => settings_agents::section(ui, new, &mut menu.agents),
+            Section::Asistente => settings_assistant::section(ui, new, &mut menu.assistant),
             Section::Consumo => settings_usage::section(ui, &mut new.daily_limits, &mut menu.usage),
             Section::Avanzado => {
                 let active = format!("En uso: {}. Se aplica al reiniciar.", renderer::describe());
