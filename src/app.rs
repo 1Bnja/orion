@@ -791,7 +791,8 @@ impl Orion {
         order[(at + by).rem_euclid(order.len() as isize) as usize]
     }
 
-    /// El tema que sigue al actual (botón de la barra y menú de Mac).
+    /// El tema que sigue al actual (menú de Mac).
+    #[cfg(target_os = "macos")]
     fn next_theme(&self) -> usize {
         let current = crate::colors::find_theme(&self.settings.theme).unwrap_or(0);
         (current + 1) % crate::colors::THEMES.len()

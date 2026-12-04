@@ -90,7 +90,8 @@ impl Orion {
                     theme().fg,
                 );
 
-                // Right: Orion's buttons (before the window buttons on Windows).
+                // Right: Orion's buttons (before the window buttons on Windows). The theme is
+                // changed from the palette, not from here.
                 let buttons = [
                     (
                         Icon::Sidebar,
@@ -101,11 +102,6 @@ impl Orion {
                         Icon::Split,
                         keys!("Dividir a la derecha   ", "+Shift+D", ""),
                         Action::Split(true),
-                    ),
-                    (
-                        Icon::Theme,
-                        "Siguiente tema",
-                        Action::Theme(self.next_theme()),
                     ),
                     (
                         Icon::Palette,
