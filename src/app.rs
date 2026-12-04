@@ -942,7 +942,8 @@ impl Orion {
             .as_deref()
             .and_then(|d| crate::agents::repo_root(d).ok());
         // El worktree se crea en un hilo (`git worktree add` y copiar lo de `.worktreeinclude`
-        // tardan): la pestaña se abre ya en el repo y el agente se escribe cuando esté listo.
+        // tardan): la pestaña se abre ya en el repo y, cuando esté listo, `finish_worktrees` le
+        // pone una shell en el worktree y lanza el agente.
         let pending = match (worktree, &cwd, &repo) {
             (false, ..) => None,
             (true, Some(cwd), Some(_)) => {
@@ -1005,7 +1006,7 @@ impl Orion {
 
     /// Los worktrees que terminaron de crearse: su pestaña entra y lanza el agente. Si falló, la
     /// pestaña queda como una terminal en el repo y se avisa.
-    fn finish_worktrees(&mut self) {
+    fn finish_worktrees(&mut self, ctx: &egui::Context) {
         let mut i = 0;
         while i < self.worktree_jobs.len() {
             let result = match self.worktree_jobs[i].rx.try_recv() {
@@ -1032,12 +1033,18 @@ impl Orion {
             let Some(session) = tab.panes_mut().and_then(|p| p.get_mut(job.pane)) else {
                 continue;
             };
+            // Una shell nueva que arranca ya en el worktree, como la de un agente sin worktree: un
+            // `cd` escrito a una shell que todavía carga su perfil se puede perder (en zsh, lo que
+            // pregunta compinit o un tema se come la línea) y el agente quedaba en el home (#122).
+            if let Err(e) = session.restart_in(ctx, &path) {
+                self.show_toast(format!("No pude abrir la terminal en el worktree: {e}"));
+                continue;
+            }
             let shell = &crate::pty::SHELLS[session.kind];
-            let input = crate::agents::launch_input(shell, Some(&path), &job.command);
-            session.write(input.as_bytes());
+            session.write(crate::agents::launch_input(shell, None, &job.command).as_bytes());
             let agent = !job.command.is_empty();
             if agent {
-                session.agent = Some(AgentWatch::new(1)); // antes va el `cd`
+                session.agent = Some(AgentWatch::new(0));
             }
             tab.agent = agent.then_some(job.name);
             tab.agent_command = agent.then_some(job.command);
@@ -2643,7 +2650,7 @@ impl eframe::App for Orion {
             self.launch_plan(&ctx, k, subtasks);
         }
         self.advance_plan(&ctx);
-        self.finish_worktrees();
+        self.finish_worktrees(&ctx);
         if let Some((dir, choices, worktree)) = self.project_window(&ctx) {
             for choice in choices {
                 self.launch_project(&ctx, dir.clone(), choice, worktree);

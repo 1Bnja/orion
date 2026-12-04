@@ -192,6 +192,21 @@ impl super::panes::Leaf for Session {
 }
 
 impl Session {
+    /// Cambia la shell por una nueva, de la misma clase y tamaño, que arranca en `dir`. El panel
+    /// sigue siendo el mismo (mismo `id`); la shell de antes se cierra.
+    pub(super) fn restart_in(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+    ) -> Result<(), Error> {
+        let mut fresh = Self::new_in(ctx, self.grid, self.kind, Some(dir))?;
+        fresh.id = self.id;
+        fresh.cwd = Some(dir.to_path_buf());
+        let _ = self.shell.child.kill();
+        *self = fresh;
+        Ok(())
+    }
+
     /// Lanza la shell `kind` (índice en `SHELLS`) del tamaño `grid`, en `cwd` (None = la carpeta de
     /// Orion), sin escribirle un `cd` que quede a la vista.
     /// PowerShell arranca con la integración de Orion: marca cada prompt y comando con OSC 133.
@@ -644,6 +659,40 @@ mod tests {
         }
         let _ = session.shell.child.kill();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Con varios agentes, cada pestaña abre en el repo y, cuando su worktree está listo, cambia
+    /// de shell: la nueva ya arranca en el worktree y el agente corre ahí, sin `cd` escrito (#122).
+    #[test]
+    fn a_tab_moves_to_its_worktree_with_a_fresh_shell() {
+        let repo = std::env::temp_dir().join(format!("orion worktree {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| crate::agents::git(&repo, args).unwrap();
+        git(&["init", "-q"]);
+        let who = ["-c", "user.name=orion", "-c", "user.email=orion@test"];
+        git(&[&who[..], &["commit", "-q", "--allow-empty", "-m", "x"]].concat());
+        let ctx = egui::Context::default();
+        let kind = crate::pty::usable_shell(0);
+        let mut session = Session::new_in(&ctx, (80, 24), kind, Some(&repo)).unwrap();
+        let id = session.id;
+        let tree = crate::agents::create_worktree(&repo, "Claude Code", None).unwrap();
+        session.restart_in(&ctx, &tree).unwrap();
+        assert_eq!(session.id, id, "el panel es el mismo");
+        let shell = &crate::pty::SHELLS[kind];
+        let command = "'ok' | Set-Content listo.txt";
+        session.write(crate::agents::launch_input(shell, None, command).as_bytes());
+        let start = Instant::now();
+        while !tree.join("listo.txt").exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "no corrió en {tree:?}"
+            );
+            session.process_output();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = session.shell.child.kill();
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     /// Un agente se escribe apenas se abre la pestaña, antes del primer prompt: no se pierde,
