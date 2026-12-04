@@ -4,7 +4,9 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ["site/**", ".github/workflows/pages.yml"] # la landing tiene su workflow (pages.yml)
   pull_request:
+    paths-ignore: ["site/**", ".github/workflows/pages.yml"]
 
 # Si llega un push nuevo mientras corre uno anterior de la misma rama, cancela el viejo.
 concurrency:

@@ -52,6 +52,8 @@ tocarlo, es la documentación real.
 - **Lo demás**: [`update.rs`](src/update.rs) (actualizador), [`scripts/`](scripts) (los paquetes
   de cada sistema), [`docs/agent-providers.md`](docs/agent-providers.md) (los CLIs y de dónde
   salen sus comandos), [`assets/`](assets).
+- **La landing**: [`site/`](site), en Astro (`npm run dev` adentro). Se publica en GitHub Pages
+  con `.github/workflows/pages.yml`; la CI de Rust la ignora.
 
 ### Mapa de archivos
 
