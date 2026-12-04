@@ -103,11 +103,6 @@ impl Orion {
                         Action::Split(true),
                     ),
                     (
-                        Icon::Theme,
-                        "Siguiente tema",
-                        Action::Theme(self.next_theme()),
-                    ),
-                    (
                         Icon::Palette,
                         keys!("Paleta de comandos   ", "+Shift+P", ""),
                         Action::Palette,
