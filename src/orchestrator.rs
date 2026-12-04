@@ -30,72 +30,130 @@ const CLAUDE: [(&str, &str); 3] = [
 ];
 
 /// Quién puede armar el plan. La ventana ofrece solo los que tienen `binary` instalado.
+#[derive(Clone, Debug)]
 pub(crate) struct PlannerCli {
-    /// Para Claude, el modelo que se pasa a `--model`.
-    pub(crate) id: &'static str,
-    pub(crate) name: &'static str,
+    /// Lo que se guarda como elección: no cambia aunque cambie el orden de la lista.
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// El CLI al que pertenece, para agrupar los modelos en la ventana.
+    pub(crate) group: &'static str,
     pub(crate) binary: &'static str,
-    pub(crate) about: &'static str,
+    pub(crate) about: String,
+    /// Lo que se pasa a `--model`/`-m`; None = el que tenga configurado el CLI.
+    pub(crate) model: Option<String>,
 }
 
-// ponytail: los que no son Claude usan el modelo configurado en su propio CLI; agregar un `-m` por
-// modelo cuando alguien lo pida.
-pub(crate) const PLANNERS: [PlannerCli; 8] = [
-    PlannerCli {
-        id: "claude-opus-5-5",
-        name: "Opus 5.5",
-        binary: "claude",
-        about: "Recomendado. El mejor reparto en tareas grandes o con partes que dependen entre sí.",
-    },
-    PlannerCli {
-        id: "claude-sonnet-5-5",
-        name: "Sonnet 5.5",
-        binary: "claude",
-        about: "Más rápido y consume menos. Ideal para tareas acotadas.",
-    },
-    PlannerCli {
-        id: "claude-haiku-5-5",
-        name: "Haiku 5.5",
-        binary: "claude",
-        about: "El más económico. Úsalo cuando el reparto es evidente.",
-    },
-    PlannerCli {
-        id: "claude-fable-5-2",
-        name: "Fable 5.2",
-        binary: "claude",
-        about: "El más potente, para tareas muy complejas. Puede no estar incluido en tu plan.",
-    },
-    PlannerCli {
-        id: "gemini",
-        name: "Gemini",
-        binary: "gemini",
-        about: "Gemini CLI con tu cuenta de Google y el modelo que tenga configurado (modo plan: solo lectura).",
-    },
-    PlannerCli {
-        id: "codex",
-        name: "Codex",
-        binary: "codex",
-        about: "Codex de OpenAI con tu cuenta y el modelo que tenga configurado (sandbox de solo lectura).",
-    },
-    PlannerCli {
-        id: "qwen",
-        name: "Qwen",
-        binary: "qwen",
-        about: "Qwen Code con el modelo que tenga configurado (modo plan: solo lectura).",
-    },
-    PlannerCli {
-        id: "antigravity",
-        name: "Antigravity",
-        binary: "agy",
-        about: "Antigravity CLI de Google con el modelo que tenga configurado (modo plan: solo lectura).",
-    },
-];
+impl PlannerCli {
+    fn new(
+        id: &str,
+        name: &str,
+        group: &'static str,
+        binary: &'static str,
+        about: &str,
+        model: Option<&str>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            group,
+            binary,
+            about: about.into(),
+            model: model.map(Into::into),
+        }
+    }
+}
 
-/// Los planificadores con su programa instalado, como índices en `PLANNERS`.
+/// Todos los planificadores: los de Claude, los otros CLIs con su modelo configurado y, después de
+/// Codex, uno por cada modelo que Codex ofrece. Se arma una vez por sesión de Orion: la ventana
+/// guarda la posición del elegido, así que la lista no puede cambiar mientras está abierta.
+pub(crate) fn all_planners() -> &'static [PlannerCli] {
+    static ALL: std::sync::OnceLock<Vec<PlannerCli>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| build_planners(&crate::cli_models::codex_models()))
+}
+
+fn build_planners(codex: &[crate::cli_models::CliModel]) -> Vec<PlannerCli> {
+    let claude = |id: &str, name: &str, about: &str| {
+        PlannerCli::new(id, name, "Claude Code", "claude", about, Some(id))
+    };
+    let mut all = vec![
+        claude(
+            "claude-opus-5-5",
+            "Opus 5.5",
+            "Recomendado. El mejor reparto en tareas grandes o con partes que dependen entre sí.",
+        ),
+        claude(
+            "claude-sonnet-5-5",
+            "Sonnet 5.5",
+            "Más rápido y consume menos. Ideal para tareas acotadas.",
+        ),
+        claude(
+            "claude-haiku-5-5",
+            "Haiku 5.5",
+            "El más económico. Úsalo cuando el reparto es evidente.",
+        ),
+        claude(
+            "claude-fable-5-2",
+            "Fable 5.2",
+            "El más potente, para tareas muy complejas. Puede no estar incluido en tu plan.",
+        ),
+        PlannerCli::new(
+            "codex",
+            "Codex",
+            "Codex",
+            "codex",
+            "Codex de OpenAI con tu cuenta y el modelo de su config.toml (sandbox de solo lectura).",
+            None,
+        ),
+    ];
+    for model in codex {
+        let about = match model.about.as_str() {
+            "" => "Codex de OpenAI con este modelo (sandbox de solo lectura).".to_string(),
+            about => format!("{about} Con Codex, en sandbox de solo lectura."),
+        };
+        all.push(PlannerCli {
+            id: crate::cli_models::codex_executor_id(model),
+            name: model.name.clone(),
+            group: "Codex",
+            binary: "codex",
+            about,
+            model: Some(model.slug.clone()),
+        });
+    }
+    all.extend([
+        PlannerCli::new(
+            "gemini",
+            "Gemini",
+            "Gemini CLI",
+            "gemini",
+            "Gemini CLI con tu cuenta de Google y el modelo que tenga configurado (modo plan: solo lectura).",
+            None,
+        ),
+        PlannerCli::new(
+            "qwen",
+            "Qwen",
+            "Qwen Code",
+            "qwen",
+            "Qwen Code con el modelo que tenga configurado (modo plan: solo lectura).",
+            None,
+        ),
+        PlannerCli::new(
+            "antigravity",
+            "Antigravity",
+            "Antigravity CLI",
+            "agy",
+            "Antigravity CLI de Google con el modelo que tenga configurado (modo plan: solo lectura).",
+            None,
+        ),
+    ]);
+    all
+}
+
+/// Los planificadores con su programa instalado, como índices en `all_planners()`.
 pub(crate) fn planners() -> Vec<usize> {
     use crate::agents::{Located, locate};
-    (0..PLANNERS.len())
-        .filter(|&i| matches!(locate(PLANNERS[i].binary), Some(Located::Ready(_))))
+    let all = all_planners();
+    (0..all.len())
+        .filter(|&i| matches!(locate(all[i].binary), Some(Located::Ready(_))))
         .collect()
 }
 
@@ -120,6 +178,27 @@ pub(crate) fn catalog(settings: &Settings) -> Vec<Executor> {
 /// Precedencia: Claude < providers < perfiles < executors; dentro de cada capa gana el último.
 /// `Detected` identifica los providers conocidos, aunque su binario todavía no esté instalado.
 pub(crate) fn catalog_with_sources(settings: &Settings) -> Vec<(Executor, ExecutorSource)> {
+    catalog_from(settings, &detected_codex_models())
+}
+
+/// Los modelos de Codex que entran al catálogo. En las pruebas, ninguno: así no dependen de lo
+/// que tenga instalado la máquina donde corren (las de los modelos usan `catalog_from`).
+fn detected_codex_models() -> Vec<crate::cli_models::CliModel> {
+    if cfg!(test) {
+        Vec::new()
+    } else {
+        crate::cli_models::codex_models()
+    }
+}
+
+/// `catalog_with_sources` con los modelos de Codex a la vista. Claude Code no entra como agente
+/// detectado: sus modelos ya están, y uno más «con el modelo por defecto» sobraría. Codex, con su
+/// lista de modelos, entra con uno por modelo en vez del genérico; sin lista, como `codex`.
+/// Apagar `codex` apaga también sus modelos; cada modelo se puede apagar por su id.
+fn catalog_from(
+    settings: &Settings,
+    codex: &[crate::cli_models::CliModel],
+) -> Vec<(Executor, ExecutorSource)> {
     let mut all: Vec<_> = CLAUDE
         .iter()
         .map(|(id, use_for)| {
@@ -139,10 +218,25 @@ pub(crate) fn catalog_with_sources(settings: &Settings) -> Vec<(Executor, Execut
             None => all.push((executor, source)),
         };
     if settings.auto_executors {
+        let off = |id: &str| settings.disabled_executors.iter().any(|d| d == id);
         for provider in PROVIDERS {
             let id = slug(provider.name);
+            if provider.command == "claude" {
+                continue;
+            }
+            if provider.command == "codex" && !codex.is_empty() {
+                if !off(&id) {
+                    for model in codex {
+                        let executor = crate::cli_models::codex_executor(model);
+                        if !off(&executor.id) {
+                            insert(executor, ExecutorSource::Detected);
+                        }
+                    }
+                }
+                continue;
+            }
             if let Some(command) = provider.executor
-                && !settings.disabled_executors.contains(&id)
+                && !off(&id)
             {
                 insert(
                     Executor {
@@ -379,7 +473,7 @@ pub(crate) fn plan(
     catalog: &[Executor],
 ) -> Result<(Vec<Subtask>, Vec<String>), String> {
     let executors = installed(catalog);
-    let (schema, name) = (schema(&executors), planner_cli.name);
+    let (schema, name) = (schema(&executors), planner_cli.name.as_str());
     // Claude y Antigravity hacen cumplir el esquema y lo devuelven en `structured_output`.
     let enforced = matches!(planner_cli.binary, "claude" | "agy");
     let map = crate::project_map::find(dir);
@@ -390,29 +484,7 @@ pub(crate) fn plan(
         (!enforced).then_some(schema.as_str()),
     );
     let mut cmd = program(planner_cli)?;
-    match planner_cli.binary {
-        "claude" => cmd
-            .args(["-p", "--model", planner_cli.id, "--output-format", "json"])
-            .args(["--json-schema", &schema])
-            // Solo leer. Y sin MCP ni skills: cargarlos multiplica el contexto (y lo que cuesta) sin ayudar a planificar.
-            .args(["--tools", "Read,Glob,Grep", "--strict-mcp-config"])
-            .args(["--disable-slash-commands", "--no-session-persistence"]),
-        // `-` = el prompt llega por stdin; la respuesta final sale por stdout y el progreso por stderr.
-        "codex" => cmd.args(["exec", "--sandbox", "read-only", "-"]),
-        // agy no documenta leer el prompt por stdin: va como argumento. Es un binario nativo, sin
-        // shim .cmd, así que las comillas no pasan por cmd.
-        "agy" => cmd
-            .args(["--mode", "plan", "--output-format", "json"])
-            .args([
-                "--json-schema",
-                &schema,
-                "--disable-slash-commands",
-                "-p",
-                &prompt,
-            ]),
-        // Gemini y Qwen (su fork): `-p` es headless y se suma a lo que llega por stdin.
-        _ => cmd.args(["--approval-mode", "plan", "-p", "Responde"]),
-    };
+    cmd.args(planner_args(planner_cli, &schema, &prompt));
     let by_stdin = planner_cli.binary != "agy";
     let mut child = cmd
         .current_dir(dir)
@@ -458,6 +530,54 @@ pub(crate) fn plan(
         parse_text_plan(&stdout, &executors, name)
     };
     subtasks.map(|subtasks| (subtasks, offered))
+}
+
+/// Los argumentos del planificador, sin el programa. Salvo en Antigravity, el prompt llega por stdin.
+fn planner_args(p: &PlannerCli, schema: &str, prompt: &str) -> Vec<String> {
+    let model = p.model.as_deref();
+    let args: Vec<&str> = match p.binary {
+        "claude" => {
+            let mut args = vec!["-p", "--model", model.unwrap_or("opus")];
+            args.extend(["--output-format", "json", "--json-schema", schema]);
+            // Solo leer. Y sin MCP ni skills: cargarlos multiplica el contexto (y lo que cuesta)
+            // sin ayudar a planificar.
+            args.extend(["--tools", "Read,Glob,Grep", "--strict-mcp-config"]);
+            args.extend(["--disable-slash-commands", "--no-session-persistence"]);
+            args
+        }
+        // `-` = el prompt llega por stdin; la respuesta final sale por stdout y el progreso por stderr.
+        "codex" => {
+            let mut args = vec!["exec"];
+            if let Some(model) = model {
+                args.extend(["-m", model]);
+            }
+            args.extend(["--sandbox", "read-only", "-"]);
+            args
+        }
+        // agy no documenta leer el prompt por stdin: va como argumento. Es un binario nativo, sin
+        // shim .cmd, así que las comillas no pasan por cmd.
+        "agy" => vec![
+            "--mode",
+            "plan",
+            "--output-format",
+            "json",
+            "--json-schema",
+            schema,
+            "--disable-slash-commands",
+            "-p",
+            prompt,
+        ],
+        // Gemini y Qwen (su fork): `-p` es headless y se suma a lo que llega por stdin.
+        _ => {
+            let mut args = Vec::new();
+            if let Some(model) = model {
+                args.extend(["-m", model]);
+            }
+            args.extend(["--approval-mode", "plan", "-p", "Responde"]);
+            args
+        }
+    };
+    args.into_iter().map(String::from).collect()
 }
 
 /// Lee lo que imprime `claude -p` o `agy -p` con `--output-format json`: el plan viene en
@@ -1072,8 +1192,101 @@ pub(crate) fn agent_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli_models::CliModel;
     use crate::config::Agent;
     use crate::pty::SHELLS;
+
+    fn codex_model(slug: &str, name: &str) -> CliModel {
+        CliModel {
+            slug: slug.into(),
+            name: name.into(),
+            about: String::new(),
+        }
+    }
+
+    #[test]
+    fn each_codex_model_is_a_planner_after_the_configured_one() {
+        let models = [
+            codex_model("gpt-a", "GPT-A"),
+            codex_model("gpt-b.1", "GPT-B"),
+        ];
+        let all = build_planners(&models);
+        let codex: Vec<_> = all.iter().filter(|p| p.group == "Codex").collect();
+        let ids: Vec<_> = codex.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["codex", "codex-gpt-a", "codex-gpt-b-1"]);
+        assert_eq!(codex[0].model, None);
+        assert_eq!(codex[2].model.as_deref(), Some("gpt-b.1"));
+        assert_eq!(codex[2].name, "GPT-B");
+        // Los ids no se repiten: son lo que se guarda como elección.
+        let unique: std::collections::HashSet<_> = all.iter().map(|p| &p.id).collect();
+        assert_eq!(unique.len(), all.len());
+        // Sin caché de Codex queda la lista de siempre, con Opus primero.
+        let plain = build_planners(&[]);
+        assert_eq!(plain[0].id, "claude-opus-5-5");
+        assert_eq!(plain.iter().filter(|p| p.binary == "codex").count(), 1);
+    }
+
+    #[test]
+    fn the_team_lists_models_instead_of_the_generic_agents() {
+        let models = [codex_model("gpt-a", "GPT-A"), codex_model("gpt-b", "GPT-B")];
+        let ids = |settings: &Settings, models: &[CliModel]| -> Vec<String> {
+            catalog_from(settings, models)
+                .into_iter()
+                .map(|(e, _)| e.id)
+                .collect()
+        };
+        let all = ids(&Settings::default(), &models);
+        // Claude: sus modelos, sin un «Claude Code» con el modelo por defecto.
+        assert!(!all.iter().any(|id| id == "claude-code"));
+        assert!(CLAUDE.iter().all(|(id, _)| all.iter().any(|a| a == id)));
+        // Codex: un ejecutor por modelo, y ya no el genérico.
+        assert!(all.iter().any(|id| id == "codex-gpt-a"));
+        assert!(all.iter().any(|id| id == "codex-gpt-b"));
+        assert!(!all.iter().any(|id| id == "codex"));
+        // Sin lista de modelos, Codex sigue como siempre.
+        assert!(
+            ids(&Settings::default(), &[])
+                .iter()
+                .any(|id| id == "codex")
+        );
+
+        // Se apaga uno solo, o todos con el id de Codex.
+        let mut settings = Settings {
+            disabled_executors: vec!["codex-gpt-a".into()],
+            ..Settings::default()
+        };
+        let some = ids(&settings, &models);
+        assert!(!some.iter().any(|id| id == "codex-gpt-a"));
+        assert!(some.iter().any(|id| id == "codex-gpt-b"));
+        settings.disabled_executors = vec!["codex".into()];
+        assert!(
+            !ids(&settings, &models)
+                .iter()
+                .any(|id| id.starts_with("codex"))
+        );
+    }
+
+    #[test]
+    fn the_planner_passes_its_model_to_the_cli() {
+        let all = build_planners(&[codex_model("gpt-a", "GPT-A")]);
+        let args = |id: &str| planner_args(all.iter().find(|p| p.id == id).unwrap(), "{}", "P");
+        assert_eq!(args("codex"), ["exec", "--sandbox", "read-only", "-"]);
+        assert_eq!(
+            args("codex-gpt-a"),
+            ["exec", "-m", "gpt-a", "--sandbox", "read-only", "-"]
+        );
+        assert_eq!(
+            args("claude-haiku-5-5")[..3],
+            ["-p", "--model", "claude-haiku-5-5"]
+        );
+        assert_eq!(
+            args("gemini"),
+            ["--approval-mode", "plan", "-p", "Responde"]
+        );
+        // El prompt solo va como argumento en Antigravity.
+        assert_eq!(args("antigravity").last().map(String::as_str), Some("P"));
+        assert!(!args("codex-gpt-a").contains(&"P".to_string()));
+    }
 
     /// Las pruebas del planificador también cubren el catálogo anterior, sin autodetección.
     fn legacy_catalog(extra: &[Executor]) -> Vec<Executor> {
@@ -1099,13 +1312,16 @@ mod tests {
     fn providers_with_interactive_templates_are_automatic_executors() {
         let settings = Settings::default();
         let all = catalog_with_sources(&settings);
+        // Claude Code no se suma: ya están sus modelos.
+        let detected = |p: &&crate::agents::Provider| p.executor.is_some() && p.command != "claude";
         assert_eq!(
             all.len(),
-            CLAUDE.len() + PROVIDERS.iter().filter(|p| p.executor.is_some()).count()
+            CLAUDE.len() + PROVIDERS.iter().filter(detected).count()
         );
         for provider in PROVIDERS {
             let entry = all.iter().find(|(e, _)| e.id == slug(provider.name));
             match provider.executor {
+                _ if provider.command == "claude" => assert!(entry.is_none()),
                 Some(command) => {
                     let (executor, source) = entry.unwrap();
                     assert_eq!(executor.command, command);
@@ -1868,9 +2084,9 @@ fn real_plan() {
     let (plan, offered) = plan(
         "Agrega un comentario de una línea arriba de fn main en src/main.rs",
         &dir,
-        (PLANNERS.iter())
+        (all_planners().iter())
             .find(|p| std::env::var("ORION_PLANNER").is_ok_and(|id| id == p.id))
-            .unwrap_or(&PLANNERS[0]),
+            .unwrap_or(&all_planners()[0]),
         &Planner::default(),
         &catalog(&Settings::default()),
     )

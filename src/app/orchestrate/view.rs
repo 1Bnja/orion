@@ -13,7 +13,7 @@ use crate::colors::theme;
 use crate::config::{Executor, Price};
 use crate::file_graph::FileGraph;
 use crate::orchestrator::{
-    INSTRUCTIONS_FILE, MAX_SUBTASKS, PLANNERS, Subtask, can_wait_for, clashes, launch_blocker,
+    INSTRUCTIONS_FILE, MAX_SUBTASKS, Subtask, all_planners, can_wait_for, clashes, launch_blocker,
     project_instructions, toggle_dependency,
 };
 use crate::usage::{self, Report};
@@ -25,6 +25,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 pub(super) const WIDTH: f32 = 720.0;
+/// La distancia del panel al borde de arriba, como fracción del alto (y la misma abajo).
+pub(super) const TOP: f32 = 0.045;
 /// Cada cuánto se repinta mientras algo gira: la ventana entera, así que no al máximo.
 const SPINNER_FRAME: std::time::Duration = super::super::agentbar::FRAME;
 /// Una vuelta del destello que recorre el título de una subtarea en marcha.
@@ -112,10 +114,16 @@ const EXAMPLES: [(&str, &str); 4] = [
 
 /// "claude-opus-5-5" → "Opus 5.5"; un agente del catálogo, su nombre ("claude-code" → "Claude
 /// Code", que si no quedaba en "Code"); los demás, su id.
-pub(super) fn display_name(id: &str) -> String {
+pub(in crate::app) fn display_name(id: &str) -> String {
     let mut agents = crate::agents::PROVIDERS.iter();
     if let Some(agent) = agents.find(|p| crate::agents::slug(p.name) == id) {
         return agent.name.to_string();
+    }
+    if id.starts_with("codex-")
+        && let Some(model) = (crate::cli_models::codex_models().into_iter())
+            .find(|m| crate::cli_models::codex_executor_id(m) == id)
+    {
+        return model.name;
     }
     let Some(rest) = id.strip_prefix("claude-") else {
         return id.to_string();
@@ -130,6 +138,121 @@ pub(super) fn display_name(id: &str) -> String {
         name = format!("{name} {}", version.join("."));
     }
     name
+}
+
+/// El CLI de un ejecutor, para agrupar el equipo: los modelos de Claude bajo «Claude Code», los de
+/// Codex bajo «Codex», los de Ollama juntos, los demás CLIs conocidos (un modelo cada uno) bajo
+/// «Otros» y lo que agregaste tú, aparte.
+pub(in crate::app) fn member_group(id: &str) -> String {
+    let provider = || (crate::agents::PROVIDERS.iter()).any(|p| crate::agents::slug(p.name) == id);
+    if id.starts_with("claude-") {
+        "Claude Code".into()
+    } else if id == "codex" || id.starts_with("codex-") {
+        "Codex".into()
+    } else if id.starts_with("ollama-") {
+        "Ollama".into()
+    } else if provider() {
+        "Otros".into()
+    } else {
+        "Tus agentes".into()
+    }
+}
+
+/// El nombre de un ejecutor dentro de su grupo: el que no fija modelo, al lado de sus modelos, es
+/// «Predeterminado» (usa el modelo de la config del CLI).
+fn member_label(id: &str, group_size: usize) -> String {
+    match id {
+        "codex" if group_size > 1 => "Predeterminado".into(),
+        _ => display_name(id),
+    }
+}
+
+/// Un chip de una fila del planificador o del equipo.
+struct Chip {
+    text: String,
+    on: bool,
+    /// Con marca (se prende y apaga) o sin ella (se elige uno).
+    check: bool,
+    tip: Option<String>,
+}
+
+/// Una fila con el nombre del grupo a la izquierda y sus chips a la derecha, todos de `width` y en
+/// columnas: con el mismo ancho en todas las filas, las columnas se alinean entre grupos.
+/// Devuelve el índice del chip tocado.
+fn chip_grid(ui: &mut Ui, label: &str, chips: &[Chip], width: f32) -> Option<usize> {
+    let mut clicked = None;
+    ui.horizontal_top(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(GROUP_LABEL, 26.0), Sense::hover());
+        ui.painter().text(
+            pos2(rect.min.x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(11.5),
+            faint_text(),
+        );
+        let columns = grid_columns(ui.available_width(), width);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = vec2(CHIP_GAP, CHIP_GAP);
+            for (row, chunk) in chips.chunks(columns).enumerate() {
+                ui.horizontal(|ui| {
+                    for (i, chip) in chunk.iter().enumerate() {
+                        let response = overlay::chip_sized(
+                            ui,
+                            &chip.text,
+                            chip.on,
+                            true,
+                            chip.check,
+                            Some(width),
+                        );
+                        let response = match &chip.tip {
+                            Some(tip) => response.on_hover_text(tip),
+                            None => response,
+                        };
+                        if response.clicked() {
+                            clicked = Some(row * columns + i);
+                        }
+                    }
+                });
+            }
+        });
+    });
+    clicked
+}
+
+/// Cuántos chips de `width` caben en `available`, con su separación. Al menos uno.
+fn grid_columns(available: f32, width: f32) -> usize {
+    (((available + CHIP_GAP) / (width + CHIP_GAP)).floor() as usize).max(1)
+}
+
+/// El ancho común de los chips: el del texto más largo, para que ninguno se corte.
+fn grid_width(ui: &Ui, chips: &[(&str, bool)]) -> f32 {
+    chips
+        .iter()
+        .map(|(text, check)| overlay::chip_width(ui, text, *check))
+        .fold(0.0, f32::max)
+}
+
+/// El ancho de la columna con el nombre del grupo en las filas de chips.
+const GROUP_LABEL: f32 = 92.0;
+const CHIP_GAP: f32 = 8.0;
+
+/// El equipo agrupado por CLI, siempre en el mismo orden. Dentro de Codex, el que usa el modelo de
+/// su config va primero, como en el planificador.
+fn team_groups(team: &[Member]) -> Vec<(String, Vec<&Member>)> {
+    const ORDER: [&str; 5] = ["Claude Code", "Codex", "Otros", "Ollama", "Tus agentes"];
+    let mut groups: Vec<(String, Vec<&Member>)> = Vec::new();
+    for member in team {
+        let group = member_group(&member.0.id);
+        match groups.iter_mut().find(|(g, _)| *g == group) {
+            Some((_, members)) => members.push(member),
+            None => groups.push((group, vec![member])),
+        }
+    }
+    groups.sort_by_key(|(g, _)| ORDER.iter().position(|o| o == g).unwrap_or(ORDER.len()));
+    for (_, members) in &mut groups {
+        members.sort_by_key(|m| m.0.id != "codex");
+    }
+    groups
 }
 
 /// La ronda (desde 1) en la que arranca cada subtarea: una después de las que necesita.
@@ -164,9 +287,17 @@ pub(super) fn panel(
     stepper(ui, current);
     overlay::divider(ui);
 
-    // Con escala de UI alta (hasta 300 %) el alto en puntos baja: no hay que forzar 200 puntos o
-    // el footer de Lanzar queda fuera de la pantalla.
-    let room = (ui.ctx().content_rect().height() * 0.92 - 200.0).max(80.0);
+    // El contenido usa todo el alto que queda hasta el borde de abajo (con el mismo margen que
+    // arriba), menos el pie: así solo hay scroll si de verdad no cabe. El alto del pie es el del
+    // frame anterior; el primer frame usa uno aproximado.
+    let screen = ui.ctx().content_rect();
+    let margin = (screen.height() * TOP).max(24.0);
+    let footer_id = egui::Id::unique("orquestador: alto del pie");
+    let footer_height = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(footer_id))
+        .unwrap_or(72.0);
+    let room = (screen.max.y - margin - footer_height - ui.cursor().min.y).max(80.0);
     egui::ScrollArea::vertical()
         .id_salt(("orquestador", current))
         .max_height(room)
@@ -190,8 +321,11 @@ pub(super) fn panel(
             });
         });
 
+    let before = ui.cursor().min.y;
     overlay::divider(ui);
     footer(ui, o, step, team, out);
+    let height = ui.min_rect().max.y - before;
+    ui.ctx().data_mut(|d| d.insert_temp(footer_id, height));
 }
 
 /// Arriba de todo, una pastilla por proyecto (la del que se ve, marcada) con su estado, y una ×
@@ -450,47 +584,119 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
     {
         o.planner_model = first;
     }
-    ui.horizontal_wrapped(|ui| {
-        for &i in &available {
-            if overlay::chip(ui, PLANNERS[i].name, o.planner_model == i, true, false).clicked() {
-                o.planner_model = i;
-                o.chosen = Some(PLANNERS[i].id.to_string());
-            }
+    // Primero el CLI y después sus modelos: todos juntos eran una docena de chips sin orden.
+    let all = all_planners();
+    let groups: Vec<&[usize]> = available
+        .chunk_by(|&a, &b| all[a].group == all[b].group)
+        .collect();
+    // Al lado de sus modelos, el que no fija ninguno es el de la config del CLI.
+    let model_name = |i: usize, group_size: usize| match all[i].model {
+        None if group_size > 1 => "Predeterminado",
+        _ => all[i].name.as_str(),
+    };
+    let team_groups = team_groups(team);
+    // Un solo ancho para todos los chips de la ventana: las columnas quedan alineadas entre filas.
+    let mut texts: Vec<(String, bool)> = Vec::new();
+    for group in &groups {
+        texts.push((all[group[0]].group.to_string(), false));
+        texts.extend(
+            group
+                .iter()
+                .map(|&i| (model_name(i, group.len()).to_string(), false)),
+        );
+    }
+    for (_, members) in &team_groups {
+        texts.extend((members.iter()).map(|m| (member_label(&m.0.id, members.len()), true)));
+    }
+    let borrowed: Vec<(&str, bool)> = texts.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+    let width = grid_width(ui, &borrowed);
+
+    if groups.len() > 1 {
+        let chips: Vec<Chip> = (groups.iter())
+            .map(|group| Chip {
+                text: all[group[0]].group.to_string(),
+                on: all[o.planner_model].group == all[group[0]].group,
+                check: false,
+                tip: None,
+            })
+            .collect();
+        if let Some(k) = chip_grid(ui, "CLI", &chips, width)
+            && !chips[k].on
+        {
+            o.planner_model = groups[k][0];
+            o.chosen = Some(all[groups[k][0]].id.clone());
         }
-    });
+    }
+    let current = groups
+        .iter()
+        .find(|g| all[g[0]].group == all[o.planner_model].group);
+    if let Some(group) = current {
+        let label = if groups.len() > 1 {
+            "Modelo"
+        } else {
+            all[group[0]].group
+        };
+        let chips: Vec<Chip> = (group.iter())
+            .map(|&i| Chip {
+                text: model_name(i, group.len()).to_string(),
+                on: o.planner_model == i,
+                check: false,
+                tip: Some(all[i].about.clone()),
+            })
+            .collect();
+        if let Some(k) = chip_grid(ui, label, &chips, width) {
+            o.planner_model = group[k];
+            o.chosen = Some(all[group[k]].id.clone());
+        }
+    }
     note(
         ui,
         if available.is_empty() {
             "No encuentro ningún planificador: instala Claude Code, Gemini CLI, Codex, Qwen Code o Antigravity CLI."
         } else {
-            PLANNERS[o.planner_model].about
+            &all[o.planner_model].about
         },
     );
 
     section(ui, "Equipo", "quiénes pueden recibir subtareas");
     let on = |o: &Orchestrate, m: &Member| m.1.is_none() && !o.excluded.contains(&m.0.id);
     let active = team.iter().filter(|m| on(o, m)).count();
-    let gap = 8.0;
-    let width = (ui.available_width() - gap) / 2.0;
-    for pair in team.chunks(2) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for member in pair {
+    for (group, members) in &team_groups {
+        let chips: Vec<Chip> = (members.iter())
+            .map(|member| {
+                let (executor, _) = member;
                 let selected = on(o, member);
                 // El último que queda no se puede apagar: alguien tiene que hacer el trabajo.
-                let locked = selected && active == 1;
-                if member_card(ui, member, selected, locked, width).clicked()
-                    && member.1.is_none()
-                    && !locked
-                {
-                    if selected {
-                        o.excluded.insert(member.0.id.clone());
-                    } else {
-                        o.excluded.remove(&member.0.id);
-                    }
+                let tip = if selected && active == 1 {
+                    format!(
+                        "{}\n\nDebe quedar al menos un agente activo.",
+                        executor.use_for
+                    )
+                } else {
+                    format!("{}\n\n{}", executor.use_for, executor.command)
+                };
+                Chip {
+                    text: member_label(&executor.id, members.len()),
+                    on: selected,
+                    check: true,
+                    tip: Some(tip),
                 }
+            })
+            .collect();
+        if let Some(k) = chip_grid(ui, group, &chips, width) {
+            let id = &members[k].0.id;
+            if !chips[k].on {
+                o.excluded.remove(id);
+            } else if active > 1 {
+                o.excluded.insert(id.clone());
             }
-        });
+        }
+    }
+    if team.is_empty() {
+        note(
+            ui,
+            "No hay ningún agente instalado: agrégalos en Configuración → Agentes.",
+        );
     }
     ui.horizontal(|ui| {
         if Button::new("Añadir otro agente", Kind::Ghost)
@@ -506,101 +712,6 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
             out.push(Intent::EditConfig);
         }
     });
-}
-
-fn member_card(
-    ui: &mut Ui,
-    (executor, problem): &Member,
-    selected: bool,
-    locked: bool,
-    width: f32,
-) -> egui::Response {
-    let available = problem.is_none();
-    let sense = if available {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 54.0), sense);
-    let hovered = available && !locked && response.hovered();
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("hover"), hovered, 0.06);
-    let on = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("on"), selected, 0.08);
-    let color = theme().fg;
-    let fill = mix(tint(0.018 + 0.03 * on + 0.025 * hover), color, 0.045 * on);
-    let stroke = mix(tint(0.10 + 0.10 * hover), color, 0.22 * on);
-    let body = if response.is_pointer_button_down_on() && !locked {
-        rect.shrink(1.0)
-    } else {
-        rect
-    };
-    ui.painter().rect(
-        body,
-        10.0,
-        fill,
-        Stroke::new(1.0, stroke),
-        StrokeKind::Inside,
-    );
-
-    let check =
-        Rect::from_center_size(pos2(body.max.x - 19.0, body.min.y + 19.0), vec2(16.0, 16.0));
-    if selected {
-        ui.painter().rect_filled(check, 5.0, color);
-        draw_icon_size(ui, Icon::Check, check.center(), panel_fill(), 13.0);
-    } else if available {
-        ui.painter()
-            .rect_stroke(check, 5.0, Stroke::new(1.0, tint(0.28)), StrokeKind::Inside);
-    }
-
-    let faded = |c: Color32| {
-        if available {
-            c
-        } else {
-            mix(c, panel_fill(), 0.45)
-        }
-    };
-    let line = |y: f32, right: f32| {
-        Rect::from_min_max(
-            pos2(body.min.x + 14.0, y - 9.0),
-            pos2(body.max.x - right, y + 9.0),
-        )
-    };
-    overlay::line_at(
-        ui.painter(),
-        line(body.min.y + 19.0, 34.0),
-        &display_name(&executor.id),
-        medium(13.0),
-        faded(if selected { theme().fg } else { dim_text() }),
-    );
-    let (detail, detail_color) = match problem {
-        Some(why) => (why.as_str(), faded(dim_text())),
-        None => (executor.use_for.as_str(), faint_text()),
-    };
-    overlay::line_at(
-        ui.painter(),
-        line(body.min.y + 37.0, 10.0),
-        detail,
-        FontId::proportional(11.5),
-        detail_color,
-    );
-
-    let tip = match problem {
-        Some(why) => format!("No disponible: {why}"),
-        None if locked => format!(
-            "{}\n\nDebe quedar al menos un agente activo.",
-            executor.use_for
-        ),
-        None => format!("{}\n\n{}", executor.use_for, executor.command),
-    };
-    let cursor = if !available || locked {
-        CursorIcon::NotAllowed
-    } else {
-        CursorIcon::PointingHand
-    };
-    response.on_hover_cursor(cursor).on_hover_text(tip)
 }
 
 /// Por qué no se puede planificar todavía; None = se puede.
@@ -628,7 +739,7 @@ fn planning(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
         spinner(ui, rect.center(), 11.0, theme().fg, time);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let planner = PLANNERS[o.planner_model].name;
+            let planner = &all_planners()[o.planner_model].name;
             ui.label(
                 RichText::new(format!("{planner} está analizando el repo"))
                     .font(medium(14.0))
@@ -1822,6 +1933,53 @@ mod tests {
         // Un agente del catálogo, aunque su id empiece como el de un modelo de Claude.
         assert_eq!(display_name("claude-code"), "Claude Code");
         assert_eq!(display_name("gemini-cli"), "Gemini CLI");
+    }
+
+    #[test]
+    fn chips_of_the_same_width_fill_whole_columns() {
+        // 4 de 120 con su separación ocupan 504: en 504 caben 4, en 503 ya no.
+        assert_eq!(grid_columns(504.0, 120.0), 4);
+        assert_eq!(grid_columns(503.0, 120.0), 3);
+        // Aunque no quepa ni uno, va uno por fila.
+        assert_eq!(grid_columns(50.0, 120.0), 1);
+    }
+
+    #[test]
+    fn the_team_is_grouped_by_cli_in_a_fixed_order() {
+        let member = |id: &str| -> Member {
+            (
+                Executor {
+                    id: id.into(),
+                    use_for: String::new(),
+                    command: format!("{id} {{prompt}}"),
+                },
+                None,
+            )
+        };
+        // En el orden del catálogo: Claude, providers, perfiles y ejecutores propios.
+        let team: Vec<Member> = [
+            "claude-opus-5-5",
+            "gemini-cli",
+            "codex-gpt-a",
+            "ollama-qwen",
+            "copilot",
+            "mi-agente",
+            "codex",
+        ]
+        .map(member)
+        .to_vec();
+        let groups = team_groups(&team);
+        let names: Vec<_> = groups.iter().map(|(g, _)| g.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Claude Code", "Codex", "Otros", "Ollama", "Tus agentes"]
+        );
+        let codex: Vec<_> = groups[1].1.iter().map(|m| m.0.id.as_str()).collect();
+        assert_eq!(codex, ["codex", "codex-gpt-a"]);
+        assert_eq!(member_label("codex", codex.len()), "Predeterminado");
+        assert_eq!(member_label("codex", 1), "Codex");
+        let others: Vec<_> = groups[2].1.iter().map(|m| m.0.id.as_str()).collect();
+        assert_eq!(others, ["gemini-cli", "copilot"]);
     }
 
     #[test]

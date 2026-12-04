@@ -1,0 +1,180 @@
+//! Los modelos que ofrece cada CLI de agente, para elegirlos por nombre en el orquestador.
+//!
+//! Codex guarda la lista que le da su servidor en `~/.codex/models_cache.json` (o en `$CODEX_HOME`):
+//! la lee de ahí, sin red ni sesión. Los que su servidor marca como ocultos no se ofrecen.
+
+use crate::config::Executor;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Un modelo de un CLI.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CliModel {
+    /// Lo que se pasa a `-m`.
+    pub(crate) slug: String,
+    /// Como lo muestra el CLI («GPT-6.2-Sol»).
+    pub(crate) name: String,
+    /// Para qué sirve, según el CLI (puede venir vacío).
+    pub(crate) about: String,
+}
+
+/// Los modelos visibles de Codex, del mejor al último según su prioridad. Sin caché, vacío.
+/// Se vuelve a leer cada 30 s: Codex la renueva sola cuando se usa.
+pub(crate) fn codex_models() -> Vec<CliModel> {
+    static CACHE: Mutex<Option<(Instant, Vec<CliModel>)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    match &*cache {
+        Some((at, models)) if at.elapsed() < Duration::from_secs(30) => models.clone(),
+        _ => {
+            let models = codex_home()
+                .and_then(|dir| std::fs::read_to_string(dir.join("models_cache.json")).ok())
+                .map(|text| parse_codex_cache(&text))
+                .unwrap_or_default();
+            *cache = Some((Instant::now(), models.clone()));
+            models
+        }
+    }
+}
+
+fn codex_home() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("CODEX_HOME").filter(|d| !d.is_empty()) {
+        return Some(dir.into());
+    }
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var).map(|home| PathBuf::from(home).join(".codex"))
+}
+
+/// Los modelos de `models_cache.json` con `visibility = "list"`, ordenados por `priority`.
+/// Se descartan los que tienen un nombre que no se puede poner en una shell sin comillas.
+pub(crate) fn parse_codex_cache(text: &str) -> Vec<CliModel> {
+    #[derive(serde::Deserialize)]
+    struct Cache {
+        #[serde(default)]
+        models: Vec<Entry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        slug: String,
+        #[serde(default)]
+        display_name: Option<String>,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        visibility: Option<String>,
+        #[serde(default)]
+        priority: Option<i64>,
+    }
+    let Ok(cache) = serde_json::from_str::<Cache>(text) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<Entry> = (cache.models.into_iter())
+        .filter(|m| m.visibility.as_deref() == Some("list") && safe_slug(&m.slug))
+        .collect();
+    entries.sort_by_key(|m| m.priority.unwrap_or(i64::MAX));
+    entries
+        .into_iter()
+        .map(|m| CliModel {
+            name: (m.display_name.filter(|n| !n.trim().is_empty()))
+                .unwrap_or_else(|| m.slug.clone()),
+            about: m.description.unwrap_or_default().trim().to_string(),
+            slug: m.slug,
+        })
+        .collect()
+}
+
+/// Solo letras, números y `-._`: el nombre va tal cual en el comando del agente.
+fn safe_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._".contains(c))
+}
+
+/// El id del ejecutor de Codex con ese modelo («codex-gpt-6-2-sol»).
+pub(crate) fn codex_executor_id(model: &CliModel) -> String {
+    let slug = (model.slug.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    format!("codex-{slug}")
+}
+
+/// Un ejecutor de Codex fijo en `model`, en modo interactivo como el de Codex sin modelo.
+pub(crate) fn codex_executor(model: &CliModel) -> Executor {
+    let use_for = if model.about.is_empty() {
+        format!(
+            "implementar cambios, depurar y escribir tests con Codex ({})",
+            model.name
+        )
+    } else {
+        format!("{} (Codex con {})", model.about, model.name)
+    };
+    Executor {
+        id: codex_executor_id(model),
+        use_for,
+        command: format!("codex -m {} {{prompt}}", model.slug),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CACHE: &str = r#"{
+        "fetched_at": "2026-12-01T00:00:00Z",
+        "models": [
+            {"slug": "gpt-b", "display_name": "GPT-B", "description": "Rápido", "visibility": "list", "priority": 2},
+            {"slug": "oculto", "display_name": "Oculto", "visibility": "hide", "priority": 0},
+            {"slug": "gpt-a", "display_name": "GPT-A", "description": " El mejor ", "visibility": "list", "priority": 1, "otro": [1, 2]},
+            {"slug": "a;rm -rf", "display_name": "Malo", "visibility": "list", "priority": 3},
+            {"slug": "gpt-c", "visibility": "list"}
+        ]
+    }"#;
+
+    #[test]
+    fn lists_the_visible_models_by_priority() {
+        let models = parse_codex_cache(CACHE);
+        let slugs: Vec<_> = models.iter().map(|m| m.slug.as_str()).collect();
+        assert_eq!(slugs, ["gpt-a", "gpt-b", "gpt-c"]);
+        assert_eq!(models[0].name, "GPT-A");
+        assert_eq!(models[0].about, "El mejor");
+        // Sin nombre para mostrar, el slug.
+        assert_eq!(models[2].name, "gpt-c");
+    }
+
+    #[test]
+    fn a_broken_or_empty_cache_has_no_models() {
+        for text in ["", "no es json", "{}", r#"{"models": []}"#, "[]"] {
+            assert!(parse_codex_cache(text).is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_executor_passes_the_model_and_keeps_the_prompt() {
+        let model = &parse_codex_cache(CACHE)[0];
+        let executor = codex_executor(model);
+        assert_eq!(executor.id, "codex-gpt-a");
+        assert_eq!(executor.command, "codex -m gpt-a {prompt}");
+        assert!(executor.use_for.contains("El mejor"));
+        let dotted = CliModel {
+            slug: "gpt-6.2-sol".into(),
+            name: "GPT-6.2-Sol".into(),
+            about: String::new(),
+        };
+        assert_eq!(codex_executor_id(&dotted), "codex-gpt-6-2-sol");
+        assert!(codex_executor(&dotted).use_for.contains("GPT-6.2-Sol"));
+    }
+
+    /// Lee la caché de verdad de esta máquina: `cargo test real_codex_models -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_codex_models() {
+        let models = codex_models();
+        assert!(!models.is_empty(), "no encontré models_cache.json de Codex");
+        for model in &models {
+            eprintln!("{} · {} · {}", model.slug, model.name, model.about);
+        }
+    }
+}

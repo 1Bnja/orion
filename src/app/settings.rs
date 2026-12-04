@@ -2,7 +2,9 @@
 
 use super::MAC;
 use super::Orion;
-use super::chrome::{Icon, RADIUS, draw_icon, icon_button, medium};
+use super::chrome::{
+    Icon, RADIUS, draw_icon, draw_icon_size, icon_button, medium, selectable_row, toggle,
+};
 use super::menu::{self, SettingsMenu, color_table};
 use super::{settings_agents, settings_usage};
 use crate::backdrop::BACKDROPS;
@@ -516,9 +518,21 @@ fn section_content(
             }
             Section::Fuente => {
                 font_preview(ui, new);
-                ui.add_space(10.0);
+                let current = menu.fonts.iter().find(|f| f.family == new.font.family);
+                if current.is_some_and(|f| !f.monospace) {
+                    // En una terminal todas las letras deben medir lo mismo, o la grilla se descuadra.
+                    ui.add_space(8.0);
+                    warning(
+                        ui,
+                        "Esta fuente no es monoespaciada: en la terminal las letras pueden encimarse.",
+                    );
+                }
+
+                group_heading(ui, "Tamaño y espaciado");
+                ui.spacing_mut().slider_width = 160.0;
                 setting_row(ui, "Tamaño", "Alto de la letra, en puntos", |ui| {
-                    ui.add(egui::Slider::new(&mut new.font.size, 8.0..=48.0).step_by(1.0));
+                    let size = egui::Slider::new(&mut new.font.size, 8.0..=48.0);
+                    ui.add(size.step_by(1.0).fixed_decimals(0).suffix(" pt"));
                 });
                 setting_row(
                     ui,
@@ -526,46 +540,37 @@ fn section_content(
                     "Alto de cada línea respecto de la letra",
                     |ui| {
                         let line_height = egui::Slider::new(&mut new.font.line_height, 1.0..=2.0);
-                        ui.add(line_height.step_by(0.05).fixed_decimals(2));
+                        ui.add(line_height.step_by(0.05).fixed_decimals(2).suffix(" ×"));
                     },
                 );
-                setting_row(ui, "Buscar fuente", "Filtra la lista por nombre", |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut menu.search)
-                            .hint_text("Buscar fuente…")
-                            .desired_width(200.0),
-                    );
-                });
-                setting_row(
-                    ui,
-                    "Mostrar también las no monoespaciadas",
-                    "Incluye las de ancho variable",
+
+                group_heading(ui, "Familia");
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 28.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        ui.checkbox(&mut menu.show_all, "");
+                        toggle(ui, "Incluir proporcionales", &mut menu.show_all).on_hover_text(
+                            "Muestra también las fuentes de ancho variable, que no suelen \
+                             cuadrar en una terminal",
+                        );
+                        ui.add_space(8.0);
+                        search_field_hint(ui, &mut menu.search, "Buscar fuente…");
                     },
                 );
-                let search = menu.search.to_lowercase();
-                for font in &menu.fonts {
-                    let visible = font.monospace || menu.show_all;
-                    if !visible || !font.label.to_lowercase().contains(&search) {
-                        continue;
-                    }
-                    let selected = new.font.family == font.family;
-                    if ui.selectable_label(selected, &font.label).clicked() {
-                        new.font.family = font.family.clone();
-                    }
-                }
-                let current = menu.fonts.iter().find(|f| f.family == new.font.family);
-                if current.is_some_and(|f| !f.monospace) {
-                    // En una terminal todas las letras deben medir lo mismo, o la grilla se descuadra.
-                    ui.add_space(4.0);
-                    ui.colored_label(
-                        theme().ansi[3],
-                        "⚠ No es monoespaciada: las letras pueden encimarse.",
-                    );
-                }
-                ui.add_space(4.0);
-                ui.weak("Para agregar otra fuente, arrastra un archivo .ttf u .otf a la ventana.");
+                ui.add_space(6.0);
+                let shown = font_list(ui, new, menu);
+                ui.add_space(6.0);
+                let count = match shown {
+                    1 => "1 fuente".to_string(),
+                    n => format!("{n} fuentes"),
+                };
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{count} · Para agregar otra, arrastra un archivo .ttf u .otf a la ventana."
+                    ))
+                    .size(11.5)
+                    .color(theme().muted()),
+                );
             }
             Section::Terminal => {
                 setting_row(
@@ -672,6 +677,11 @@ fn settings_title_bar(ui: &mut egui::Ui, open: &mut bool) {
 
 /// "Más colores" with a Tabler chevron (right when closed, down when open).
 fn more_colors_header(ui: &mut egui::Ui, open: bool) -> bool {
+    disclosure(ui, "Más colores", open)
+}
+
+/// A clickable header that opens and closes what is under it. True when clicked.
+pub(super) fn disclosure(ui: &mut egui::Ui, text: &str, open: bool) -> bool {
     let height = 28.0;
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
@@ -699,7 +709,7 @@ fn more_colors_header(ui: &mut egui::Ui, open: bool) -> bool {
     ui.painter().text(
         egui::pos2(rect.min.x + 28.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        "Más colores",
+        text,
         egui::FontId::proportional(13.0),
         color,
     );
@@ -708,6 +718,11 @@ fn more_colors_header(ui: &mut egui::Ui, open: bool) -> bool {
 
 /// Search field with a Tabler icon on the left.
 fn search_field(ui: &mut egui::Ui, filter: &mut String) {
+    search_field_hint(ui, filter, "Buscar…");
+}
+
+/// `search_field` with its own placeholder text.
+fn search_field_hint(ui: &mut egui::Ui, filter: &mut String, hint: &str) {
     let height = 28.0;
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
@@ -734,7 +749,7 @@ fn search_field(ui: &mut egui::Ui, filter: &mut String) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit));
     child.add(
         egui::TextEdit::singleline(filter)
-            .hint_text("Buscar…")
+            .hint_text(hint)
             .frame(egui::Frame::NONE)
             .desired_width(f32::INFINITY),
     );
@@ -782,30 +797,166 @@ fn section_nav(ui: &mut egui::Ui, section: Section, selected: bool) -> bool {
     response.clicked()
 }
 
-/// Sample line using the chosen font and size.
+/// A few terminal-like lines in the chosen font, size and line height, with the theme's colors,
+/// and below them what is in use.
 fn font_preview(ui: &mut egui::Ui, settings: &Settings) {
+    use egui::text::{LayoutJob, TextFormat};
     let t = theme();
     let frame = egui::Frame::new()
         .fill(t.bg)
         .stroke(egui::Stroke::new(1.0, t.line()))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(12, 10));
+        .corner_radius(RADIUS + 1.0)
+        .inner_margin(egui::Margin::symmetric(14, 12));
     frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
         let font = egui::FontId::new(settings.font.size, egui::FontFamily::Monospace);
-        ui.label(
-            egui::RichText::new("~ ❯ Orion — Aa Bb Cc 0123")
-                .font(font)
-                .color(t.fg),
-        );
+        let line_height = Some(settings.font.size * settings.font.line_height);
+        let mut job = LayoutJob::default();
+        let mut add = |text: &str, color: egui::Color32| {
+            let mut format = TextFormat::simple(font.clone(), color);
+            format.line_height = line_height;
+            job.append(text, 0.0, format);
+        };
+        add("~/orion ", t.ansi[4]);
+        add("❯ ", t.ansi[2]);
+        add("cargo build --release\n", t.fg);
+        add("fn ", t.ansi[5]);
+        add("main() { println!(", t.fg);
+        add("\"¡Hola, Orion!\"", t.ansi[2]);
+        add("); }\n", t.fg);
+        add("0O 1lI {} [] => != -> ", t.fg);
+        add("// Aa Bb Cc", t.muted());
+        job.wrap.max_width = ui.available_width();
+        ui.label(job);
+
+        ui.add_space(8.0);
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().rect_filled(line, 0.0, t.line());
+        ui.add_space(6.0);
         ui.label(
             egui::RichText::new(format!(
                 "{} · {:.0} pt · interlineado {:.2}",
                 settings.font.family, settings.font.size, settings.font.line_height
             ))
-            .size(11.0)
+            .size(11.5)
             .color(t.muted()),
         );
     });
+}
+
+/// The name of a group of settings, quieter than the section title.
+pub(super) fn group_heading(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(16.0);
+    ui.label(
+        egui::RichText::new(text)
+            .font(medium(12.5))
+            .color(theme().secondary()),
+    );
+    ui.add_space(6.0);
+}
+
+/// A notice with a warning icon on a tinted band.
+fn warning(ui: &mut egui::Ui, text: &str) {
+    let t = theme();
+    let color = t.ansi[3];
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.12))
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(RADIUS)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (icon, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                draw_icon(ui, Icon::AlertTriangle, icon.center(), color);
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(egui::RichText::new(text).color(t.fg)).wrap());
+            });
+        });
+}
+
+/// The fonts that match the search, in a framed list with its own scroll. A click chooses one.
+/// Returns how many it shows.
+fn font_list(ui: &mut egui::Ui, new: &mut Settings, menu: &SettingsMenu) -> usize {
+    let t = theme();
+    let search = menu.search.trim().to_lowercase();
+    let fonts: Vec<_> = menu
+        .fonts
+        .iter()
+        .filter(|f| f.monospace || menu.show_all)
+        .filter(|f| f.label.to_lowercase().contains(&search))
+        .collect();
+    egui::Frame::new()
+        .fill(t.bg)
+        .stroke(egui::Stroke::new(1.0, t.line()))
+        .corner_radius(RADIUS + 1.0)
+        .inner_margin(egui::Margin::same(4))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            if fonts.is_empty() {
+                ui.add_space(14.0);
+                ui.vertical_centered(|ui| {
+                    let text = if search.is_empty() {
+                        "No encontré fuentes instaladas.".to_string()
+                    } else {
+                        format!("Ninguna fuente coincide con «{}».", menu.search.trim())
+                    };
+                    ui.label(egui::RichText::new(text).color(t.muted()));
+                });
+                ui.add_space(14.0);
+                return;
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("lista de fuentes")
+                .max_height(240.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for font in &fonts {
+                        let selected = new.font.family == font.family;
+                        let (rect, response) = selectable_row(ui, 28.0, selected);
+                        let y = rect.center().y;
+                        let color = if selected || response.hovered() {
+                            t.fg
+                        } else {
+                            t.secondary()
+                        };
+                        let mut right = rect.max.x - 12.0;
+                        if selected {
+                            draw_icon_size(ui, Icon::Check, pos2(right - 2.0, y), t.fg, 14.0);
+                            right -= 22.0;
+                        }
+                        if !font.monospace {
+                            let tag = ui.painter().text(
+                                pos2(right, y),
+                                egui::Align2::RIGHT_CENTER,
+                                "Proporcional",
+                                egui::FontId::proportional(11.0),
+                                t.muted(),
+                            );
+                            right = tag.min.x - 10.0;
+                        }
+                        let name = egui::Rect::from_min_max(
+                            pos2(rect.min.x + 10.0, rect.min.y),
+                            pos2(right, rect.max.y),
+                        );
+                        ui.painter().with_clip_rect(name).text(
+                            name.left_center(),
+                            egui::Align2::LEFT_CENTER,
+                            &font.label,
+                            if selected {
+                                medium(13.0)
+                            } else {
+                                egui::FontId::proportional(13.0)
+                            },
+                            color,
+                        );
+                        if response.clicked() {
+                            new.font.family = font.family.clone();
+                        }
+                    }
+                });
+        });
+    fonts.len()
 }
 
 /// A settings row: fixed-width label column on the left, control on the right.
@@ -845,11 +996,15 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn consumo_cabe_al_plegar_la_navegacion() {
-        for width in [164.0, 235.0, 485.0, 540.0, 760.0] {
+    fn consumo_y_agentes_caben_al_plegar_la_navegacion() {
+        // Consumo se adapta a cualquier ancho; las filas de Agentes, desde el de la ventana mínima
+        // (560 pt, que deja 485 pt o más de contenido al plegar la navegación).
+        let consumo = [164.0, 235.0, 485.0, 540.0, 760.0].map(|w| (Section::Consumo, w));
+        let agentes = [485.0, 540.0, 760.0].map(|w| (Section::Agentes, w));
+        for (section, width) in consumo.into_iter().chain(agentes) {
             let mut settings = Settings::default();
             let mut menu = SettingsMenu {
-                section: Section::Consumo,
+                section,
                 ..Default::default()
             };
             let mut used = 0.0;
@@ -862,8 +1017,52 @@ mod tests {
             output.textures_delta.clear();
             assert!(
                 used <= width + 1.0,
-                "Configuración usó {used} de {width} pt"
+                "{} usó {used} de {width} pt",
+                section.title()
             );
+        }
+    }
+
+    #[test]
+    fn fuente_cabe_en_cada_ancho() {
+        let font = |label: &str, monospace| crate::fonts::FontChoice {
+            label: label.into(),
+            family: label.into(),
+            monospace,
+        };
+        for (search, show_all, family) in [
+            ("", false, "Cascadia Mono"),
+            ("", true, "Segoe UI"),
+            ("zzz", false, "Cascadia Mono"),
+        ] {
+            // Desde el ancho de la ventana mínima, como Agentes.
+            for width in [485.0, 540.0, 760.0] {
+                let mut settings = Settings::default();
+                settings.font.family = family.into();
+                let mut menu = SettingsMenu {
+                    section: Section::Fuente,
+                    search: search.into(),
+                    show_all,
+                    fonts: vec![
+                        font("Cascadia Mono", true),
+                        font("Fira Code con un nombre bastante largo para la fila", true),
+                        font("Segoe UI", false),
+                    ],
+                    ..Default::default()
+                };
+                let mut used = 0.0;
+                let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+                    let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 520.0));
+                    let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    settings_body(&mut panel, &mut settings, &mut menu);
+                    used = panel.min_rect().width();
+                });
+                output.textures_delta.clear();
+                assert!(
+                    used <= width + 1.0,
+                    "Fuente usó {used} de {width} pt (búsqueda «{search}», todas: {show_all})"
+                );
+            }
         }
     }
 
