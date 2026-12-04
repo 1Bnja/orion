@@ -1,0 +1,345 @@
+---
+// La landing de Orion, una sola página por idioma (src/pages/index.astro en inglés,
+// src/pages/es/ en español). La versión y los archivos de descarga se leen de GitHub Releases al
+// compilar, no en el navegador: la página no manda JavaScript salvo el que elige el botón de tu
+// sistema. El workflow de Pages la vuelve a compilar en cada release.
+import { languages, t, type Lang } from "../i18n";
+
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+const s = t[lang];
+
+const REPO = "1Bnja/orion";
+const repoUrl = `https://github.com/${REPO}`;
+const releasesUrl = `${repoUrl}/releases/latest`;
+const pathFor = (l: Lang) => (l === "en" ? "/" : `/${l}/`);
+const url = (l: Lang) => new URL(pathFor(l), Astro.site).href;
+const icon = new URL("/orion.png", Astro.site).href;
+
+type Asset = { name: string; browser_download_url: string };
+let version = "";
+let assets: Asset[] = [];
+try {
+  // ponytail: sin token, la API permite 60 pedidos por hora; de sobra para un build por release.
+  const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`);
+  if (res.ok) {
+    const release = await res.json();
+    version = release.tag_name;
+    assets = release.assets;
+  }
+} catch {
+  // Sin red o sin release: los botones llevan a la página de Releases.
+}
+
+// Los nombres salen de scripts/package*.{ps1,sh}. Si una plataforma no está en la release,
+// su botón lleva a la página de Releases.
+const download = (suffix: string) =>
+  assets.find((a) => a.name.endsWith(suffix))?.browser_download_url ?? releasesUrl;
+const platforms = [
+  { id: "windows", name: "Windows", href: download("-windows-x64.zip") },
+  { id: "macos", name: "macOS", href: download("-macos.zip") },
+  { id: "linux", name: "Linux", href: download("-linux-x64.tar.gz") },
+] as const;
+
+// Para que Google la muestre como ficha de app (schema.org/SoftwareApplication).
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "Orion",
+  description: s.description,
+  url: url(lang),
+  image: icon,
+  applicationCategory: "DeveloperApplication",
+  operatingSystem: "Windows 11, macOS 11+, Linux",
+  ...(version && { softwareVersion: version.replace(/^v/, "") }),
+  downloadUrl: releasesUrl,
+  license: "https://opensource.org/licenses/MIT",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+};
+---
+
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{s.title}</title>
+    <meta name="description" content={s.description} />
+    <link rel="canonical" href={url(lang)} />
+    {Object.keys(languages).map((l) => <link rel="alternate" hreflang={l} href={url(l as Lang)} />)}
+    <link rel="alternate" hreflang="x-default" href={url("en")} />
+    <link rel="icon" type="image/png" href="/orion.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={url(lang)} />
+    <meta property="og:title" content="Orion" />
+    <meta property="og:description" content={s.ogDescription} />
+    <meta property="og:image" content={icon} />
+    <meta property="og:locale" content={lang === "en" ? "en_US" : "es_ES"} />
+    <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
+  </head>
+  <body>
+    <header class="nav">
+      <a class="brand" href={pathFor(lang)}>
+        <img src="/orion.png" alt="" width="28" height="28" />
+        Orion
+      </a>
+      <nav>
+        <a href={`#${s.idAgents}`}>{s.navAgents}</a>
+        <a href={`#${s.idDownload}`}>{s.navDownload}</a>
+        <a href={repoUrl}>GitHub</a>
+        <span class="lang">
+          {Object.entries(languages).map(([l, name]) => (
+            <a href={pathFor(l as Lang)} hreflang={l} lang={l} title={name} aria-current={l === lang ? "page" : undefined}>
+              {l.toUpperCase()}
+            </a>
+          ))}
+        </span>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <img class="logo" src="/orion.png" alt={s.logoAlt} width="96" height="96" />
+        <h1>{s.h1}</h1>
+        <p class="lead">{s.lead}</p>
+        <div class="cta">
+          <a class="button primary" id="primary-download" href={releasesUrl} data-label={s.downloadFor}>{s.download}</a>
+          <a class="button" href={repoUrl}>{s.viewCode}</a>
+        </div>
+        <p class="meta">{version && `${version} · `}{s.meta}</p>
+
+        <!-- Un mock en HTML, no una captura: no se queda viejo cuando cambia la UI. -->
+        <div class="window" aria-hidden="true">
+          <div class="titlebar">
+            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+            <span class="title">orion — {s.termPath}</span>
+          </div>
+          <div class="term">
+            <div class="block">
+              <div class="cmd"><span class="prompt">❯</span> cargo test<span class="badge ok">✓ 4.2 s</span></div>
+              <div class="out">test result: ok. 128 passed; 0 failed</div>
+            </div>
+            <div class="block fail">
+              <div class="cmd"><span class="prompt">❯</span> git push<span class="badge err">✗ 1 · 0.8 s</span></div>
+              <div class="out">fatal: The current branch has no upstream branch.</div>
+              <div class="hint">Ctrl+Shift+I · {s.askAssistant}</div>
+            </div>
+            <div class="block">
+              <div class="cmd"><span class="prompt">❯</span> <span class="caret"></span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="feature">
+        <div>
+          <h2>{s.blocksH}</h2>
+          <p set:html={s.blocksP} />
+        </div>
+        <ul class="facts">
+          {s.facts.map((f) => <li set:html={f} />)}
+        </ul>
+      </section>
+
+      <section class="feature" id={s.idAgents}>
+        <div>
+          <h2>{s.agentsH}</h2>
+          {s.agentsP.map((p) => <p set:html={p} />)}
+        </div>
+        <div class="plan" aria-hidden="true">
+          <div class="plan-head">{s.plan}</div>
+          <div class="task done"><span class="state">✓</span> {s.tasks[0]}<span class="model">sonnet</span></div>
+          <div class="task run"><span class="state">●</span> {s.tasks[1]}<span class="model">haiku · 3 min</span></div>
+          <div class="task wait"><span class="state">○</span> {s.tasks[2]}<span class="model">deepseek</span></div>
+          <div class="plan-foot">$0.42 · 182k tokens</div>
+        </div>
+      </section>
+
+      <section class="grid">
+        {s.cards.map(([h, p]) => (
+          <article>
+            <h3>{h}</h3>
+            <p set:html={p} />
+          </article>
+        ))}
+      </section>
+
+      <section class="download" id={s.idDownload}>
+        <h2>{s.downloadH}</h2>
+        <p class="lead">{version ? `Orion ${version}.` : s.latest} {s.free}</p>
+        <div class="platforms">
+          {platforms.map((p) => (
+            <a class="platform" data-os={p.id} href={p.href}>
+              <strong>{p.name}</strong>
+              <span>{s.platforms[p.id]}</span>
+            </a>
+          ))}
+        </div>
+        <p class="meta">{s.checksums} <a href={`${repoUrl}/releases`}>GitHub Releases</a>.</p>
+      </section>
+    </main>
+
+    <footer>
+      <span>{s.footer}</span>
+      <a href={repoUrl}>GitHub</a>
+    </footer>
+
+    <script is:inline>
+      // Destaca la descarga de tu sistema y apunta el botón principal a ella.
+      // ponytail: userAgent alcanza para elegir un botón; si falla, quedan los tres a la vista.
+      const ua = navigator.userAgent;
+      // En un teléfono no hay qué descargar (Android también dice "Linux"): queda el botón genérico.
+      const os = /Android|iPhone|iPad/.test(ua) ? null : /Windows/.test(ua) ? "windows" : /Mac/.test(ua) ? "macos" : /Linux/.test(ua) ? "linux" : null;
+      const mine = os && document.querySelector(`.platform[data-os="${os}"]`);
+      if (mine) {
+        mine.classList.add("mine");
+        const primary = document.getElementById("primary-download");
+        primary.href = mine.href;
+        primary.textContent = `${primary.dataset.label} ${mine.querySelector("strong").textContent}`;
+      }
+    </script>
+  </body>
+</html>
+
+<style is:global>
+  /* Los colores son los del tema "Orion" de src/colors.rs: casi negro y un marfil cálido. */
+  :root {
+    --bg: #020204;
+    --fg: #f8f5f0;
+    --muted: #b5b0a8;
+    --dim: #6e6a64;
+    --line: #1f1e1c;
+    --panel: #0c0b0d;
+    --accent: #e8d9c0;
+    --green: #8fbf9a;
+    --red: #e8908a;
+    --mono: "Cascadia Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  a { color: inherit; }
+  code, kbd { font-family: var(--mono); font-size: 0.9em; }
+  code { color: var(--accent); }
+  kbd {
+    border: 1px solid var(--line);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    padding: 0 0.3em;
+  }
+  main { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+
+  .nav {
+    position: sticky; top: 0; z-index: 1;
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 14px 24px;
+    background: rgb(2 2 4 / 0.8);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; gap: 10px; align-items: center; font-weight: 600; text-decoration: none; }
+  .nav nav { display: flex; gap: 20px; }
+  .nav nav a { color: var(--muted); text-decoration: none; font-size: 0.95rem; }
+  .nav nav a:hover { color: var(--fg); }
+  .lang { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .nav nav .lang a { padding: 2px 8px; font-size: 0.8rem; font-family: var(--mono); }
+  .nav nav .lang a[aria-current] { background: var(--line); color: var(--fg); }
+
+  .hero { text-align: center; padding: 96px 0 64px; }
+  .hero .logo { border-radius: 22px; }
+  h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); line-height: 1.1; letter-spacing: -0.02em; margin: 24px auto 16px; max-width: 14em; }
+  h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: -0.01em; margin: 0 0 16px; }
+  h3 { margin: 0 0 8px; font-size: 1.05rem; }
+  .lead { color: var(--muted); font-size: 1.15rem; max-width: 36em; margin: 0 auto; }
+  .meta { color: var(--dim); font-size: 0.9rem; }
+  .meta a { color: var(--muted); }
+  .cta { display: flex; gap: 12px; justify-content: center; margin: 32px 0 12px; flex-wrap: wrap; }
+  .button {
+    padding: 12px 22px; border-radius: 8px; text-decoration: none; font-weight: 600;
+    border: 1px solid var(--line);
+  }
+  .button:hover { border-color: var(--dim); }
+  .button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .button.primary:hover { background: var(--accent); }
+  a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .window {
+    margin: 56px auto 0; max-width: 760px; text-align: left;
+    border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+    background: var(--panel);
+    box-shadow: 0 30px 80px -20px rgb(232 217 192 / 0.08);
+  }
+  .titlebar { display: flex; align-items: center; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+  .title { margin-left: 10px; color: var(--dim); font-size: 0.8rem; }
+  .term { padding: 14px; font-family: var(--mono); font-size: 0.9rem; display: grid; gap: 8px; }
+  .block { border-left: 2px solid var(--line); padding: 6px 12px; }
+  .block.fail { border-left-color: var(--red); background: rgb(232 144 138 / 0.05); }
+  .cmd { display: flex; align-items: center; gap: 8px; }
+  .prompt { color: var(--accent); }
+  .out { color: var(--muted); }
+  .hint { color: var(--dim); font-size: 0.8rem; margin-top: 4px; }
+  .badge { margin-left: auto; font-size: 0.75rem; border: 1px solid currentColor; border-radius: 10px; padding: 0 8px; }
+  .badge.ok { color: var(--green); }
+  .badge.err { color: var(--red); }
+  .caret { display: inline-block; width: 0.6em; height: 1.1em; background: var(--accent); animation: blink 1.1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .feature {
+    display: grid; grid-template-columns: 1.2fr 1fr; gap: 48px; align-items: center;
+    padding: 72px 0; border-top: 1px solid var(--line);
+  }
+  .feature p { color: var(--muted); }
+  .facts { list-style: none; padding: 0; margin: 0; display: grid; gap: 16px; color: var(--muted); }
+  .facts strong { color: var(--fg); }
+
+  .plan { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); font-size: 0.92rem; }
+  .plan-head, .plan-foot { padding: 12px 16px; color: var(--dim); font-size: 0.8rem; }
+  .plan-foot { border-top: 1px solid var(--line); text-align: right; font-family: var(--mono); }
+  .task { display: flex; gap: 10px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); }
+  .task .model { margin-left: auto; color: var(--dim); font-family: var(--mono); font-size: 0.8rem; }
+  .task.done .state { color: var(--green); }
+  .task.run .state { color: var(--accent); animation: blink 1.6s steps(1) infinite; }
+  .task.wait { color: var(--muted); }
+  .task.wait .state { color: var(--dim); }
+
+  .grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px;
+    background: var(--line); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+    margin: 24px 0 72px;
+  }
+  .grid article { background: var(--bg); padding: 28px; }
+  .grid p { color: var(--muted); margin: 0; font-size: 0.95rem; }
+
+  .download { text-align: center; padding: 72px 0 96px; border-top: 1px solid var(--line); }
+  .platforms { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 32px 0 20px; }
+  .platform {
+    display: grid; gap: 4px; padding: 24px; text-decoration: none;
+    border: 1px solid var(--line); border-radius: 12px;
+  }
+  .platform:hover { border-color: var(--dim); }
+  .platform span { color: var(--dim); font-size: 0.85rem; }
+  .platform.mine { border-color: var(--accent); }
+
+  footer {
+    display: flex; justify-content: space-between; max-width: 1040px; margin: 0 auto;
+    padding: 24px; color: var(--dim); font-size: 0.85rem; border-top: 1px solid var(--line);
+  }
+
+  @media (max-width: 760px) {
+    .feature, .grid, .platforms { grid-template-columns: 1fr; }
+    .nav nav > a { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .caret, .task.run .state { animation: none; }
+    html { scroll-behavior: auto; }
+  }
+</style>
