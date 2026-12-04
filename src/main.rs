@@ -14,6 +14,7 @@ mod agents;
 mod app;
 mod backdrop;
 mod blocks;
+mod cli_models;
 mod colors;
 mod config;
 mod file_graph;

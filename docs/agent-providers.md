@@ -13,7 +13,25 @@ Para planificar sirve cualquiera de estos CLIs instalados; la ventana muestra so
 Claude Code (`claude -p` con `--json-schema`), Gemini CLI (`gemini --approval-mode plan -p`),
 Codex (`codex exec --sandbox read-only -`), Qwen Code (como Gemini) y Antigravity
 (`agy --mode plan -p` con `--json-schema`, el prompt como argumento). Gemini, Codex y Qwen reciben
-el esquema en las instrucciones y usan el modelo y la cuenta configurados en su propio CLI.
+el esquema en las instrucciones y usan la cuenta configurada en su propio CLI.
+
+## Modelos de Codex
+
+Codex guarda la lista de modelos que le da su servidor en `~/.codex/models_cache.json`
+(o en `$CODEX_HOME`). `cli_models::codex_models` la lee sin red, se queda con los de
+`visibility = "list"` ordenados por `priority` y descarta los nombres que no se podrían poner
+en una shell sin comillas. Sin esa caché, Codex se ofrece solo con su modelo configurado.
+
+- **Planificador:** además de «Codex» (el modelo de su `config.toml`), hay uno por modelo, con
+  id `codex-<modelo>` y `codex exec -m <modelo> --sandbox read-only -`. La lista se arma una
+  vez al abrir Orion; un modelo nuevo aparece al reiniciar.
+- **Ejecutores:** con la lista, Codex entra al equipo con un ejecutor por modelo
+  (`codex-<modelo>`, `codex -m <modelo> {prompt}`) en vez del genérico `codex`. En
+  Configuración → Agentes, la tarjeta de Codex tiene un interruptor por modelo, que se guarda en
+  `disabled_executors`; apagar `codex` los deja fuera a todos.
+
+Claude Code tampoco entra como agente detectado: sus modelos (Opus, Sonnet y Haiku) ya están en
+el catálogo, y un «Claude Code» con el modelo por defecto aparecería repetido en el equipo.
 
 ## Referencias de los comandos
 

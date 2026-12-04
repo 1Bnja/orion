@@ -2,9 +2,10 @@
 //! Ollama y un formulario para sumar un agente sin editar config.toml a mano.
 
 use super::Orion;
-use super::chrome::medium;
-use super::settings::{setting_row, viewport_id};
-use crate::agents::{Located, PROVIDERS, locate, slug};
+use super::chrome::{LOGO_SPACE, RADIUS, draw_logo, medium, toggle};
+use super::orchestrate::{display_name, member_group};
+use super::settings::{disclosure, group_heading, setting_row, viewport_id};
+use crate::agents::{Located, PROVIDERS, Provider, locate, slug};
 use crate::colors::theme;
 use crate::config::{Agent, Executor, Settings};
 use crate::orchestrator::{ExecutorSource, Subtask, agent_command, catalog_with_sources};
@@ -32,6 +33,8 @@ pub(super) struct AgentsPanel {
     saved: Option<String>,
     /// Pulsaste «Probar»: lo recoge `settings_window`, que puede abrir pestañas.
     pub(super) test: Option<TestRun>,
+    /// La lista de agentes que no están instalados, abierta.
+    show_missing: bool,
 }
 
 /// Lo que se va a lanzar al probar un agente.
@@ -219,17 +222,20 @@ impl Orion {
 
 /// El contenido de la sección. Los cambios van a `new`: la ventana los aplica y los guarda.
 pub(super) fn section(ui: &mut egui::Ui, new: &mut Settings, panel: &mut AgentsPanel) {
+    known_agents(ui, new, panel);
     difficulty(ui, new);
-    known_agents(ui, new);
     local_models(ui, new, panel);
     add_form(ui, new, panel);
     own_entries(ui, new);
 }
 
 fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(8.0);
-    ui.label(egui::RichText::new(text).font(medium(14.0)));
-    ui.add_space(4.0);
+    group_heading(ui, text);
+}
+
+/// Texto secundario que se ajusta al ancho.
+fn quiet(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(theme().muted())).wrap());
 }
 
 fn copy_button(ui: &mut egui::Ui, text: &str) {
@@ -238,11 +244,21 @@ fn copy_button(ui: &mut egui::Ui, text: &str) {
     }
 }
 
-/// Qué ejecutor preselecciona el orquestador para cada dificultad.
+/// Si el orquestador suma solo los agentes instalados, y qué ejecutor preselecciona para cada
+/// dificultad. La lista se agrupa por CLI, con el nombre de cada modelo.
 fn difficulty(ui: &mut egui::Ui, new: &mut Settings) {
     const PLANNER: &str = "Lo elige el planificador";
-    heading(ui, "Modelo según la dificultad");
+    heading(ui, "Orquestador");
+    setting_row(
+        ui,
+        "Sumar los agentes instalados",
+        "Ofrece al planificador los CLIs instalados que tienen plantilla",
+        |ui| {
+            toggle(ui, "", &mut new.auto_executors);
+        },
+    );
     let catalog = catalog_with_sources(new);
+    let label = |id: &str| format!("{} · {}", member_group(id), display_name(id));
     for (name, description, value) in [
         (
             "Subtareas simples",
@@ -257,82 +273,232 @@ fn difficulty(ui: &mut egui::Ui, new: &mut Settings) {
     ] {
         setting_row(ui, name, description, |ui| {
             let selected = if value.is_empty() {
-                PLANNER
+                PLANNER.to_string()
             } else {
-                value.as_str()
+                label(value)
             };
             egui::ComboBox::from_id_salt(name)
-                .selected_text(selected.to_string())
+                .width(200.0)
+                .selected_text(selected)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(value, String::new(), PLANNER);
+                    let mut last = String::new();
                     for (e, _) in &catalog {
-                        ui.selectable_value(value, e.id.clone(), &e.id);
+                        let group = member_group(&e.id);
+                        if group != last {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new(&group)
+                                    .size(11.0)
+                                    .color(theme().muted()),
+                            );
+                            last = group;
+                        }
+                        ui.selectable_value(value, e.id.clone(), display_name(&e.id));
                     }
                 });
         });
     }
 }
 
-/// Los agentes que Orion conoce: su estado y si el orquestador puede usarlos.
-fn known_agents(ui: &mut egui::Ui, new: &mut Settings) {
-    setting_row(
-        ui,
-        "Agentes detectados en el orquestador",
-        "Ofrece solos los instalados que tienen plantilla",
-        |ui| {
-            ui.checkbox(&mut new.auto_executors, "");
-        },
-    );
-    heading(ui, "Agentes conocidos");
+/// Los agentes que Orion conoce. Los instalados, en una tarjeta con su interruptor y sus modelos;
+/// los que faltan, en una lista plegada con el enlace para instalarlos.
+fn known_agents(ui: &mut egui::Ui, new: &mut Settings, panel: &mut AgentsPanel) {
+    heading(ui, "Agentes instalados");
     let installed = crate::agents::installed();
     let broken = crate::agents::broken();
     let catalog = catalog_with_sources(new);
+    let mut missing = Vec::new();
     for (i, provider) in PROVIDERS.iter().enumerate() {
-        let missing = broken.iter().find(|(j, _)| *j == i).map(|(_, path)| path);
-        let ready = installed.contains(&i);
-        let status = match missing {
-            _ if ready => format!("✔ Instalado · {}", provider.about),
-            Some(path) => format!(
-                "⚠ Instalación rota: falta {}\nReinstalar: {}",
-                path.display(),
-                provider.install
-            ),
-            None => format!("No instalado · {}", provider.install),
-        };
-        setting_row(ui, provider.name, &status, |ui| {
-            if !ready {
+        let broken = broken.iter().find(|(j, _)| *j == i).map(|(_, path)| path);
+        if installed.contains(&i) || broken.is_some() {
+            agent_card(ui, new, &catalog, provider, broken.map(|p| p.as_path()));
+        } else {
+            missing.push(provider);
+        }
+    }
+    if missing.len() == PROVIDERS.len() {
+        quiet(ui, "No encontré ningún agente instalado.");
+    }
+    if missing.is_empty() {
+        return;
+    }
+    ui.add_space(2.0);
+    let title = format!("Otros agentes compatibles ({})", missing.len());
+    if disclosure(ui, &title, panel.show_missing) {
+        panel.show_missing = !panel.show_missing;
+    }
+    if panel.show_missing {
+        ui.add_space(4.0);
+        for provider in missing {
+            setting_row(ui, provider.name, provider.about, |ui| {
                 copy_button(ui, provider.install);
-                return;
-            }
-            if provider.executor.is_none() {
-                ui.weak("Sin plantilla interactiva").on_hover_text(
-                    "Se abre desde la paleta, pero no recibe tareas del orquestador",
-                );
-                return;
-            }
-            let id = slug(provider.name);
-            let overridden = catalog.iter().any(|(e, source)| {
-                e.id == id && matches!(source, ExecutorSource::Profile | ExecutorSource::Executor)
             });
-            let mut on = overridden || !new.disabled_executors.contains(&id);
-            let enabled = new.auto_executors && !overridden;
-            let response = ui
-                .add_enabled(
-                    enabled,
-                    egui::Checkbox::new(&mut on, "Usar en el orquestador"),
-                )
-                .on_disabled_hover_text(if overridden {
-                    "Tu configuración ya define este ejecutor: quítalo abajo para usar el detectado"
-                } else {
-                    "Activa primero los agentes detectados en el orquestador"
+        }
+    }
+}
+
+/// Una tarjeta por agente instalado: logo, nombre, de dónde es y si recibe tareas del orquestador.
+/// Debajo, sus modelos: los de Claude siempre están; los de Codex se prenden y apagan de a uno.
+fn agent_card(
+    ui: &mut egui::Ui,
+    new: &mut Settings,
+    catalog: &[(Executor, ExecutorSource)],
+    provider: &Provider,
+    broken: Option<&std::path::Path>,
+) {
+    let t = theme();
+    let id = slug(provider.name);
+    egui::Frame::new()
+        .fill(t.bg)
+        .stroke(egui::Stroke::new(1.0, t.line()))
+        .corner_radius(RADIUS + 1.0)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (logo, _) =
+                    ui.allocate_exact_size(egui::vec2(LOGO_SPACE, 34.0), egui::Sense::hover());
+                draw_logo(ui, provider.logo, logo.left_center(), t.fg);
+                let text = (ui.available_width() - 170.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(text, 34.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(egui::RichText::new(provider.name).font(medium(13.5)));
+                        quiet(ui, provider.about);
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    agent_switch(ui, new, catalog, provider, broken.is_some());
                 });
-            if response.changed() {
-                new.disabled_executors.retain(|d| *d != id);
-                if !on {
-                    new.disabled_executors.push(id);
+            });
+            if let Some(path) = broken {
+                ui.add_space(6.0);
+                ui.colored_label(
+                    t.ansi[3],
+                    format!("Instalación rota: falta {}", path.display()),
+                );
+            }
+            match provider.command {
+                "claude" => {
+                    let models: Vec<String> = (catalog.iter())
+                        .filter(|(_, source)| *source == ExecutorSource::Claude)
+                        .map(|(e, _)| display_name(&e.id))
+                        .collect();
+                    if !models.is_empty() {
+                        models_divider(ui);
+                        quiet(ui, &format!("Modelos: {}", models.join(" · ")));
+                    }
                 }
+                "codex" if broken.is_none() => codex_models(ui, new, &id),
+                _ => {}
             }
         });
+    ui.add_space(8.0);
+}
+
+/// Lo que va a la derecha de la tarjeta: el interruptor del orquestador, o por qué no lo hay.
+fn agent_switch(
+    ui: &mut egui::Ui,
+    new: &mut Settings,
+    catalog: &[(Executor, ExecutorSource)],
+    provider: &Provider,
+    broken: bool,
+) {
+    let muted = |ui: &mut egui::Ui, text: &str| {
+        ui.label(egui::RichText::new(text).size(11.5).color(theme().muted()))
+    };
+    if broken {
+        copy_button(ui, provider.install);
+        return;
+    }
+    if provider.command == "claude" {
+        muted(ui, "Siempre en el orquestador");
+        return;
+    }
+    if provider.executor.is_none() {
+        muted(ui, "Solo desde la paleta")
+            .on_hover_text("Se abre desde la paleta, pero no recibe tareas del orquestador");
+        return;
+    }
+    let id = slug(provider.name);
+    let overridden = catalog.iter().any(|(e, source)| {
+        e.id == id && matches!(source, ExecutorSource::Profile | ExecutorSource::Executor)
+    });
+    let was = overridden || !new.disabled_executors.contains(&id);
+    let mut on = was;
+    let enabled = new.auto_executors && !overridden;
+    ui.add_enabled_ui(enabled, |ui| toggle(ui, "Orquestador", &mut on))
+        .inner
+        .on_disabled_hover_text(if overridden {
+            "Tu configuración ya define este ejecutor: quítalo abajo para usar el detectado"
+        } else {
+            "Activa primero «Sumar los agentes instalados»"
+        });
+    if enabled && on != was {
+        set_disabled(new, &id, !on);
+    }
+}
+
+fn set_disabled(new: &mut Settings, id: &str, off: bool) {
+    new.disabled_executors.retain(|d| d != id);
+    if off {
+        new.disabled_executors.push(id.to_string());
+    }
+}
+
+fn models_divider(ui: &mut egui::Ui) {
+    ui.add_space(8.0);
+    let (line, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(line, 0.0, theme().line());
+    ui.add_space(8.0);
+}
+
+/// Los modelos de Codex dentro de su tarjeta, cada uno con su interruptor. Apagar Codex entero
+/// (`codex_id`) los deja a todos fuera.
+fn codex_models(ui: &mut egui::Ui, new: &mut Settings, codex_id: &str) {
+    models_divider(ui);
+    let models = crate::cli_models::codex_models();
+    if models.is_empty() {
+        quiet(
+            ui,
+            "Codex todavía no guardó su lista de modelos: ábrelo una vez y vuelve. \
+             Mientras tanto, el orquestador usa el modelo de su config.toml.",
+        );
+        return;
+    }
+    let enabled = new.auto_executors && !new.disabled_executors.iter().any(|d| d == codex_id);
+    quiet(ui, "Modelos que recibe el orquestador");
+    ui.add_space(4.0);
+    for model in &models {
+        let id = crate::cli_models::codex_executor_id(model);
+        let was = !new.disabled_executors.contains(&id);
+        let mut on = was;
+        ui.horizontal(|ui| {
+            let text = (ui.available_width() - 44.0).max(120.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(text, 30.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(egui::RichText::new(&model.name).font(medium(12.5)));
+                    if !model.about.is_empty() {
+                        quiet(ui, &model.about);
+                    }
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(enabled, |ui| toggle(ui, "", &mut on))
+                    .inner
+                    .on_hover_text(format!("Ejecutor «{id}»"));
+            });
+        });
+        if enabled && on != was {
+            set_disabled(new, &id, !on);
+        }
     }
 }
 

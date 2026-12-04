@@ -413,11 +413,33 @@ pub(super) fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
 
 /// Una pastilla que se puede elegir: filtros, ejecutores, planificador.
 pub(super) fn chip(ui: &mut Ui, text: &str, on: bool, enabled: bool, check: bool) -> Response {
+    chip_sized(ui, text, on, enabled, check, None)
+}
+
+/// El ancho que ocupa `chip` con ese texto: para darles a varias el mismo ancho.
+pub(super) fn chip_width(ui: &Ui, text: &str, check: bool) -> f32 {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), medium(12.0), theme().fg);
+    galley.size().x + 20.0 + if check { 16.0 } else { 0.0 }
+}
+
+/// `chip` con un ancho fijo (si `width` lo pide): así una fila de chips queda en columnas. El
+/// texto va centrado, o después de la marca si la tiene.
+pub(super) fn chip_sized(
+    ui: &mut Ui,
+    text: &str,
+    on: bool,
+    enabled: bool,
+    check: bool,
+    width: Option<f32>,
+) -> Response {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), medium(12.0), theme().fg);
     let mark = if check { 16.0 } else { 0.0 };
-    let size = vec2(galley.size().x + 20.0 + mark, 26.0);
+    let natural = galley.size().x + 20.0 + mark;
+    let size = vec2(width.map_or(natural, |w| w.max(natural)), 26.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -453,10 +475,12 @@ pub(super) fn chip(ui: &mut Ui, text: &str, on: bool, enabled: bool, check: bool
             ui.painter().circle_stroke(c, 4.0, Stroke::new(1.0, color));
         }
     }
-    let pos = pos2(
-        rect.min.x + 10.0 + mark,
-        rect.center().y - galley.size().y / 2.0,
-    );
+    let x = if check {
+        rect.min.x + 10.0 + mark
+    } else {
+        rect.center().x - galley.size().x / 2.0
+    };
+    let pos = pos2(x, rect.center().y - galley.size().y / 2.0);
     ui.painter()
         .galley_with_override_text_color(pos, galley, color);
     response.on_hover_cursor(if enabled {

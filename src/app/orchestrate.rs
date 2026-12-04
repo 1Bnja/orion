@@ -14,16 +14,16 @@
 mod cleanup;
 mod graph;
 mod view;
+pub(super) use view::{display_name, member_group};
 
 use super::overlay;
 use super::{AgentStatus, AgentWatch, Orion, Tab, folder_name, same_path_key};
 use crate::agents::BranchSummary;
 use crate::file_graph::FileGraph;
 use crate::orchestrator::{
-    Dep, Gate, MAX_SUBTASKS, PLANNERS, Planner, Prepared, Subtask, add_subtask, agent_command,
-    conflict_note, forbid_parallel, gate, has_commits, launch_blocker, map_files, prepare_worktree,
-    project_check, project_instructions, remove_subtask, run_check, suggest_executors,
-    toggle_dependency,
+    Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, add_subtask, agent_command, conflict_note,
+    forbid_parallel, gate, has_commits, launch_blocker, map_files, prepare_worktree, project_check,
+    project_instructions, remove_subtask, run_check, suggest_executors, toggle_dependency,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -218,7 +218,7 @@ pub(super) struct Orchestrate {
     planner: Planner,
     /// El plan lanzado y cómo va cada subtarea; vacío = ninguno en curso.
     plan: Vec<(Subtask, Run)>,
-    /// Índice en `orchestrator::PLANNERS`: quién arma el plan.
+    /// Índice en `orchestrator::all_planners()`: quién arma el plan.
     planner_model: usize,
     /// El id del planificador que elegiste (None = ninguno todavía). Es lo que se guarda: si su
     /// CLI falta por un tiempo, `planner_model` pasa a otro sin olvidar tu elección.
@@ -296,7 +296,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(10);
 /// Lo que elegiste en un proyecto.
 #[derive(Clone, Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 struct Prefs {
-    /// El id en `PLANNERS` (no el índice: el orden puede cambiar).
+    /// El id en `all_planners()` (no el índice: el orden puede cambiar).
     #[serde(default)]
     planner: Option<String>,
     /// Los ids de los ejecutores apagados.
@@ -315,11 +315,12 @@ struct Stored {
     prefs: Prefs,
 }
 
-/// El índice en `PLANNERS` del planificador guardado; si no hay, ya no existe o no está entre
-/// los `available` (instalados), el primero de ellos.
+/// El índice en `all_planners()` del planificador guardado; si no hay, ya no existe o no está
+/// entre los `available` (instalados), el primero de ellos.
 fn planner_index(id: Option<&str>, available: &[usize]) -> usize {
+    let all = crate::orchestrator::all_planners();
     (available.iter().copied())
-        .find(|&i| Some(PLANNERS[i].id) == id)
+        .find(|&i| Some(all[i].id.as_str()) == id)
         .or_else(|| available.first().copied())
         .unwrap_or(0)
 }
@@ -915,8 +916,11 @@ impl Orion {
         }
         let tabs = self.orchestrate.tabs();
         let catalog = crate::orchestrator::catalog(&self.settings);
+        // Solo lo que se puede usar: un agente sin instalar no tiene nada que hacer en el equipo
+        // (se instala desde Configuración → Agentes, que sí los lista).
         let team: Vec<view::Member> = (catalog.iter())
             .map(|e| (e.clone(), crate::orchestrator::problem(e)))
+            .filter(|(_, problem)| problem.is_none())
             .collect();
         let activity = self.last_activity();
         let spend = view::Spend {
@@ -932,7 +936,7 @@ impl Orion {
         let o = self.orchestrate.list.get_mut(k)?;
         let step = o.step();
         let mut intents = Vec::new();
-        let shown = overlay::show(ctx, "orquestador", open, view::WIDTH, 0.045, |ui| {
+        let shown = overlay::show(ctx, "orquestador", open, view::WIDTH, view::TOP, |ui| {
             view::project_tabs(ui, &tabs, k, &mut intents);
             view::panel(ui, o, &step, &team, &activity, &spend, &mut intents);
         })?;
@@ -1077,7 +1081,7 @@ impl Orion {
         let mut catalog = crate::orchestrator::catalog(&self.settings);
         catalog.retain(|e| !o.excluded.contains(&e.id));
         let extra = self.settings.executors.len();
-        let model = &PLANNERS[o.planner_model];
+        let model = &crate::orchestrator::all_planners()[o.planner_model];
         let (simple, complex) = (
             self.settings.simple_executor.clone(),
             self.settings.complex_executor.clone(),
@@ -1940,7 +1944,8 @@ mod tests {
         assert_eq!(b.chosen.as_deref(), Some("ya-no-existe"));
         assert_eq!(b.excluded, HashSet::from(["y".to_string()]));
 
-        let gemini = PLANNERS.iter().position(|p| p.id == "gemini").unwrap();
+        let all = crate::orchestrator::all_planners();
+        let gemini = all.iter().position(|p| p.id == "gemini").unwrap();
         assert_eq!(planner_index(a.chosen.as_deref(), &[1, gemini]), gemini);
         // Desconocido o sin instalar: el primero disponible.
         assert_eq!(planner_index(b.chosen.as_deref(), &[1, gemini]), 1);
