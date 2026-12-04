@@ -1,8 +1,7 @@
-// La landing de Orion. Se publica en GitHub Pages (https://1bnja.github.io/orion/), por eso el
-// `base`: con dominio propio, `site` pasa a ser ese dominio y `base` se borra.
+// La landing de Orion, en https://orioncat.app (GitHub Pages; el DNS está en Cloudflare).
+// Inglés en /, español en /es/: los textos están en src/i18n.ts.
 import { defineConfig } from "astro/config";
 
 export default defineConfig({
-  site: "https://1bnja.github.io",
-  base: "/orion",
+  site: "https://orioncat.app",
 });

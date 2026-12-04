@@ -1,4 +1,5 @@
-# Pages: compila la landing (site/, Astro) y la publica en https://1bnja.github.io/orion/.
+# Pages: compila la landing (site/, Astro) y la publica en https://orioncat.app (dominio en
+# Settings → Pages; el DNS está en Cloudflare).
 # Corre cuando cambia site/ en main y después de cada Release, porque la página lee la versión y
 # los links de descarga de la última release al compilar.
 name: Pages
