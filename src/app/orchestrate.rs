@@ -14,12 +14,13 @@
 mod cleanup;
 mod graph;
 mod view;
-pub(super) use view::{display_name, member_group};
+pub(super) use view::{display_name, group_name, member_group};
 
 use super::overlay;
 use super::{AgentStatus, AgentWatch, Orion, Tab, folder_name, same_path_key};
 use crate::agents::BranchSummary;
 use crate::file_graph::FileGraph;
+use crate::i18n::{t, tf};
 use crate::orchestrator::{
     Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, add_subtask, agent_command, conflict_note,
     forbid_parallel, gate, has_commits, launch_blocker, map_files, prepare_worktree, project_check,
@@ -190,18 +191,22 @@ impl Run {
     /// Lo que muestra la ventana, y si es un problema.
     fn label(&self, title: &str) -> (String, bool) {
         match self {
-            Run::Waiting => ("esperando".into(), false),
-            Run::Working { .. } => ("trabajando".into(), false),
-            Run::Review { .. } => ("por revisar".into(), false),
-            Run::Blocked(why) => (format!("bloqueada: {why}"), true),
-            Run::Checking { .. } => ("comprobando".into(), false),
-            Run::CheckFailed { output, .. } => {
-                (format!("no pasó la comprobación:\n{output}"), true)
-            }
+            Run::Waiting => (t("esperando").into(), false),
+            Run::Working { .. } => (t("trabajando").into(), false),
+            Run::Review { .. } => (t("por revisar").into(), false),
+            Run::Blocked(why) => (tf("bloqueada: {why}", &[("why", why.as_str())]), true),
+            Run::Checking { .. } => (t("comprobando").into(), false),
+            Run::CheckFailed { output, .. } => (
+                tf(
+                    "no pasó la comprobación:\n{output}",
+                    &[("output", output.as_str())],
+                ),
+                true,
+            ),
             // Terminó o se cerró: el mismo motivo que verían las que dependen de ella.
             finished => match gate(&[(title, finished.dep())]) {
                 Gate::Blocked(why) => (why, true),
-                _ => ("lista".into(), false),
+                _ => (t("lista").into(), false),
             },
         }
     }
@@ -380,12 +385,11 @@ fn integrate_plan(o: &Orchestrate, ctx: &egui::Context) -> Receiver<String> {
     let (dir, ctx) = (o.dir.clone(), ctx.clone());
     std::thread::spawn(move || {
         let text = match crate::agents::integrate(&dir, &name, &branches) {
-            Ok(branch) => format!(
-                "{} integradas en {branch}, que quedó activa. Falta correr la comprobación, \
-                 hacer push y abrir el PR; después, «Limpiar».",
-                branches.len()
+            Ok(branch) => tf(
+                "{n} integradas en {branch}, que quedó activa. Falta correr la comprobación, hacer push y abrir el PR; después, «Limpiar».",
+                &[("n", &branches.len().to_string()), ("branch", &branch)],
             ),
-            Err(e) => format!("No pude integrar: {e}"),
+            Err(e) => tf("No pude integrar: {e}", &[("e", &e)]),
         };
         let _ = tx.send(text);
         ctx.request_repaint();
@@ -442,10 +446,9 @@ impl Orchestrators {
             Some((stored, unread)) => {
                 let mut all = Self::from_stored(stored);
                 if !unread.is_empty() {
-                    all.unread_note = Some(format!(
-                        "{} proyecto(s) de orchestrate.json son de otra versión de Orion: se \
-                         conservan sin abrirlos",
-                        unread.len()
+                    all.unread_note = Some(tf(
+                        "{n} proyecto(s) de orchestrate.json son de otra versión de Orion: se conservan sin abrirlos",
+                        &[("n", &unread.len().to_string())],
                     ));
                 }
                 all.unread = unread;
@@ -455,12 +458,12 @@ impl Orchestrators {
             None => {
                 let copy = crate::config::back_up(&path);
                 let note = match copy {
-                    Some(copy) => format!(
-                        "No pude leer orchestrate.json: quedó una copia en {}",
-                        copy.display()
+                    Some(copy) => tf(
+                        "No pude leer orchestrate.json: quedó una copia en {copia}",
+                        &[("copia", &copy.display().to_string())],
                     ),
                     None => {
-                        "No pude leer orchestrate.json: los planes guardados se perdieron".into()
+                        t("No pude leer orchestrate.json: los planes guardados se perdieron").into()
                     }
                 };
                 Self {
@@ -696,17 +699,17 @@ impl Orchestrate {
     fn status(&self) -> Option<&'static str> {
         if !self.plan.is_empty() {
             return Some(if self.plan.iter().all(|(_, run)| run.succeeded()) {
-                "listo"
+                t("listo")
             } else if self.paused {
-                "en pausa"
+                t("en pausa")
             } else {
-                "en curso"
+                t("en curso")
             });
         }
         match self.step() {
-            Step::Planning => Some("planificando"),
-            Step::Ready(..) => Some("por revisar"),
-            Step::Failed(_) => Some("falló"),
+            Step::Planning => Some(t("planificando")),
+            Step::Ready(..) => Some(t("por revisar")),
+            Step::Failed(_) => Some(t("falló")),
             Step::Writing => None,
         }
     }
@@ -761,14 +764,17 @@ impl Orchestrate {
             let result = match self.checks.get(branch).map(Receiver::try_recv) {
                 Some(Err(TryRecvError::Empty)) => continue,
                 Some(Ok(result)) => result,
-                _ => Err("se perdió la comprobación; reintenta".into()),
+                _ => Err(t("se perdió la comprobación; reintenta").into()),
             };
             self.checks.remove(branch.as_str());
             let (pane, branch, base) = (*pane, std::mem::take(branch), std::mem::take(base));
             *run = match result {
                 Ok(()) => Run::Review { pane, branch, base },
                 Err(output) => {
-                    news.push(format!("«{}» no pasó la comprobación", s.title));
+                    news.push(tf(
+                        "«{title}» no pasó la comprobación",
+                        &[("title", &s.title)],
+                    ));
                     Run::CheckFailed {
                         pane,
                         branch,
@@ -829,7 +835,7 @@ impl Orchestrate {
 /// "después de 1 y 2", con los números que muestra la ventana (desde 1).
 fn after_text(after: &[usize]) -> String {
     let n: Vec<String> = after.iter().map(|j| (j + 1).to_string()).collect();
-    format!("después de {}", n.join(", "))
+    tf("después de {lista}", &[("lista", &n.join(", "))])
 }
 
 impl Orion {
@@ -875,10 +881,10 @@ impl Orion {
         let root = match known {
             Some(repo) => Ok(repo),
             None => match self.session().and_then(|s| s.cwd.clone()) {
-                None => Err(
-                    "abre el orquestador desde una pestaña de PowerShell o zsh dentro del repo"
-                        .into(),
-                ),
+                None => Err(t(
+                    "abre el orquestador desde una pestaña de PowerShell o zsh dentro del repo",
+                )
+                .into()),
                 Some(cwd) => crate::agents::repo_root(&cwd),
             },
         };
@@ -890,7 +896,7 @@ impl Orion {
                 o.switch(last);
                 o.open = true;
             }
-            Err(e) => self.show_toast(format!("Orquestar: {e}")),
+            Err(e) => self.show_toast(tf("Orquestar: {e}", &[("e", &e)])),
         }
     }
 
@@ -983,7 +989,7 @@ impl Orion {
                 Intent::Resume => o.paused = false,
                 Intent::Integrate if o.integrating.is_none() => {
                     o.integrating = Some(integrate_plan(o, ctx));
-                    self.show_toast("Integrando las ramas del plan…");
+                    self.show_toast(t("Integrando las ramas del plan…"));
                 }
                 Intent::Integrate => {} // ya hay una integración en curso
                 Intent::Clean => self.ask_clean_plan(),
@@ -1107,10 +1113,13 @@ impl Orion {
                     let missing = crate::orchestrator::unavailable(&catalog);
                     let mut note = match extra {
                         0 => String::new(),
-                        n => format!("Agentes de tu config.toml: {n}."),
+                        n => tf("Agentes de tu config.toml: {n}.", &[("n", &n.to_string())]),
                     };
                     if !missing.is_empty() {
-                        note += &format!(" No disponibles: {}.", missing.join("; "));
+                        note += &tf(
+                            " No disponibles: {lista}.",
+                            &[("lista", &missing.join("; "))],
+                        );
                     }
                     Step::Ready(subtasks, offered, note, graph)
                 }
@@ -1208,7 +1217,10 @@ impl Orion {
                             None
                         }
                         Gate::Blocked(why) => {
-                            news.push(format!("«{title}» quedó bloqueada: {why}"));
+                            news.push(tf(
+                                "«{title}» quedó bloqueada: {why}",
+                                &[("title", &title), ("why", &why)],
+                            ));
                             Some(Run::Blocked(why))
                         }
                         // Su worktree (crearlo, fusionar dependencias, copiar archivos) se arma en un
@@ -1220,9 +1232,10 @@ impl Orion {
                                 Some((j, rx)) if *j == i => match rx.try_recv() {
                                     Ok(prepared) => Some(prepared),
                                     Err(TryRecvError::Empty) => None,
-                                    Err(TryRecvError::Disconnected) => {
-                                        Some(Err("se cortó la preparación de su worktree".into()))
-                                    }
+                                    Err(TryRecvError::Disconnected) => Some(Err(t(
+                                        "se cortó la preparación de su worktree",
+                                    )
+                                    .into())),
                                 },
                                 Some(_) => None,
                                 None => {
@@ -1242,9 +1255,10 @@ impl Orion {
                                 let (run, notice) = self.start_subtask(ctx, k, i, prepared);
                                 news.extend(notice);
                                 match &run {
-                                    Run::Blocked(why) => {
-                                        news.push(format!("«{title}» no arrancó: {why}"))
-                                    }
+                                    Run::Blocked(why) => news.push(tf(
+                                        "«{title}» no arrancó: {why}",
+                                        &[("title", &title), ("why", why.as_str())],
+                                    )),
                                     _ => launched.push(title),
                                 }
                                 run
@@ -1262,11 +1276,17 @@ impl Orion {
         }
         if !launched.is_empty() {
             let mut text = match launched.as_slice() {
-                [one] => format!("«{one}» arrancó en su rama"),
-                many => format!("{} agentes arrancaron, cada uno en su rama", many.len()),
+                [one] => tf("«{one}» arrancó en su rama", &[("one", one.as_str())]),
+                many => tf(
+                    "{n} agentes arrancaron, cada uno en su rama",
+                    &[("n", &many.len().to_string())],
+                ),
             };
             if waiting > 0 {
-                text += &format!("; {waiting} esperan a otras subtareas (las ves en Orquestar)");
+                text += &tf(
+                    "; {n} esperan a otras subtareas (las ves en Orquestar)",
+                    &[("n", &waiting.to_string())],
+                );
             }
             news.insert(0, text);
         }
@@ -1325,7 +1345,10 @@ impl Orion {
                             && branches.contains(branch)
                             && o.committed.insert(branch.clone())
                         {
-                            news.push(format!("«{}» ya hizo commit en su rama", s.title));
+                            news.push(tf(
+                                "«{title}» ya hizo commit en su rama",
+                                &[("title", &s.title)],
+                            ));
                         }
                     }
                     o.checking = None;
@@ -1431,9 +1454,12 @@ impl Orion {
             Ok(_) => {
                 let o = &mut self.orchestrate.list[k];
                 o.reviews.remove(&branch);
-                o.plan[i].1 = Run::Blocked("la descartaste en la revisión".into());
+                o.plan[i].1 = Run::Blocked(t("la descartaste en la revisión").into());
             }
-            Err(e) => self.show_toast(format!("No pude descartar «{branch}»: {e}")),
+            Err(e) => self.show_toast(tf(
+                "No pude descartar «{branch}»: {e}",
+                &[("branch", &branch), ("e", &e)],
+            )),
         }
     }
 
@@ -1500,7 +1526,7 @@ impl Orion {
                 let command =
                     |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog, map);
                 if !self.launch_agent(ctx, Some(path.clone()), &s.title, false, command) {
-                    self.show_toast("No pude abrir una pestaña para su agente");
+                    self.show_toast(t("No pude abrir una pestaña para su agente"));
                     return;
                 }
                 let tab = &mut self.tabs[self.active];
@@ -1542,9 +1568,9 @@ impl Orion {
         let notice = prepared.conflict.as_ref().map(|conflict| {
             s.prompt = format!("{} {}", conflict_note(conflict), s.prompt);
             let files = conflict.files.join(", ");
-            format!(
-                "«{}» arrancó con un conflicto para resolver en {files}",
-                s.title
+            tf(
+                "«{title}» arrancó con un conflicto para resolver en {files}",
+                &[("title", &s.title), ("files", &files)],
             )
         });
         if let Some(common) = project_instructions(&repo) {
@@ -1554,7 +1580,7 @@ impl Orion {
         let map = crate::project_map::find(&repo);
         let command = |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog, map);
         if !self.launch_agent(ctx, Some(path.clone()), &s.title, false, command) {
-            return (Run::Blocked("no pude abrir su pestaña".into()), None);
+            return (Run::Blocked(t("no pude abrir su pestaña").into()), None);
         }
         // `launch_agent` la tomó por una terminal en esa carpeta: es un worktree de `repo`.
         let tab = &mut self.tabs[self.active];
