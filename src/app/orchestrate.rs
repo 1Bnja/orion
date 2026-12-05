@@ -433,6 +433,11 @@ pub(super) struct Orchestrators {
 }
 
 impl Orchestrators {
+    /// Si algún plan está armando el worktree de una subtarea (todavía sin pestaña).
+    pub(super) fn starting(&self) -> bool {
+        self.list.iter().any(|o| o.starting.is_some())
+    }
+
     /// Las preferencias de cada repo y los planes que quedaron sin terminar la última vez, cada
     /// uno en pausa.
     pub(super) fn restore() -> Self {
@@ -1448,9 +1453,9 @@ impl Orion {
         for n in tabs {
             self.remove_tab(ctx, n);
         }
-        let done = crate::agents::remove_worktree(&repo, &tree, &branch)
-            .and_then(|_| crate::agents::git(&repo, &["branch", "-D", &branch]));
-        match done {
+        // El mismo que «Descartar rama…» de la pestaña: fuerza aunque haya cambios sin commitear,
+        // y lo que ya no está (la carpeta o la rama) cuenta como descartado.
+        match crate::agents::discard_worktree(&repo, &tree, &branch) {
             Ok(_) => {
                 let o = &mut self.orchestrate.list[k];
                 o.reviews.remove(&branch);
