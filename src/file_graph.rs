@@ -145,20 +145,16 @@ fn collect_files(root: &Path) -> Result<(Vec<String>, usize), String> {
 /// Lista archivos del repositorio respetando `.gitignore` (incluidos los nuevos sin commitear).
 /// Devuelve `None` si `root` no pertenece a un repo Git o si `git` falla.
 fn git_ls_files(root: &Path) -> Option<Vec<String>> {
-    let out = crate::update::quiet("git")
-        .arg("-C")
-        .arg(root)
-        .args([
-            "-c",
-            "core.quotepath=false",
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .output()
-        .ok()?;
+    let args = [
+        "-c",
+        "core.quotepath=false",
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ];
+    let out = crate::git::command(root, &args).output().ok()?;
     if !out.status.success() {
         return None;
     }

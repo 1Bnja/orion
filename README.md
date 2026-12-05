@@ -129,7 +129,7 @@ never run automatically. The assistant is disabled by default.
   PowerShell on macOS and Linux.
 - **A complete terminal:** 24-bit color, mouse support, full-screen apps, `Ctrl+click` on links and
   `file:line` paths, and multi-line input with `Shift+Enter`.
-- **Automatic updates** on Windows and macOS.
+- **Automatic updates** on Windows, macOS and Linux.
 
 ## Installation
 
@@ -176,8 +176,8 @@ install -Dm644 orion.desktop ~/.local/share/applications/orion.desktop
 install -Dm644 orion.png ~/.local/share/icons/hicolor/256x256/apps/orion.png
 ```
 
-Make sure `~/.local/bin` is on your `PATH`. To uninstall, remove those three files and, optionally,
-`~/.config/orion`. Automatic updates are not available on Linux yet; download new releases manually.
+Make sure `~/.local/bin` is on your `PATH`. Orion updates itself on Linux too. To uninstall, remove
+those three files and, optionally, `~/.config/orion`.
 
 ### Build from source
 

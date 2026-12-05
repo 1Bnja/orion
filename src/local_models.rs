@@ -13,7 +13,7 @@ pub(crate) fn ollama_models() -> Vec<String> {
     match &*cache {
         Some((at, models)) if at.elapsed() < Duration::from_secs(30) => models.clone(),
         _ => {
-            let models = crate::update::quiet("ollama")
+            let models = crate::process::quiet("ollama")
                 .arg("list")
                 .output()
                 .ok()

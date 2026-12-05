@@ -1,18 +1,20 @@
 //! Actualizador: busca una versión más nueva en GitHub Releases y la instala sin salir de Orion.
 //!
 //! Usa programas que ya vienen con el sistema, sin librerías de red:
-//! - `curl` para preguntar cuál es la última versión y bajar el zip,
-//! - `certutil.exe` (Windows) o `shasum` (macOS) para verificar el SHA256 que publica la release,
-//! - `tar.exe` (Windows) o `ditto` (macOS) para descomprimir.
+//! - `curl` para preguntar cuál es la última versión y bajar el archivo,
+//! - `certutil.exe` (Windows), `shasum` (macOS) o `sha256sum` (Linux) para verificar el SHA256 que
+//!   publica la release,
+//! - `tar.exe` (Windows), `ditto` (macOS) o `tar` (Linux) para descomprimir.
 //!
 //! Lo descargado así no lleva la marca de "descargado de internet" que pone el navegador,
 //! así que ni SmartScreen ni Gatekeeper vuelven a avisar al abrir la versión nueva.
 //!
-//! Qué se reemplaza: en Windows, el orion.exe; en macOS, la Orion.app entera.
+//! Qué se reemplaza: en Windows, el orion.exe; en macOS, la Orion.app entera; en Linux, el binario.
 //!
 //! Todo corre en un hilo aparte (bajar un zip tarda): la UI solo mira `Updater::state`.
 
 use crate::i18n::{t, tf};
+use crate::process::{CURL, quiet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -67,8 +69,8 @@ impl Updater {
         if matches!(self.state(), State::Checking | State::Installing(_)) {
             return;
         }
-        // Las releases traen Windows y macOS: en otro sistema no hay qué bajar.
-        if cfg!(not(any(windows, target_os = "macos"))) {
+        // Las releases traen Windows, macOS y Linux: en otro sistema no hay qué bajar.
+        if cfg!(not(any(windows, target_os = "macos", target_os = "linux"))) {
             return self.set(State::CheckFailed(
                 t("en este sistema no se actualiza solo").into(),
             ));
@@ -101,37 +103,29 @@ impl Updater {
     }
 }
 
-#[cfg(windows)]
-pub(crate) const CURL: &str = "curl.exe";
-#[cfg(not(windows))]
-pub(crate) const CURL: &str = "curl";
 /// Adónde tirar lo que no nos interesa guardar.
 #[cfg(windows)]
 const NULL: &str = "NUL";
 #[cfg(not(windows))]
 const NULL: &str = "/dev/null";
 
-/// El archivo de la release para esta plataforma, sin el ".zip".
+/// El archivo de la release para esta plataforma, sin la extensión.
 fn asset_name(version: &str) -> String {
     if cfg!(windows) {
         format!("orion-{version}-windows-x64")
-    } else {
+    } else if cfg!(target_os = "macos") {
         format!("orion-{version}-macos")
+    } else {
+        format!("orion-{version}-linux-x64")
     }
 }
 
-/// Un programa sin que aparezca una consola negra (en Windows; Orion es una app de ventana).
-pub(crate) fn quiet(program: &str) -> Command {
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut cmd = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
+/// La extensión del archivo de la release (ver `scripts/package*`).
+const EXT: &str = if cfg!(target_os = "linux") {
+    "tar.gz"
+} else {
+    "zip"
+};
 
 /// Corre el comando y devuelve lo que imprimió, o un error legible.
 fn run(cmd: &mut Command, what: &str) -> Result<String, String> {
@@ -186,7 +180,7 @@ fn install(version: &str) -> Result<(), String> {
 /// adentro al binario (…/Orion.app/Contents/MacOS/orion).
 fn installed() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    if cfg!(windows) {
+    if cfg!(not(target_os = "macos")) {
         return Ok(exe);
     }
     app_bundle(&exe)
@@ -203,12 +197,12 @@ fn app_bundle(exe: &Path) -> Option<PathBuf> {
 /// Devuelve dónde quedó lo nuevo (orion.exe u Orion.app).
 fn download(version: &str) -> Result<PathBuf, String> {
     let name = asset_name(version);
-    let base = format!("https://github.com/{REPO}/releases/download/v{version}/{name}.zip");
+    let base = format!("https://github.com/{REPO}/releases/download/v{version}/{name}.{EXT}");
     let dir = std::env::temp_dir().join(format!("orion-update-{version}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let zip = dir.join(format!("{name}.zip"));
-    let sha = dir.join(format!("{name}.zip.sha256"));
+    let zip = dir.join(format!("{name}.{EXT}"));
+    let sha = dir.join(format!("{name}.{EXT}.sha256"));
 
     for (url, dest) in [(base.clone(), &zip), (format!("{base}.sha256"), &sha)] {
         run(
@@ -236,9 +230,13 @@ fn unpack(dir: &Path, name: &str, zip: &Path, sha: &Path) -> Result<PathBuf, Str
         let mut cmd = quiet("tar.exe");
         cmd.arg("-xf").arg(zip).arg("-C").arg(dir);
         cmd
-    } else {
+    } else if cfg!(target_os = "macos") {
         let mut cmd = quiet("ditto"); // como lo comprimió scripts/package-macos.sh
         cmd.args(["-x", "-k"]).arg(zip).arg(dir);
+        cmd
+    } else {
+        let mut cmd = quiet("tar");
+        cmd.arg("-xzf").arg(zip).arg("-C").arg(dir);
         cmd
     };
     run(&mut extract, t("no pude descomprimir"))?;
@@ -246,6 +244,9 @@ fn unpack(dir: &Path, name: &str, zip: &Path, sha: &Path) -> Result<PathBuf, Str
     let (new, binary) = if cfg!(windows) {
         let exe = dir.join(name).join("orion.exe");
         (exe.clone(), exe)
+    } else if cfg!(target_os = "linux") {
+        let bin = dir.join(name).join("orion");
+        (bin.clone(), bin)
     } else {
         let app = dir.join("Orion.app");
         (app.clone(), app.join("Contents/MacOS/orion"))
@@ -279,17 +280,27 @@ fn sha256(file: &Path) -> Result<String, String> {
 /// El SHA256 de `file`, en hexadecimal.
 #[cfg(not(windows))]
 fn sha256(file: &Path) -> Result<String, String> {
-    // shasum imprime "HASH  ruta".
-    let out = run(
-        quiet("shasum").args(["-a", "256"]).arg(file),
-        t("no pude verificar la descarga"),
-    )?;
+    // Los dos imprimen "HASH  ruta".
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut cmd = quiet("shasum");
+        cmd.args(["-a", "256"]);
+        cmd
+    } else {
+        quiet("sha256sum")
+    };
+    let out = run(cmd.arg(file), t("no pude verificar la descarga"))?;
     Ok(out.split_whitespace().next().unwrap_or_default().into())
 }
 
 /// La versión vieja, al lado de la actual (orion.old.exe u Orion.old.app). Se borra al abrir la nueva.
 fn old_path(current: &Path) -> PathBuf {
-    current.with_extension(if cfg!(windows) { "old.exe" } else { "old.app" })
+    current.with_extension(if cfg!(windows) {
+        "old.exe"
+    } else if cfg!(target_os = "macos") {
+        "old.app"
+    } else {
+        "old"
+    })
 }
 
 /// Borra un archivo o una carpeta (una .app es una carpeta), si existe.
@@ -371,6 +382,19 @@ pub(crate) fn restart() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_asset_name_matches_the_release_scripts() {
+        let name = asset_name("1.2.3");
+        let system = if cfg!(windows) {
+            "windows-x64"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux-x64"
+        };
+        assert_eq!(name, format!("orion-1.2.3-{system}"));
+    }
 
     #[test]
     fn versions() {

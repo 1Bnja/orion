@@ -65,6 +65,7 @@ use eframe::egui;
 use menu::SettingsMenu;
 use palette::Palette;
 use panes::{Side, Split};
+use portable_pty::{Child, MasterPty};
 use project::Project;
 use session::{AgentStatus, AgentWatch, Session};
 use std::path::PathBuf;
@@ -452,6 +453,9 @@ pub(crate) struct Orion {
     toast: Option<(String, Instant)>,
     /// La limpieza de worktrees en curso: avisa su resumen al terminar.
     cleaning: Option<Receiver<String>>,
+    /// Avisos de los hilos que terminan de cerrar pestañas (ver `close_tab`). Un solo canal para
+    /// todos: varios cierres seguidos no se pisan.
+    closing: (mpsc::Sender<String>, Receiver<String>),
     /// Por qué panel empieza a procesar salida este frame (ver `OUTPUT_BUDGET`).
     output_turn: usize,
     /// Pestañas de agente que esperan a que su worktree termine de crearse.
@@ -774,6 +778,7 @@ impl Orion {
             sidebar_hidden: false,
             toast: None,
             cleaning: None,
+            closing: mpsc::channel(),
             output_turn: 0,
             worktree_jobs: Vec::new(),
             window_title: String::new(),
@@ -1258,47 +1263,54 @@ impl Orion {
     }
 
     /// Cierra una pestaña (y las shells de todos sus paneles). Si era la última, queda el inicio vacío.
+    /// La fila se va en este frame; matar las shells y revisar el worktree (hasta 1 s por shell y
+    /// varios git) corre en un hilo que avisa por `closing`.
+    /// ponytail: si Orion se cierra antes de que el hilo termine, un worktree vacío queda en disco;
+    /// lo borra «Limpiar worktrees».
     fn close_tab(&mut self, ctx: &egui::Context, index: usize) {
-        let tab = self.remove_tab(ctx, index);
+        let (worktree, repo, shells) = self.detach_tab(ctx, index);
         // Otra terminal sigue en ese worktree (un split): ni se borra ni hay nada que avisar.
         let shared = |path: &std::path::Path| {
             let key = same_path_key(path);
             (self.tabs.iter())
                 .any(|t| t.worktree.as_deref().map(same_path_key) == Some(key.clone()))
         };
-        if tab.worktree.as_deref().is_some_and(shared) {
-            return;
-        }
-        // Un worktree sin trabajo (nada sin commitear ni commits propios) se borra sin preguntar.
-        // ponytail: git en el hilo de la ventana (tarda poco).
-        if let (Some(path), Some(repo)) = (&tab.worktree, &tab.repo) {
-            let state = crate::agents::current_branch(path)
-                .and_then(|b| crate::agents::branch_summary(repo, path, &b).map(|s| (b, s)));
-            match state {
-                Ok((branch, s)) if !s.dirty && s.commits.is_empty() => {
-                    if let Err(e) = crate::agents::remove_worktree(repo, path, &branch) {
-                        self.show_toast(tf("No pude borrar el worktree vacío: {error}", &[("error", &e.to_string())]));
-                    }
-                }
-                _ => self.show_toast(
-                    t("El worktree tiene trabajo: clic derecho → Ver cambios / Fusionar antes de cerrar"),
-                ),
+        let worktree = worktree.filter(|path| !shared(path)).zip(repo);
+        let tx = self.closing.0.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            kill_shells(shells);
+            if let Some(text) = worktree.and_then(|(path, repo)| drop_empty_worktree(&repo, &path))
+            {
+                let _ = tx.send(text);
+                ctx.request_repaint();
             }
-        }
+        });
     }
 
     /// Quita una pestaña, mata sus shells y espera a que salgan. No toca su worktree ni avisa.
-    fn remove_tab(&mut self, ctx: &egui::Context, index: usize) -> Tab {
-        let mut tab = self.tabs.remove(index);
-        for session in tab.panes_mut().into_iter().flat_map(Split::leaves_mut) {
-            let child = &mut session.shell.child;
-            let _ = child.kill();
-            // Mientras viva, en Windows bloquea su carpeta. Con tope, para no colgar la ventana.
-            let start = Instant::now();
-            while matches!(child.try_wait(), Ok(None)) && start.elapsed() < Duration::from_secs(1) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
+    /// ponytail: espera en el hilo de la ventana (hasta 1 s por shell) porque quien la llama borra
+    /// el worktree justo después y en Windows la shell viva bloquea la carpeta. Si molesta, mover
+    /// también ese borrado a un hilo, como `close_tab`.
+    fn remove_tab(&mut self, ctx: &egui::Context, index: usize) {
+        let (.., shells) = self.detach_tab(ctx, index);
+        kill_shells(shells);
+    }
+
+    /// Saca una pestaña de la lista y devuelve su worktree, su repo y sus shells, todavía vivas
+    /// (ver `kill_shells`).
+    fn detach_tab(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+    ) -> (Option<PathBuf>, Option<PathBuf>, Vec<Dying>) {
+        let tab = self.tabs.remove(index);
+        let shells = match tab.content {
+            Content::Terminal(panes) => (panes.into_leaves().into_iter())
+                .map(|session| (session.shell.master, session.shell.child))
+                .collect(),
+            Content::Graph(_) | Content::FileGraph(_) => Vec::new(),
+        };
         if self.tabs.is_empty() {
             self.active = 0;
             if self.window_title != "Orion" {
@@ -1308,7 +1320,7 @@ impl Orion {
         } else {
             self.active = active_after_close(self.active, index, self.tabs.len());
         }
-        tab
+        (tab.worktree, tab.repo, shells)
     }
 
     /// Enfoca la pestaña Grafo del repo de la pestaña `i`, o abre una (queda activa: así carga).
@@ -1409,7 +1421,7 @@ impl Orion {
         let branch = crate::agents::current_branch(&worktree);
         // Primero se cierran las shells (en Windows bloquean la carpeta): la de la pestaña y las
         // de los splits que abriste en el mismo worktree. Sin el aviso de worktree.
-        self.close_tab(ctx, i);
+        self.remove_tab(ctx, i);
         let key = same_path_key(&worktree);
         let inside = |t: &Tab| t.worktree.as_deref().map(same_path_key) == Some(key.clone());
         while let Some(n) = self.tabs.iter().position(inside) {
@@ -2346,6 +2358,45 @@ fn default_shell(settings: &Settings) -> usize {
     usable_shell(find_shell(&settings.shell).unwrap_or(0))
 }
 
+/// Lo que queda de una shell al cerrar su panel. El resto de la `Session` no es `Send` y soltarlo
+/// no bloquea; soltar el `master` sí puede (ClosePseudoConsole), así que viaja con el proceso.
+type Dying = (Box<dyn MasterPty + Send>, Box<dyn Child + Send + Sync>);
+
+/// Mata las shells y espera a que salgan.
+fn kill_shells(shells: Vec<Dying>) {
+    for (_master, mut child) in shells {
+        let _ = child.kill();
+        // Mientras viva, en Windows bloquea su carpeta. Con tope, para no esperar para siempre.
+        let start = Instant::now();
+        while matches!(child.try_wait(), Ok(None)) && start.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Un worktree sin trabajo (nada sin commitear ni commits propios) se borra sin preguntar.
+/// Devuelve el aviso a mostrar, si hay alguno.
+fn drop_empty_worktree(repo: &std::path::Path, path: &std::path::Path) -> Option<String> {
+    let state = crate::agents::current_branch(path)
+        .and_then(|b| crate::agents::branch_summary(repo, path, &b).map(|s| (b, s)));
+    match state {
+        Ok((branch, s)) if !s.dirty && s.commits.is_empty() => {
+            crate::agents::remove_worktree(repo, path, &branch)
+                .err()
+                .map(|e| {
+                    tf(
+                        "No pude borrar el worktree vacío: {error}",
+                        &[("error", &e)],
+                    )
+                })
+        }
+        _ => Some(
+            t("El worktree tiene trabajo: clic derecho → Ver cambios / Fusionar antes de cerrar")
+                .into(),
+        ),
+    }
+}
+
 /// Qué pestaña queda activa al cerrar la `closed`, si quedan `left`.
 /// La activa sigue siendo la misma pestaña: si cerraste una de su izquierda, su índice baja uno.
 /// Si cerraste la activa, queda la de su derecha (o la de su izquierda si era la última).
@@ -2492,6 +2543,9 @@ impl eframe::App for Orion {
             }
         }
         self.sync_view();
+        while let Ok(text) = self.closing.1.try_recv() {
+            self.show_toast(text);
+        }
         if let Some(rx) = &self.cleaning {
             match rx.try_recv() {
                 Ok(text) => {
@@ -2740,6 +2794,36 @@ mod tests {
         view.as_ref()
             .map(|v| v.leaves().into_iter().copied().collect())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn closing_removes_only_a_worktree_without_work() {
+        let repo = std::env::temp_dir().join(format!("orion-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| crate::agents::git(&repo, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "orion"]);
+        git(&["config", "user.email", "orion@example.com"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        let (empty, busy) = (repo.join("vacio"), repo.join("ocupado"));
+        for (path, branch) in [(&empty, "orion/vacio"), (&busy, "orion/ocupado")] {
+            git(&[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                &path.to_string_lossy(),
+            ]);
+        }
+        std::fs::write(busy.join("nuevo.txt"), "trabajo").unwrap();
+
+        assert_eq!(drop_empty_worktree(&repo, &empty), None);
+        assert!(!empty.exists());
+        assert!(drop_empty_worktree(&repo, &busy).is_some());
+        assert!(busy.join("nuevo.txt").exists());
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]

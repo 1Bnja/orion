@@ -118,7 +118,7 @@ pub(crate) fn open(link: Link) {
                 (Some(l), None) => format!("{}:{l}", path.display()),
                 _ => path.display().to_string(),
             };
-            let code = crate::update::quiet(CODE).args(["-g", &target]).status();
+            let code = crate::process::quiet(CODE).args(["-g", &target]).status();
             if !code.is_ok_and(|s| s.success()) {
                 let _ = Command::new(OPENER).arg(&path).spawn();
             }

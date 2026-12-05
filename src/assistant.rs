@@ -356,7 +356,7 @@ fn chat(settings: &AssistantSettings, messages: Value) -> Result<String, String>
     }
     let key = api_key(settings)?;
     let config = curl_config(settings, key.as_deref(), &request_body(settings, messages));
-    let mut child = crate::update::quiet(crate::update::CURL)
+    let mut child = crate::process::quiet(crate::process::CURL)
         .args(["-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

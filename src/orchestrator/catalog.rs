@@ -1,0 +1,289 @@
+//! Qué hay para planificar y ejecutar: los planificadores de cada CLI y el catálogo de ejecutores,
+//! con lo que está instalado y lo que no.
+
+use super::*;
+
+/// Los ejecutores de Claude, siempre disponibles: id, para qué sirve (va en las instrucciones).
+pub(super) const CLAUDE: [(&str, &str); 3] = [
+    (
+        "claude-opus-5-5",
+        "Diseño, arquitectura y problemas difíciles",
+    ),
+    ("claude-sonnet-5-5", "Funciones, arreglos y tests"),
+    (
+        "claude-haiku-5-5",
+        "Cambios simples: renombrar, formatear y documentar",
+    ),
+];
+
+/// Quién puede armar el plan. La ventana ofrece solo los que tienen `binary` instalado.
+#[derive(Clone, Debug)]
+pub(crate) struct PlannerCli {
+    /// Lo que se guarda como elección: no cambia aunque cambie el orden de la lista.
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// El CLI al que pertenece, para agrupar los modelos en la ventana.
+    pub(crate) group: &'static str,
+    pub(crate) binary: &'static str,
+    pub(crate) about: String,
+    /// Lo que se pasa a `--model`/`-m`; None = el que tenga configurado el CLI.
+    pub(crate) model: Option<String>,
+}
+
+impl PlannerCli {
+    pub(super) fn new(
+        id: &str,
+        name: &str,
+        group: &'static str,
+        binary: &'static str,
+        about: &str,
+        model: Option<&str>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            group,
+            binary,
+            about: about.into(),
+            model: model.map(Into::into),
+        }
+    }
+}
+
+/// Todos los planificadores: los de Claude, los otros CLIs con su modelo configurado y, después de
+/// Codex, uno por cada modelo que Codex ofrece. Se arma una vez por sesión de Orion: la ventana
+/// guarda la posición del elegido, así que la lista no puede cambiar mientras está abierta.
+pub(crate) fn all_planners() -> &'static [PlannerCli] {
+    static ALL: std::sync::OnceLock<Vec<PlannerCli>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| build_planners(&crate::cli_models::codex_models()))
+}
+
+pub(super) fn build_planners(codex: &[crate::cli_models::CliModel]) -> Vec<PlannerCli> {
+    let claude = |id: &str, name: &str, about: &str| {
+        PlannerCli::new(id, name, "Claude Code", "claude", about, Some(id))
+    };
+    let mut all = vec![
+        claude(
+            "claude-opus-5-5",
+            "Opus 5.5",
+            "Recomendado. El mejor reparto en tareas grandes o con partes que dependen entre sí.",
+        ),
+        claude(
+            "claude-sonnet-5-5",
+            "Sonnet 5.5",
+            "Más rápido y consume menos. Ideal para tareas acotadas.",
+        ),
+        claude(
+            "claude-haiku-5-5",
+            "Haiku 5.5",
+            "El más económico. Úsalo cuando el reparto es evidente.",
+        ),
+        claude(
+            "claude-fable-5-2",
+            "Fable 5.2",
+            "El más potente, para tareas muy complejas. Puede no estar incluido en tu plan.",
+        ),
+        PlannerCli::new(
+            "codex",
+            "Codex",
+            "Codex",
+            "codex",
+            "Codex de OpenAI con tu cuenta y el modelo de su config.toml (sandbox de solo lectura).",
+            None,
+        ),
+    ];
+    for model in codex {
+        let about = match model.about.as_str() {
+            "" => "Codex de OpenAI con este modelo (sandbox de solo lectura).".to_string(),
+            about => format!("{about} Con Codex, en sandbox de solo lectura."),
+        };
+        all.push(PlannerCli {
+            id: crate::cli_models::codex_executor_id(model),
+            name: model.name.clone(),
+            group: "Codex",
+            binary: "codex",
+            about,
+            model: Some(model.slug.clone()),
+        });
+    }
+    all.extend([
+        PlannerCli::new(
+            "gemini",
+            "Gemini",
+            "Gemini CLI",
+            "gemini",
+            "Gemini CLI con tu cuenta de Google y el modelo que tenga configurado (modo plan: solo lectura).",
+            None,
+        ),
+        PlannerCli::new(
+            "qwen",
+            "Qwen",
+            "Qwen Code",
+            "qwen",
+            "Qwen Code con el modelo que tenga configurado (modo plan: solo lectura).",
+            None,
+        ),
+        PlannerCli::new(
+            "antigravity",
+            "Antigravity",
+            "Antigravity CLI",
+            "agy",
+            "Antigravity CLI de Google con el modelo que tenga configurado (modo plan: solo lectura).",
+            None,
+        ),
+    ]);
+    all
+}
+
+/// Los planificadores con su programa instalado, como índices en `all_planners()`.
+pub(crate) fn planners() -> Vec<usize> {
+    use crate::agents::{Located, locate};
+    let all = all_planners();
+    (0..all.len())
+        .filter(|&i| matches!(locate(all[i].binary), Some(Located::Ready(_))))
+        .collect()
+}
+
+/// Procedencia de la definición ganadora de un ejecutor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExecutorSource {
+    Claude,
+    Detected,
+    Profile,
+    Executor,
+}
+
+/// Catálogo sin ids repetidos. `installed` filtra luego los programas disponibles.
+pub(crate) fn catalog(settings: &Settings) -> Vec<Executor> {
+    catalog_with_sources(settings)
+        .into_iter()
+        .map(|(executor, _)| executor)
+        .collect()
+}
+
+/// El mismo catálogo con su procedencia, para que la UI pueda mostrarla.
+/// Precedencia: Claude < providers < perfiles < executors; dentro de cada capa gana el último.
+/// `Detected` identifica los providers conocidos, aunque su binario todavía no esté instalado.
+pub(crate) fn catalog_with_sources(settings: &Settings) -> Vec<(Executor, ExecutorSource)> {
+    catalog_from(settings, &detected_codex_models())
+}
+
+/// Los modelos de Codex que entran al catálogo. En las pruebas, ninguno: así no dependen de lo
+/// que tenga instalado la máquina donde corren (las de los modelos usan `catalog_from`).
+pub(super) fn detected_codex_models() -> Vec<crate::cli_models::CliModel> {
+    if cfg!(test) {
+        Vec::new()
+    } else {
+        crate::cli_models::codex_models()
+    }
+}
+
+/// `catalog_with_sources` con los modelos de Codex a la vista. Claude Code no entra como agente
+/// detectado: sus modelos ya están, y uno más «con el modelo por defecto» sobraría. Codex, con su
+/// lista de modelos, entra con uno por modelo en vez del genérico; sin lista, como `codex`.
+/// Apagar `codex` apaga también sus modelos; cada modelo se puede apagar por su id.
+pub(super) fn catalog_from(
+    settings: &Settings,
+    codex: &[crate::cli_models::CliModel],
+) -> Vec<(Executor, ExecutorSource)> {
+    let mut all: Vec<_> = CLAUDE
+        .iter()
+        .map(|(id, use_for)| {
+            (
+                Executor {
+                    id: id.to_string(),
+                    use_for: use_for.to_string(),
+                    command: format!("claude --model {id} {{prompt}}"),
+                },
+                ExecutorSource::Claude,
+            )
+        })
+        .collect();
+    let mut insert =
+        |executor: Executor, source| match all.iter_mut().find(|(old, _)| old.id == executor.id) {
+            Some(old) => *old = (executor, source),
+            None => all.push((executor, source)),
+        };
+    if settings.auto_executors {
+        let off = |id: &str| settings.disabled_executors.iter().any(|d| d == id);
+        for provider in PROVIDERS {
+            let id = slug(provider.name);
+            if provider.command == "claude" {
+                continue;
+            }
+            if provider.command == "codex" && !codex.is_empty() {
+                if !off(&id) {
+                    for model in codex {
+                        let executor = crate::cli_models::codex_executor(model);
+                        if !off(&executor.id) {
+                            insert(executor, ExecutorSource::Detected);
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Some(command) = provider.executor
+                && !off(&id)
+            {
+                insert(
+                    Executor {
+                        id,
+                        use_for: provider.use_for.into(),
+                        command: command.into(),
+                    },
+                    ExecutorSource::Detected,
+                );
+            }
+        }
+    }
+    for agent in &settings.agents {
+        if let (Some(use_for), Some(command)) = (&agent.use_for, &agent.executor) {
+            insert(
+                Executor {
+                    id: agent.id.clone().unwrap_or_else(|| slug(&agent.name)),
+                    use_for: use_for.clone(),
+                    command: command.clone(),
+                },
+                ExecutorSource::Profile,
+            );
+        }
+    }
+    for executor in &settings.executors {
+        insert(executor.clone(), ExecutorSource::Executor);
+    }
+    all
+}
+
+/// Del catálogo, solo los que tienen su programa (la primera palabra del comando) instalado.
+pub(super) fn installed(catalog: &[Executor]) -> Vec<Executor> {
+    use crate::agents::{Located, locate};
+    catalog
+        .iter()
+        .filter(|e| {
+            let program = e.command.split_whitespace().next().unwrap_or_default();
+            matches!(locate(program), Some(Located::Ready(_)))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Por qué un ejecutor no se puede usar (None = su programa está instalado).
+pub(crate) fn problem(e: &Executor) -> Option<String> {
+    use crate::agents::{Located, locate};
+    let program = e.command.split_whitespace().next().unwrap_or_default();
+    match locate(program) {
+        Some(Located::Ready(_)) => None,
+        Some(Located::Broken { missing }) => {
+            Some(format!("instalación rota (falta {})", missing.display()))
+        }
+        None => Some(format!("no encuentro `{program}`")),
+    }
+}
+
+/// Los ejecutores del catálogo que no se ofrecen, y por qué ("junie: no encuentro `junie`").
+pub(crate) fn unavailable(catalog: &[Executor]) -> Vec<String> {
+    catalog
+        .iter()
+        .filter_map(|e| Some(format!("{}: {}", e.id, problem(e)?)))
+        .collect()
+}

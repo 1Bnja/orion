@@ -4,7 +4,7 @@
 use super::Orion;
 use super::chrome::{LOGO_SPACE, RADIUS, draw_logo, medium, toggle};
 use super::orchestrate::{display_name, group_name, member_group};
-use super::settings::{disclosure, dropdown, group_heading, setting_row, viewport_id};
+use super::settings::{disclosure, dropdown, group_heading, setting_row};
 use crate::agents::{Located, PROVIDERS, Provider, locate, slug};
 use crate::colors::theme;
 use crate::config::{Agent, Executor, Settings};
@@ -12,22 +12,16 @@ use crate::i18n::{t, tf};
 use crate::orchestrator::{ExecutorSource, Subtask, agent_command, catalog_with_sources};
 use crate::pty::ShellKind;
 use eframe::egui;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Lo que recibe el agente al probarlo: corto, y sin nada que una shell pueda interpretar.
 const TEST_PROMPT: &str = "Responde solo con OK";
 
-/// Cada cuánto se vuelve a preguntar a Ollama (lo mismo que dura su caché).
-const MODELS_REFRESH: Duration = Duration::from_secs(30);
-
 /// Estado de la sección: se conserva mientras Orion siga abierto, así no se pierde lo escrito.
 #[derive(Default)]
 pub(super) struct AgentsPanel {
     form: Form,
-    /// Los llena un hilo aparte: `ollama list` puede tardar y trabaría la ventana.
-    models: Arc<Mutex<Vec<String>>>,
-    models_asked: Option<Instant>,
+    ollama: super::settings::OllamaModels,
     /// El último programa buscado y qué se encontró, para no recorrer el PATH en cada frame.
     located: Option<(String, Instant, Option<Located>)>,
     /// El nombre del último agente guardado, para confirmarlo.
@@ -522,25 +516,7 @@ fn codex_models(ui: &mut egui::Ui, new: &mut Settings, codex_id: &str) {
 
 /// Un botón por modelo de Ollama. Sin modelos (o sin Ollama) no se muestra nada.
 fn local_models(ui: &mut egui::Ui, new: &mut Settings, panel: &mut AgentsPanel) {
-    if panel
-        .models_asked
-        .is_none_or(|at| at.elapsed() >= MODELS_REFRESH)
-    {
-        panel.models_asked = Some(Instant::now());
-        let (models, ctx) = (panel.models.clone(), ui.ctx().clone());
-        std::thread::spawn(move || {
-            let found = crate::local_models::ollama_models();
-            *models.lock().unwrap_or_else(|e| e.into_inner()) = found;
-            // La ventana de ajustes es inmediata: se redibuja junto con la principal.
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-            ctx.request_repaint_of(viewport_id());
-        });
-    }
-    let models = panel
-        .models
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let models = panel.ollama.get(ui.ctx());
     if models.is_empty() {
         return;
     }

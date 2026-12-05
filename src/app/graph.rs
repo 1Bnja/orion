@@ -169,8 +169,8 @@ impl RefLabel {
 }
 
 /// ¿Es una rama remota (como las escribe `git log --decorate`)?
-/// ponytail: el contrato solo trae el nombre, así que son remotas las de `origin/` y
-/// `upstream/`; con otros nombres de remoto, `git_graph` tendría que decir cuáles lo son.
+/// ponytail: solo `origin/` y `upstream/`; con otros nombres de remoto el chip sale como local.
+/// `git_graph::Refs::remote` ya sabe cuáles lo son: habría que pasárselo a `ref_labels`.
 fn is_remote(name: &str) -> bool {
     name.starts_with("origin/") || name.starts_with("upstream/")
 }
@@ -312,11 +312,7 @@ impl Default for Prefs {
 }
 
 fn prefs_path() -> Option<PathBuf> {
-    // Los tests no leen ni pisan los del usuario.
-    if cfg!(test) {
-        return None;
-    }
-    crate::config::config_path().map(|p| p.with_file_name("graph.json"))
+    crate::config::data_file("graph.json")
 }
 
 fn load_prefs() -> Prefs {

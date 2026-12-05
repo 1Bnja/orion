@@ -1,9 +1,10 @@
-//! Configuración del usuario: leer y guardar %APPDATA%\orion\config.toml.
+//! Configuración del usuario: leer y guardar `orion/config.toml`, en la carpeta de configuración del
+//! sistema (en Windows, %APPDATA%).
 
 use crate::assistant::AssistantSettings;
 use crate::backdrop::{BACKDROPS, find_backdrop};
 use crate::colors::{Overrides, THEMES, Theme, find_theme, parse_hex, to_hex};
-use crate::i18n::{Lang, t};
+use crate::i18n::{Lang, t, tf};
 use crate::pty::{SHELLS, find_shell};
 use eframe::egui::Color32;
 use std::path::PathBuf;
@@ -287,7 +288,8 @@ pub(crate) fn write_atomic(
         std::fs::create_dir_all(dir)?;
     }
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".tmp");
+    // Con el pid: dos Orion abiertos no se pisan el temporal a medio escribir.
+    name.push(format!(".{}.tmp", std::process::id()));
     let tmp = path.with_file_name(name);
     std::fs::write(&tmp, contents)?;
     // En Windows, `rename` reemplaza el destino si existe (MoveFileEx con REPLACE_EXISTING).
@@ -548,7 +550,7 @@ impl SavedTheme {
 
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() {
-            return Err("theme.name vacío".into());
+            return Err(t("theme.name vacío").into());
         }
         for (key, value) in [
             ("fg", self.fg.as_str()),
@@ -556,12 +558,18 @@ impl SavedTheme {
             ("selection", self.selection.as_str()),
         ] {
             if parse_hex(value).is_none() {
-                return Err(format!("theme.{}: '{value}' no es #RRGGBB", key));
+                return Err(tf(
+                    "theme.{clave}: '{valor}' no es #RRGGBB",
+                    &[("clave", key), ("valor", value)],
+                ));
             }
         }
         for (i, hex) in self.ansi_hex().into_iter().enumerate() {
             if parse_hex(hex).is_none() {
-                return Err(format!("theme.ansi{i}: '{hex}' no es #RRGGBB"));
+                return Err(tf(
+                    "theme.{clave}: '{valor}' no es #RRGGBB",
+                    &[("clave", &format!("ansi{i}")), ("valor", hex)],
+                ));
             }
         }
         Ok(())
@@ -748,7 +756,10 @@ impl ColorSettings {
             if let Some(v) = value
                 && parse_hex(v).is_none()
             {
-                return Err(format!("colors.{key}: '{v}' no es un color #RRGGBB"));
+                return Err(tf(
+                    "colors.{clave}: '{valor}' no es un color #RRGGBB",
+                    &[("clave", key), ("valor", v)],
+                ));
             }
         }
         Ok(())
@@ -829,12 +840,17 @@ fn parse_window(text: &str) -> Option<WindowState> {
         .map(WindowState::at_least_min)
 }
 
-fn window_path() -> Option<PathBuf> {
-    // Los tests no leen ni pisan el tamaño del usuario.
+/// Un archivo de estado al lado de config.toml. En los tests no hay ninguno: no leen ni pisan los
+/// del usuario.
+pub(crate) fn data_file(name: &str) -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    config_path().map(|p| p.with_file_name("window.json"))
+    config_path().map(|p| p.with_file_name(name))
+}
+
+fn window_path() -> Option<PathBuf> {
+    data_file("window.json")
 }
 
 /// El tamaño de la última vez; si no hay window.json o no se entiende, el de siempre.
@@ -865,7 +881,10 @@ pub(crate) fn parse_settings(text: &str) -> Result<Settings, String> {
         let line = e
             .span()
             .map_or(0, |s| text[..s.start].matches('\n').count() + 1);
-        format!("línea {line}: {}", e.message().trim())
+        tf(
+            "línea {line}: {error}",
+            &[("line", &line.to_string()), ("error", e.message().trim())],
+        )
     })?;
     settings.font.size = settings.font.size.clamp(6.0, 72.0);
     settings.font.line_height = settings.font.line_height.clamp(1.0, 3.0);
@@ -873,27 +892,35 @@ pub(crate) fn parse_settings(text: &str) -> Result<Settings, String> {
     settings.assistant.max_output_lines = settings.assistant.max_output_lines.clamp(5, 400);
     settings.colors.validate()?;
     if let Some(code) = &settings.language {
-        let lang =
-            Lang::from_code(code).ok_or_else(|| format!("no conozco el idioma \"{code}\""))?;
+        let lang = Lang::from_code(code)
+            .ok_or_else(|| tf("no conozco el idioma \"{valor}\"", &[("valor", code)]))?;
         settings.language = Some(lang.code().into());
     }
     let mut tools = std::collections::HashSet::new();
     for limit in &settings.daily_limits {
         let tool = limit.tool.key();
         if !tools.insert(limit.tool) {
-            return Err(format!("daily_limit: hay más de un tope para {tool}"));
+            return Err(tf(
+                "daily_limit: hay más de un tope para {tool}",
+                &[("tool", tool)],
+            ));
         }
         if limit.tokens.is_none() && limit.usd.is_none() {
-            return Err(format!("daily_limit ({tool}): indica tokens o usd"));
+            return Err(tf(
+                "daily_limit ({tool}): indica tokens o usd",
+                &[("tool", tool)],
+            ));
         }
         if limit.tokens == Some(0) {
-            return Err(format!(
-                "daily_limit ({tool}): tokens debe ser mayor que cero"
+            return Err(tf(
+                "daily_limit ({tool}): tokens debe ser mayor que cero",
+                &[("tool", tool)],
             ));
         }
         if limit.usd.is_some_and(|usd| !usd.is_finite() || usd <= 0.0) {
-            return Err(format!(
-                "daily_limit ({tool}): usd debe ser finito y mayor que cero"
+            return Err(tf(
+                "daily_limit ({tool}): usd debe ser finito y mayor que cero",
+                &[("tool", tool)],
             ));
         }
     }
@@ -910,23 +937,38 @@ pub(crate) fn parse_settings(text: &str) -> Result<Settings, String> {
     {
         settings.theme = custom.name.clone();
     } else {
-        return Err(format!("no hay un tema \"{}\"", settings.theme));
+        return Err(tf(
+            "no hay un tema \"{valor}\"",
+            &[("valor", &settings.theme)],
+        ));
     }
-    let shell = find_shell(&settings.shell)
-        .ok_or_else(|| format!("no conozco la shell \"{}\"", settings.shell))?;
+    let shell = find_shell(&settings.shell).ok_or_else(|| {
+        tf(
+            "no conozco la shell \"{valor}\"",
+            &[("valor", &settings.shell)],
+        )
+    })?;
     settings.shell = SHELLS[shell].name.into();
-    let backdrop = find_backdrop(&settings.backdrop)
-        .ok_or_else(|| format!("no hay un fondo \"{}\"", settings.backdrop))?;
+    let backdrop = find_backdrop(&settings.backdrop).ok_or_else(|| {
+        tf(
+            "no hay un fondo \"{valor}\"",
+            &[("valor", &settings.backdrop)],
+        )
+    })?;
     settings.backdrop = BACKDROPS.iter().find(|b| b.1 == backdrop).unwrap().0.into();
-    let gpu = crate::renderer::find_gpu(&settings.renderer)
-        .ok_or_else(|| format!("no conozco el motor gráfico \"{}\"", settings.renderer))?;
+    let gpu = crate::renderer::find_gpu(&settings.renderer).ok_or_else(|| {
+        tf(
+            "no conozco el motor gráfico \"{valor}\"",
+            &[("valor", &settings.renderer)],
+        )
+    })?;
     settings.renderer = gpu.name().into();
     Ok(settings)
 }
 
 /// Vuelve a leer config.toml (lo editaste a mano).
 pub(crate) fn reload_settings() -> Result<Settings, String> {
-    let path = config_path().ok_or("no encuentro la carpeta de configuración")?;
+    let path = config_path().ok_or_else(|| t("no encuentro la carpeta de configuración"))?;
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     parse_settings(&text)
 }
@@ -949,7 +991,10 @@ pub(crate) fn load_settings() -> (Settings, Option<String>) {
             let _ = save_settings(&settings);
             (settings, None)
         }
-        Err(e) => (Settings::default(), Some(format!("no lo pude leer: {e}"))),
+        Err(e) => (
+            Settings::default(),
+            Some(tf("no lo pude leer: {e}", &[("e", &e.to_string())])),
+        ),
     }
 }
 
