@@ -1,8 +1,13 @@
 ---
 // La landing de Orion, una sola página por idioma (src/pages/index.astro en inglés,
 // src/pages/es/ en español). La versión y los archivos de descarga se leen de GitHub Releases al
-// compilar, no en el navegador: la página no manda JavaScript salvo Google Tag Manager y el que
-// elige el botón de tu sistema. El workflow de Pages la vuelve a compilar en cada release.
+// compilar, no en el navegador. En el navegador corre poco: Google Tag Manager, el script que
+// elige el botón de tu sistema y las animaciones (src/scripts/hero.ts y git.ts, con GSAP). El
+// workflow de Pages la vuelve a compilar en cada release.
+import "@fontsource-variable/onest";
+import "@fontsource-variable/jetbrains-mono";
+import Orchestrator from "./Orchestrator.astro";
+import GitGraph from "./GitGraph.astro";
 import { languages, t, type Lang } from "../i18n";
 
 interface Props {
@@ -10,10 +15,30 @@ interface Props {
 }
 const { lang } = Astro.props;
 const s = t[lang];
+// Tabler: coffee.
+const coffeeIcon =
+  "M3 14c.83 .642 2.077 1.017 3.5 1c1.423 .017 2.67 -.358 3.5 -1c.83 -.642 2.077 -1.017 3.5 -1c1.423 -.017 2.67 .358 3.5 1M8 3a2.4 2.4 0 0 0 -1 2a2.4 2.4 0 0 0 1 2M12 3a2.4 2.4 0 0 0 -1 2a2.4 2.4 0 0 0 1 2M3 10h14v5a6 6 0 0 1 -6 6h-2a6 6 0 0 1 -6 -6v-5zM16.746 16.726a3 3 0 1 0 .252 -5.555";
+// Tabler: brand-github.
+const githubIcon =
+  "M9 19c-4.3 1.4 -4.3 -2.5 -6 -3m12 5v-3.5c0 -1 .1 -1.4 -.5 -2c2.8 -.3 5.5 -1.4 5.5 -6a4.6 4.6 0 0 0 -1.3 -3.2a4.2 4.2 0 0 0 -.1 -3.2s-1.1 -.3 -3.5 1.3a12.3 12.3 0 0 0 -6.2 0c-2.4 -1.6 -3.5 -1.3 -3.5 -1.3a4.2 4.2 0 0 0 -.1 3.2a4.6 4.6 0 0 0 -1.3 3.2c0 4.6 2.7 5.7 5.5 6c-.6 .6 -.6 1.2 -.5 2v3.5";
+
+// Los íconos de las tarjetas, de Tabler como en la app (assets/icons): robot, git-branch, sitemap,
+// chart-bar, file-diff y sparkles, en el mismo orden que s.cards.
+const cardIcons = [
+  "M6 6a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -4M12 2v2M9 12v9M15 12v9M5 16l4 -2M15 14l4 2M9 18h6M10 8v.01M14 8v.01",
+  "M5 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M5 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M15 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M7 8v8M9 18h6a2 2 0 0 0 2 -2v-5M14 14l3 -3l3 3",
+  "M3 17a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2zM15 17a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2zM9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2zM6 15v-1a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v1M12 9l0 3",
+  "M3 13a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v6a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1zM15 9a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1zM9 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1zM4 20h14",
+  "M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2zM12 10l0 4M10 12l4 0M10 17l4 0",
+  "M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6",
+];
 
 const REPO = "1Bnja/orion";
 const repoUrl = `https://github.com/${REPO}`;
 const releasesUrl = `${repoUrl}/releases/latest`;
+// Para apoyar el proyecto. Es un enlace propio en vez del widget de Ko-fi: el widget carga un script
+// de afuera que escribe su propio botón (con su fuente y su color) y no se adapta a la página.
+const kofiUrl = "https://ko-fi.com/B6E02BVTZG";
 const pathFor = (l: Lang) => (l === "en" ? "/" : `/${l}/`);
 const url = (l: Lang) => new URL(pathFor(l), Astro.site).href;
 const icon = new URL("/orion.png", Astro.site).href;
@@ -71,7 +96,15 @@ const jsonLd = {
     })(window,document,'script','dataLayer','GTM-TP7K4RD9');</script>
     <!-- End Google Tag Manager -->
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Con JavaScript, el inicio arranca oculto y lo muestra la animación; sin él, se ve tal cual. -->
+    <script is:inline>document.documentElement.classList.add("js")</script>
+    <!-- viewport-fit=cover: en iOS la página llega a los bordes y env(safe-area-inset-*) dice cuánto
+         tapan la isla, las esquinas y la barra flotante de Safari. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <!-- Safari 26 ya no lo usa (toma el color del fondo de la página), pero Chrome y Safari
+         anteriores sí. -->
+    <meta name="theme-color" content="#020204" />
     <title>{s.title}</title>
     <meta name="description" content={s.description} />
     <link rel="canonical" href={url(lang)} />
@@ -91,89 +124,93 @@ const jsonLd = {
     <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-TP7K4RD9" height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     <!-- End Google Tag Manager (noscript) -->
     <header class="nav">
-      <a class="brand" href={pathFor(lang)}>
-        <img src="/orion.png" alt="" width="28" height="28" />
-        Orion
-      </a>
-      <nav>
-        <a href={`#${s.idAgents}`}>{s.navAgents}</a>
-        <a href={`#${s.idDownload}`}>{s.navDownload}</a>
-        <a href={repoUrl}>GitHub</a>
-        <span class="lang">
-          {Object.entries(languages).map(([l, name]) => (
-            <a href={pathFor(l as Lang)} hreflang={l} lang={l} title={name} aria-current={l === lang ? "page" : undefined}>
-              {l.toUpperCase()}
-            </a>
-          ))}
-        </span>
-      </nav>
+      <div class="nav-inner">
+        <a class="brand" href={pathFor(lang)}>
+          <img src="/orion.png" alt="" width="28" height="28" />
+          Orion
+        </a>
+        <nav aria-label={s.navLabel}>
+          <a class="nav-link" href={`#${s.idAgents}`}>{s.navAgents}</a>
+          <a class="nav-link nav-gh" href={repoUrl} aria-label="GitHub">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={githubIcon} /></svg>
+            <span>GitHub</span>
+          </a>
+          <span class="lang">
+            {Object.entries(languages).map(([l, name]) => (
+              <a href={pathFor(l as Lang)} hreflang={l} lang={l} title={name} aria-current={l === lang ? "page" : undefined}>
+                {l.toUpperCase()}
+              </a>
+            ))}
+          </span>
+          <!-- Aparece cuando el botón de descarga del inicio queda arriba, fuera de la vista. -->
+          <a class="nav-cta" href={`#${s.idDownload}`}>{s.navDownload}</a>
+        </nav>
+      </div>
     </header>
 
     <main>
       <section class="hero">
-        <img class="logo" src="/orion.png" alt={s.logoAlt} width="96" height="96" />
-        <h1>{s.h1}</h1>
-        <p class="lead">{s.lead}</p>
-        <div class="cta">
-          <a class="button primary" id="primary-download" href={releasesUrl} data-label={s.downloadFor}>{s.download}</a>
-          <a class="button" href={repoUrl}>{s.viewCode}</a>
+        <img class="hero-logo" src="/orion.png" alt={s.logoAlt} width="104" height="104" />
+        <h1 class="hero-title">{s.h1}</h1>
+        <div class="hero-side">
+          <p class="lead">{s.lead}</p>
+          <div class="cta">
+            <a class="button primary" id="primary-download" href={releasesUrl} data-label={s.downloadFor}>{s.download}</a>
+            <a class="button" href={repoUrl}>{s.viewCode}</a>
+          </div>
+          <p class="meta">{s.meta(version)}</p>
         </div>
-        <p class="meta">{version && `${version} · `}{s.meta}</p>
 
-        <!-- Un mock en HTML, no una captura: no se queda viejo cuando cambia la UI. -->
-        <div class="window" aria-hidden="true">
-          <div class="titlebar">
-            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-            <span class="title">orion — {s.termPath}</span>
-          </div>
-          <div class="term">
-            <div class="block">
-              <div class="cmd"><span class="prompt">❯</span> cargo test<span class="badge ok">✓ 4.2 s</span></div>
-              <div class="out">test result: ok. 128 passed; 0 failed</div>
-            </div>
-            <div class="block fail">
-              <div class="cmd"><span class="prompt">❯</span> git push<span class="badge err">✗ 1 · 0.8 s</span></div>
-              <div class="out">fatal: The current branch has no upstream branch.</div>
-              <div class="hint">Ctrl+Shift+I · {s.askAssistant}</div>
-            </div>
-            <div class="block">
-              <div class="cmd"><span class="prompt">❯</span> <span class="caret"></span></div>
-            </div>
-          </div>
+        <!-- El orquestador tal como se ve en la app; src/scripts/hero.ts lo reproduce. -->
+        <div class="hero-demo">
+          <Orchestrator lang={lang} />
         </div>
       </section>
 
-      <section class="feature">
-        <div>
-          <h2>{s.blocksH}</h2>
-          <p set:html={s.blocksP} />
+      <!-- Lo de abajo sigue al README: por qué Orion, cómo funciona, qué trae y la terminal. -->
+      <section class="feature" id={s.idAgents}>
+        <div class="feature-text">
+          <h2>{s.whyH}</h2>
+          <p>{s.whyP}</p>
         </div>
         <ul class="facts">
-          {s.facts.map((f) => <li set:html={f} />)}
+          {s.why.map((f) => <li set:html={f} />)}
         </ul>
       </section>
 
-      <section class="feature" id={s.idAgents}>
-        <div>
-          <h2>{s.agentsH}</h2>
-          {s.agentsP.map((p) => <p set:html={p} />)}
-        </div>
-        <div class="plan" aria-hidden="true">
-          <div class="plan-head">{s.plan}</div>
-          <div class="task done"><span class="state">✓</span> {s.tasks[0]}<span class="model">sonnet</span></div>
-          <div class="task run"><span class="state">●</span> {s.tasks[1]}<span class="model">haiku · 3 min</span></div>
-          <div class="task wait"><span class="state">○</span> {s.tasks[2]}<span class="model">deepseek</span></div>
-          <div class="plan-foot">$0.42 · 182k tokens</div>
-        </div>
+      <section class="how">
+        <h2>{s.howH}</h2>
+        <!-- Es una secuencia de verdad: los números son los de las subtareas del orquestador. -->
+        <ol class="steps">
+          {s.how.map((step) => <li>{step}</li>)}
+        </ol>
       </section>
 
       <section class="grid">
-        {s.cards.map(([h, p]) => (
+        {s.cards.map(([h, p], i) => (
           <article>
+            <span class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d={cardIcons[i]} /></svg>
+            </span>
             <h3>{h}</h3>
             <p set:html={p} />
           </article>
         ))}
+      </section>
+
+      <!-- El grafo de git: el título encima, y se dibuja con el scroll con las ramas del plan de arriba. -->
+      <section class="git">
+        <GitGraph lang={lang} />
+      </section>
+
+      <section class="feature">
+        <div class="feature-text">
+          <h2>{s.termH}</h2>
+          <p set:html={s.termP} />
+        </div>
+        <ul class="facts">
+          {s.termFacts.map((f) => <li set:html={f} />)}
+        </ul>
       </section>
 
       <section class="download" id={s.idDownload}>
@@ -188,14 +225,29 @@ const jsonLd = {
           ))}
         </div>
         <p class="meta">{s.checksums} <a href={`${repoUrl}/releases`}>GitHub Releases</a>.</p>
+
+        <div class="support">
+          <p>{s.supportP}</p>
+          <a class="button" href={kofiUrl}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={coffeeIcon} /></svg>
+            {s.supportCta}
+          </a>
+        </div>
       </section>
     </main>
 
     <footer>
       <span>{s.footer}</span>
-      <a href={repoUrl}>GitHub</a>
+      <span class="footer-links">
+        <a href={kofiUrl}>Ko-fi</a>
+        <a href={repoUrl}>GitHub</a>
+      </span>
     </footer>
 
+    <script>
+      import "../scripts/hero";
+      import "../scripts/git";
+    </script>
     <script is:inline>
       // Destaca la descarga de tu sistema y apunta el botón principal a ella.
       // ponytail: userAgent alcanza para elegir un botón; si falla, quedan los tres a la vista.
@@ -214,142 +266,257 @@ const jsonLd = {
 </html>
 
 <style is:global>
-  /* Los colores son los del tema "Orion" de src/colors.rs: casi negro y un marfil cálido. */
+  /* Los colores son los del tema "Orion" de src/colors.rs: casi negro y un marfil cálido. Una sola
+     familia para la página (Onest) y una mono para lo que en Orion sería terminal. El orquestador
+     del inicio usa la fuente del sistema, como la app. */
   :root {
     --bg: #020204;
     --fg: #f8f5f0;
     --muted: #b5b0a8;
     --dim: #6e6a64;
     --line: #1f1e1c;
+    --line-2: #2c2a27;
     --panel: #0c0b0d;
     --accent: #e8d9c0;
     --green: #8fbf9a;
     --red: #e8908a;
-    --mono: "Cascadia Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    --sans: "Onest Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "JetBrains Mono Variable", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    /* Una sola escala para toda la página. Radios: 4 lo tipográfico (kbd), 8 los controles
+       chicos (enlaces de la cabecera, idiomas), 10 las baldosas de íconos, 14 los contenedores
+       (tarjetas, ventanas) y pastilla para los botones. Alturas de control: 32 y 44. */
+    --r-xs: 4px;
+    --r-sm: 8px;
+    --r-md: 10px;
+    --r-lg: 14px;
+    --r-pill: 999px;
+    --h-sm: 32px;
+    --h-md: 44px;
+    --card-pad: 28px;
+    --section: 96px;
     color-scheme: dark;
   }
   * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
+  /* El fondo va también en html: es lo que Safari muestra bajo sus barras y al estirar la página,
+     y de donde iOS 26 toma el color de las barras. Las anclas paran debajo de la cabecera. */
+  html { scroll-behavior: smooth; background: var(--bg); color-scheme: dark; scroll-padding-top: calc(72px + env(safe-area-inset-top)); }
   body {
     margin: 0;
     background: var(--bg);
     color: var(--fg);
-    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+    font: 16px/1.6 var(--sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
   a { color: inherit; }
-  code, kbd { font-family: var(--mono); font-size: 0.9em; }
+  ::selection { background: var(--line-2); }
+  code, kbd { font-family: var(--mono); font-size: 0.88em; }
+  /* Un atajo no se parte entre dos líneas. */
+  .keys { white-space: nowrap; }
   code { color: var(--accent); }
   kbd {
-    border: 1px solid var(--line);
+    border: 1px solid var(--line-2);
     border-bottom-width: 2px;
-    border-radius: 4px;
+    border-radius: var(--r-xs);
     padding: 0 0.3em;
   }
-  main { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+  /* En horizontal, el notch y las esquinas tapan los lados: el relleno nunca es menor que eso. */
+  main { padding: 0 max(24px, env(safe-area-inset-right)) 0 max(24px, env(safe-area-inset-left)); }
+  main > section { max-width: 1040px; margin-inline: auto; }
 
+  /* La cabecera: transparente arriba del todo; al bajar, hero.ts le pone .scrolled y toma fondo.
+     Siempre mide lo mismo (60px más lo que tape la isla): si cambiara de alto, la página saltaría
+     debajo. Su contenido se alinea con el de las secciones (1040px). */
   .nav {
-    position: sticky; top: 0; z-index: 1;
-    display: flex; justify-content: space-between; align-items: center;
-    padding: 14px 24px;
-    background: rgb(2 2 4 / 0.8);
-    backdrop-filter: blur(12px);
-    border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; z-index: 10;
+    padding-top: env(safe-area-inset-top);
+    border-bottom: 1px solid transparent;
+    transition: background-color 0.4s var(--ease), border-color 0.4s var(--ease);
   }
-  .brand { display: flex; gap: 10px; align-items: center; font-weight: 600; text-decoration: none; }
-  .nav nav { display: flex; gap: 20px; }
-  .nav nav a { color: var(--muted); text-decoration: none; font-size: 0.95rem; }
-  .nav nav a:hover { color: var(--fg); }
-  .lang { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-  .nav nav .lang a { padding: 2px 8px; font-size: 0.8rem; font-family: var(--mono); }
+  .nav.scrolled {
+    background: rgb(2 2 4 / 0.8);
+    backdrop-filter: blur(14px) saturate(1.4);
+    -webkit-backdrop-filter: blur(14px) saturate(1.4);
+    border-bottom-color: var(--line);
+  }
+  .nav-inner {
+    display: flex; justify-content: space-between; align-items: center; gap: 16px;
+    max-width: calc(1040px + 48px); height: 60px; margin: 0 auto;
+    padding: 0 max(24px, env(safe-area-inset-right)) 0 max(24px, env(safe-area-inset-left));
+  }
+  .brand {
+    display: flex; gap: 10px; align-items: center; text-decoration: none;
+    font-weight: 600; font-size: 1.05rem; letter-spacing: -0.01em;
+  }
+  .brand img { border-radius: 7px; }
+  .nav nav { display: flex; gap: 4px; align-items: center; }
+  .nav-link {
+    display: flex; align-items: center; gap: 7px; height: var(--h-sm); padding: 0 12px; border-radius: var(--r-sm);
+    color: var(--muted); text-decoration: none; font-size: 0.92rem;
+    transition: color 0.2s, background-color 0.2s;
+  }
+  .nav-link:hover { color: var(--fg); background: var(--line); }
+  .nav-gh svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .lang { display: flex; height: var(--h-sm); margin-left: 8px; padding: 2px; gap: 2px; border: 1px solid var(--line-2); border-radius: var(--r-sm); }
+  .nav nav .lang a { display: grid; place-items: center; height: 100%; padding: 0 8px; border-radius: 5px; font-size: 0.75rem; font-family: var(--mono); color: var(--dim); text-decoration: none; transition: color 0.2s, background-color 0.2s; }
+  .nav nav .lang a:hover { color: var(--fg); }
   .nav nav .lang a[aria-current] { background: var(--line); color: var(--fg); }
+  .nav-cta {
+    display: grid; place-items: center; height: var(--h-sm); max-width: 10rem; margin-left: 10px; padding: 0 14px;
+    overflow: hidden; white-space: nowrap;
+    border-radius: var(--r-pill); background: var(--fg); color: var(--bg); text-decoration: none;
+    font-size: 0.88rem; font-weight: 600;
+    transition: background-color 0.2s, opacity 0.35s var(--ease), transform 0.35s var(--ease), visibility 0.35s,
+      max-width 0.45s var(--ease), margin 0.45s var(--ease), padding 0.45s var(--ease);
+  }
+  .nav-cta:hover { background: var(--accent); }
+  /* Con JavaScript espera a que el botón del inicio salga de la vista: no hay dos a la vez. Oculto
+     no ocupa sitio, así lo de la derecha queda al ras del borde; al aparecer se abre y lo empuja. */
+  .js .nav:not(.has-cta) .nav-cta {
+    max-width: 0; margin-left: 0; padding-inline: 0;
+    opacity: 0; visibility: hidden; transform: translateY(-4px); pointer-events: none;
+  }
+  .nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  .hero { text-align: center; padding: 96px 0 64px; }
-  .hero .logo { border-radius: 22px; }
-  h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); line-height: 1.1; letter-spacing: -0.02em; margin: 24px auto 16px; max-width: 14em; }
-  h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: -0.01em; margin: 0 0 16px; }
-  h3 { margin: 0 0 8px; font-size: 1.05rem; }
-  .lead { color: var(--muted); font-size: 1.15rem; max-width: 36em; margin: 0 auto; }
-  .meta { color: var(--dim); font-size: 0.9rem; }
+  /* El inicio: el logo, el título y lo demás centrados, y abajo el orquestador. */
+  main > .hero { max-width: 1200px; padding: clamp(48px, 9vh, 96px) 0 var(--section); text-align: center; }
+  .hero-logo { display: block; margin: 0 auto 32px; border-radius: 24px; }
+  .hero-title {
+    margin: 0 auto;
+    max-width: 13em;
+    font-size: clamp(2.6rem, 6.4vw, 5.4rem);
+    font-weight: 650;
+    line-height: 1.02; letter-spacing: -0.04em;
+    text-wrap: balance;
+  }
+  /* La máscara de SplitText recorta las líneas: un respiro abajo para los descendentes. */
+  .hero-title .line-mask { padding-bottom: 0.1em; margin-bottom: -0.1em; }
+  .hero-side { margin-top: 24px; }
+  h2 { font-size: clamp(1.75rem, 3.2vw, 2.5rem); font-weight: 650; letter-spacing: -0.03em; line-height: 1.12; margin: 0 0 20px; text-wrap: balance; }
+  h3 { margin: 0 0 8px; font-size: 1.05rem; font-weight: 600; }
+  .lead { color: var(--muted); font-size: 1.15rem; line-height: 1.55; max-width: 36em; margin: 0 auto; }
+  .hero .lead { max-width: 34em; font-size: 1.15rem; }
+  .meta { color: var(--dim); font-size: 0.88rem; }
   .meta a { color: var(--muted); }
-  .cta { display: flex; gap: 12px; justify-content: center; margin: 32px 0 12px; flex-wrap: wrap; }
+  .hero .meta { margin: 16px 0 0; }
+  .cta { display: flex; gap: 10px; justify-content: center; margin: 32px 0 12px; flex-wrap: wrap; }
+  .hero .cta { margin: 32px 0 0; }
   .button {
-    padding: 12px 22px; border-radius: 8px; text-decoration: none; font-weight: 600;
-    border: 1px solid var(--line);
+    display: inline-flex; align-items: center; justify-content: center;
+    height: var(--h-md); padding: 0 22px; border-radius: var(--r-pill); text-decoration: none;
+    font-weight: 600; font-size: 0.98rem;
+    border: 1px solid var(--line-2);
+    transition: background-color 0.25s var(--ease), border-color 0.25s var(--ease), transform 0.25s var(--ease);
   }
   .button:hover { border-color: var(--dim); }
+  .button:active { transform: scale(0.98); }
   .button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
-  .button.primary:hover { background: var(--accent); }
+  .button.primary:hover { background: var(--accent); border-color: var(--accent); }
   a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .hero-demo { margin-top: 72px; perspective: 1600px; }
 
-  .window {
-    margin: 56px auto 0; max-width: 760px; text-align: left;
-    border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
-    background: var(--panel);
-    box-shadow: 0 30px 80px -20px rgb(232 217 192 / 0.08);
+  /* Con JavaScript, lo que anima arranca oculto para no parpadear antes de que cargue GSAP. */
+  .js .hero-logo, .js .hero-title, .js .hero-side, .js .hero-demo { visibility: hidden; }
+
+  /* Las secciones de abajo: todas con el mismo aire arriba y abajo, separadas por una línea, y
+     los párrafos con un largo de línea cómodo (hasta ~65 caracteres). */
+  main > section:not(.hero) { padding-block: var(--section); border-top: 1px solid var(--line); }
+  /* Sin border-top: 0 acá, que es el mismo borde de la caja de tarjetas (se perdía su lado de arriba). */
+  main > section.grid { padding-block: 0; margin-bottom: var(--section); }
+  /* El grafo de git es una escena de la altura de la pantalla: sin borde ni relleno propios. */
+  main > section.git { padding-block: 0 var(--section); border-top: 0; }
+  main > section.how { padding-bottom: 48px; }
+  .feature { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 32px 72px; align-items: start; }
+  .feature-text { max-width: 34rem; }
+  .feature p { color: var(--muted); margin: 0; }
+  .facts { list-style: none; padding: 0; margin: 0; color: var(--muted); }
+  .facts li { padding: 18px 0; border-top: 1px solid var(--line); }
+  .facts li:first-child { padding-top: 0; border-top: 0; }
+  .facts li:last-child { padding-bottom: 0; }
+
+  /* Los pasos, numerados como las subtareas del orquestador (overlay: un círculo tenue). */
+  .how h2 { margin-bottom: 40px; }
+  .steps { list-style: none; padding: 0; margin: 0; counter-reset: step; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 32px; }
+  .steps li { counter-increment: step; color: var(--muted); font-size: 0.95rem; line-height: 1.6; text-wrap: pretty; }
+  .steps li::before {
+    content: counter(step);
+    display: grid; place-items: center; width: 28px; height: 28px; margin-bottom: 16px;
+    border-radius: 50%; border: 1px solid var(--line-2); background: var(--panel);
+    color: var(--fg); font-size: 0.8rem; font-weight: 600;
   }
-  .titlebar { display: flex; align-items: center; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
-  .title { margin-left: 10px; color: var(--dim); font-size: 0.8rem; }
-  .term { padding: 14px; font-family: var(--mono); font-size: 0.9rem; display: grid; gap: 8px; }
-  .block { border-left: 2px solid var(--line); padding: 6px 12px; }
-  .block.fail { border-left-color: var(--red); background: rgb(232 144 138 / 0.05); }
-  .cmd { display: flex; align-items: center; gap: 8px; }
-  .prompt { color: var(--accent); }
-  .out { color: var(--muted); }
-  .hint { color: var(--dim); font-size: 0.8rem; margin-top: 4px; }
-  .badge { margin-left: auto; font-size: 0.75rem; border: 1px solid currentColor; border-radius: 10px; padding: 0 8px; }
-  .badge.ok { color: var(--green); }
-  .badge.err { color: var(--red); }
-  .caret { display: inline-block; width: 0.6em; height: 1.1em; background: var(--accent); animation: blink 1.1s steps(1) infinite; }
-  @keyframes blink { 50% { opacity: 0; } }
-
-  .feature {
-    display: grid; grid-template-columns: 1.2fr 1fr; gap: 48px; align-items: center;
-    padding: 72px 0; border-top: 1px solid var(--line);
-  }
-  .feature p { color: var(--muted); }
-  .facts { list-style: none; padding: 0; margin: 0; display: grid; gap: 16px; color: var(--muted); }
-  .facts strong { color: var(--fg); }
-
-  .plan { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); font-size: 0.92rem; }
-  .plan-head, .plan-foot { padding: 12px 16px; color: var(--dim); font-size: 0.8rem; }
-  .plan-foot { border-top: 1px solid var(--line); text-align: right; font-family: var(--mono); }
-  .task { display: flex; gap: 10px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); }
-  .task .model { margin-left: auto; color: var(--dim); font-family: var(--mono); font-size: 0.8rem; }
-  .task.done .state { color: var(--green); }
-  .task.run .state { color: var(--accent); animation: blink 1.6s steps(1) infinite; }
-  .task.wait { color: var(--muted); }
-  .task.wait .state { color: var(--dim); }
 
   .grid {
-    display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px;
-    background: var(--line); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
-    margin: 24px 0 72px;
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px;
+    background: var(--line); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden;
   }
-  .grid article { background: var(--bg); padding: 28px; }
-  .grid p { color: var(--muted); margin: 0; font-size: 0.95rem; }
+  .grid article { background: var(--bg); padding: var(--card-pad); }
+  /* El ícono va en una baldosa como los números de los pasos: fondo de panel y borde tenue. */
+  .card-icon {
+    display: grid; place-items: center; width: 40px; height: 40px; margin-bottom: 20px;
+    border-radius: var(--r-md); border: 1px solid var(--line-2); background: var(--panel); color: var(--fg);
+  }
+  .card-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .grid h3 { margin: 0 0 8px; }
+  .grid p { color: var(--muted); margin: 0; font-size: 0.95rem; line-height: 1.6; text-wrap: pretty; }
 
-  .download { text-align: center; padding: 72px 0 96px; border-top: 1px solid var(--line); }
-  .platforms { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 32px 0 20px; }
+  .download { text-align: center; }
+  /* Cada descarga, centrada y mínima: el sistema y lo que hace falta para usarla. La de tu
+     sistema (la marca el script de abajo) lleva el borde en marfil. */
+  .platforms { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 40px 0 24px; }
   .platform {
-    display: grid; gap: 4px; padding: 24px; text-decoration: none;
-    border: 1px solid var(--line); border-radius: 12px;
+    display: grid; gap: 6px; padding: var(--card-pad); text-decoration: none;
+    border: 1px solid var(--line); border-radius: var(--r-lg);
+    transition: border-color 0.25s var(--ease), background-color 0.25s var(--ease);
   }
-  .platform:hover { border-color: var(--dim); }
-  .platform span { color: var(--dim); font-size: 0.85rem; }
+  .platform strong { font-size: 1.05rem; font-weight: 600; }
+  .platform span { color: var(--dim); font-size: 0.95rem; }
+  .platform:hover { border-color: var(--dim); background: var(--panel); }
+  .platform:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .platform.mine { border-color: var(--accent); }
 
-  footer {
-    display: flex; justify-content: space-between; max-width: 1040px; margin: 0 auto;
-    padding: 24px; color: var(--dim); font-size: 0.85rem; border-top: 1px solid var(--line);
-  }
+  /* El apoyo al proyecto: después de las descargas, más bajo de tono que ellas. */
+  .support { display: grid; justify-items: center; gap: 20px; margin-top: 64px; }
+  .support p { margin: 0; max-width: 34rem; color: var(--muted); text-wrap: balance; }
+  .support .button { gap: 9px; }
+  .support svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 
+  /* El pie deja libre lo que tapa la barra flotante de Safari abajo. */
+  footer {
+    /* Fuera de main: toma el mismo ancho de contenido que las secciones, con su mismo margen. */
+    display: flex; justify-content: space-between; gap: 16px;
+    width: min(1040px, 100% - 2 * max(24px, env(safe-area-inset-left))); margin: 0 auto;
+    padding: 24px 0 calc(24px + env(safe-area-inset-bottom));
+    color: var(--dim); font-size: 0.85rem; border-top: 1px solid var(--line);
+  }
+  .footer-links { display: flex; gap: 20px; }
+  footer a { text-decoration: none; transition: color 0.2s; }
+  footer a:hover { color: var(--fg); }
+
+  @media (max-width: 960px) {
+    .feature { grid-template-columns: 1fr; }
+    .steps, .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
   @media (max-width: 760px) {
-    .feature, .grid, .platforms { grid-template-columns: 1fr; }
-    .nav nav > a { display: none; }
+    :root { --section: 64px; --card-pad: 24px; }
+    main > section:not(.hero) { padding-block: var(--section); }
+    main > section.grid { padding-block: 0; margin-bottom: var(--section); }
+    main > section.how { padding-bottom: 32px; }
+    main > section.git { padding-block: 0 var(--section); }
+    .steps, .grid, .platforms { grid-template-columns: 1fr; }
+    .steps { gap: 24px; }
+    .steps li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 16px; align-items: start; }
+    .steps li::before { margin: 0; }
+    /* En el teléfono: GitHub como ícono, los idiomas y Descargar; «Agentes» queda en la página. */
+    .nav-link:not(.nav-gh) { display: none; }
+    .nav-gh { padding: 0; width: 32px; justify-content: center; }
+    .nav-gh span { display: none; }
+    .lang { margin-left: 4px; }
+    .nav-cta { margin-left: 8px; padding: 0 12px; }
+    .hero-logo { width: 84px; height: 84px; border-radius: 20px; }
+    .hero-demo { margin-top: 56px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .caret, .task.run .state { animation: none; }
     html { scroll-behavior: auto; }
   }
 </style>

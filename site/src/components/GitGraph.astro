@@ -1,0 +1,176 @@
+---
+// El grafo de git de Orion, acostado y en grande. Sigue el dibujo de src/app/graph.rs girado un
+// cuarto de vuelta (lo de arriba queda a la izquierda, así que lo más nuevo está a la izquierda):
+// cada rama corre recta por su carril y cambia de carril con un codo redondeado; un commit es una
+// burbuja del color de su carril y un merge, un aro (en la app es un punto). Para la página las
+// burbujas llevan un degradado suave, un brillo del mismo color y una onda al aparecer.
+//
+// La historia es la del plan del orquestador de arriba: una rama de feature sale de main, tres
+// agentes trabajan cada uno en su rama, se fusionan al aprobarlos y la pull request vuelve a main.
+//
+// Con JavaScript, src/scripts/git.ts fija la escena: primero el título sobre el grafo atenuado;
+// al bajar, el título se va, el grafo se enciende y se dibuja commit a commit corriendo hacia la
+// derecha, y al final se atenúa otra vez bajo el mensaje de cierre. Sin JavaScript se lee de
+// arriba abajo: el título, el grafo terminado y el cierre.
+import { t, type Lang } from "../i18n";
+
+interface Props {
+  lang: Lang;
+}
+const s = t[Astro.props.lang];
+
+// Los colores de carril de la app (LANE_COLORS sobre la paleta ANSI del tema Orion).
+const LANES = ["#8fadcf", "#8fbf9a", "#b89ec8", "#e0c48a"];
+const COL = 200; // entre un commit y el siguiente
+const LANE = 104; // entre carriles
+const NODE = 34;
+const MERGE = 15; // un merge es un aro: se distingue de un commit sin leer nada
+const BEND = 40;
+const PAD_X = 260; // las puntas quedan fuera del desvanecido de los bordes
+const PAD_Y = 64;
+
+// lane: el carril, p: los padres (el primero es el de su rama; el segundo, el que se fusiona).
+// Los tests vuelven a usar el carril 2 cuando el endpoint lo deja libre, como en la app.
+const RAW: { lane: number; p: number[] }[] = [
+  { lane: 0, p: [] },
+  { lane: 0, p: [0] },
+  { lane: 0, p: [1] },
+  { lane: 0, p: [2] },
+  { lane: 1, p: [3] }, // nace la rama de la feature
+  { lane: 0, p: [3] },
+  { lane: 2, p: [4] }, // el agente del endpoint
+  { lane: 3, p: [4] }, // el agente de la documentación
+  { lane: 0, p: [5] },
+  { lane: 3, p: [7] },
+  { lane: 1, p: [4, 6] }, // se fusiona el endpoint
+  { lane: 2, p: [10] }, // el agente de los tests, después del endpoint
+  { lane: 1, p: [10, 9] }, // se fusiona la documentación
+  { lane: 0, p: [8] },
+  { lane: 2, p: [11] },
+  { lane: 1, p: [12, 14] }, // se fusionan los tests
+  { lane: 0, p: [13, 15] }, // la pull request vuelve a main
+];
+const W = 2 * PAD_X + (RAW.length - 1) * COL;
+const H = 2 * PAD_Y + 3 * LANE;
+const commits = RAW.map((c, i) => ({
+  x: W - PAD_X - i * COL,
+  y: PAD_Y + c.lane * LANE,
+  lane: c.lane,
+  color: LANES[c.lane],
+  merge: c.p.length > 1,
+}));
+
+// El color más claro del degradado de cada burbuja: el del carril con un 38% de blanco.
+const light = (hex: string) =>
+  "#" +
+  [1, 3, 5]
+    .map((k) => Math.round(parseInt(hex.slice(k, k + 2), 16) * 0.62 + 255 * 0.38))
+    .map((v) => v.toString(16).padStart(2, "0"))
+    .join("");
+
+// Las líneas, de cada padre hacia su hijo (así se dibujan en el sentido del tiempo). Como en
+// draw_lines: un codo sale del nodo en perpendicular, dobla con un cuarto de círculo y sigue por
+// el carril. Si el primer padre está en otro carril, la rama nace: corre por el carril del hijo y
+// el codo está en el padre. Un segundo padre es un merge: corre por el carril del padre y el codo
+// está en el merge. El color es el del carril por donde corre.
+const edges = RAW.flatMap((c, i) =>
+  c.p.map((pi, k) => {
+    const p = commits[pi];
+    const ch = commits[i];
+    const dir = Math.sign(ch.x - p.x);
+    const s = Math.sign(ch.y - p.y);
+    if (s === 0) return { to: i, color: ch.color, d: `M${p.x} ${p.y}H${ch.x}` };
+    if (k === 0) {
+      const d = `M${p.x} ${p.y}V${ch.y - s * BEND}Q${p.x} ${ch.y} ${p.x + dir * BEND} ${ch.y}H${ch.x}`;
+      return { to: i, color: ch.color, d };
+    }
+    const d = `M${p.x} ${p.y}H${ch.x - dir * BEND}Q${ch.x} ${p.y} ${ch.x} ${p.y + s * BEND}V${ch.y}`;
+    return { to: i, color: p.color, d };
+  }),
+);
+---
+
+<div class="git-stage" data-git>
+  <div class="git-copy" data-git-copy>
+    <h2>{s.gitH}</h2>
+    <p>{s.gitP}</p>
+  </div>
+
+  <div class="gitg">
+    <svg class="gitg-strip" data-git-strip viewBox={`0 0 ${W} ${H}`} style={`aspect-ratio:${W}/${H}`} role="img" aria-label={s.gitAlt}>
+      <defs>
+        {LANES.map((c, k) => (
+          <radialGradient id={`gitg-l${k}`} cx="0.36" cy="0.3" r="0.78">
+            <stop offset="0" stop-color={light(c)} />
+            <stop offset="1" stop-color={c} />
+          </radialGradient>
+        ))}
+        <filter id="gitg-glow" x="-150%" y="-150%" width="400%" height="400%">
+          <feGaussianBlur stdDeviation="18" />
+        </filter>
+      </defs>
+      <g class="gitg-edges">
+        {edges.map((e) => <path data-to={e.to} d={e.d} stroke={e.color} />)}
+      </g>
+      <g class="gitg-nodes">
+        {commits.map((c, i) => (
+          <g transform={`translate(${c.x} ${c.y})`}>
+            <circle class="gitg-ripple" data-ripple={i} r={c.merge ? MERGE : NODE} stroke={c.color} />
+            <g data-node={i} data-x={c.x}>
+              {c.merge ? (
+                <circle class="gitg-merge" r={MERGE} stroke={c.color} />
+              ) : (
+                <>
+                  <circle class="gitg-glow" r={NODE} fill={c.color} filter="url(#gitg-glow)" />
+                  <circle r={NODE} fill={`url(#gitg-l${c.lane})`} />
+                  <circle class="gitg-rim" r={NODE - 0.75} />
+                </>
+              )}
+            </g>
+          </g>
+        ))}
+      </g>
+    </svg>
+  </div>
+
+  <div class="git-copy is-end" data-git-end>
+    <h2>{s.gitEndH}</h2>
+    <p>{s.gitEndP}</p>
+  </div>
+</div>
+
+<style is:global>
+  /* Sin JavaScript: el título, el grafo y el cierre, uno debajo del otro. */
+  .git-stage { position: relative; text-align: center; }
+  .git-copy { max-width: 40rem; margin: 0 auto 56px; }
+  .git-copy h2 { font-size: clamp(2.1rem, 4.6vw, 3.6rem); line-height: 1.05; letter-spacing: -0.035em; margin: 0 0 18px; }
+  .git-copy p { color: var(--muted); font-size: clamp(1.02rem, 1.3vw, 1.15rem); line-height: 1.55; margin: 0 auto; max-width: 34rem; text-wrap: pretty; }
+  .git-copy.is-end { margin: 56px auto 0; }
+
+  /* El grafo ocupa todo el ancho de la ventana y se apaga en los bordes. Su alto sigue al ancho de
+     la pantalla y el ancho sale de la proporción del dibujo. Sin JavaScript se ve lo más nuevo,
+     que queda a la izquierda. */
+  .gitg {
+    width: 100vw; margin-inline: calc(50% - 50vw); overflow: hidden;
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 12%, #000 88%, transparent);
+    mask-image: linear-gradient(to right, transparent, #000 12%, #000 88%, transparent);
+  }
+  .gitg-strip { display: block; height: clamp(220px, 30vw, 420px); width: auto; overflow: visible; }
+  .gitg-edges path { fill: none; stroke-width: 6; stroke-linecap: round; stroke-opacity: 0.85; }
+  .gitg-glow { opacity: 0.3; }
+  .gitg-merge { fill: #020204; stroke-width: 6; }
+  /* La onda que deja cada commit al aparecer; quieta, no se ve. */
+  .gitg-ripple { fill: none; stroke-width: 2; opacity: 0; }
+  .gitg-rim { fill: none; stroke: #fff; stroke-opacity: 0.16; stroke-width: 1.5; }
+
+  /* Con git.ts, una escena de la altura de la pantalla: el grafo al centro y los dos mensajes
+     encima, uno al empezar y otro al terminar, con un velo oscuro detrás para que se lean. */
+  .git-stage.is-live { height: 100vh; height: 100svh; display: grid; align-content: center; }
+  .git-stage.is-live .git-copy {
+    position: absolute; z-index: 1; inset: 0; margin: 0; max-width: none;
+    display: grid; place-content: center; justify-items: center; padding: 0 24px;
+    background: radial-gradient(ellipse 46% 38% at 50% 50%, rgb(2 2 4 / 0.82), rgb(2 2 4 / 0) 100%);
+  }
+  .git-stage.is-live .git-copy h2 { max-width: 16ch; }
+  .git-stage.is-live .git-copy p { text-wrap: balance; }
+</style>

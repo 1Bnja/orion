@@ -1,0 +1,453 @@
+---
+// El orquestador de Orion en HTML, copiado de cómo lo dibuja la app: src/app/overlay.rs (el panel,
+// el encabezado, los botones, las insignias) y src/app/orchestrate/view.rs (los tres pasos, las
+// rondas, las tarjetas y el grafo de dependencias). Las medidas son las de egui, en px: si allá
+// cambian, conviene cambiarlas acá. Los colores salen del tema Orion con las mismas mezclas que
+// `panel_fill`, `tint`, `dim_text` y `faint_text`.
+//
+// Sin JavaScript se ve el último paso, con el plan terminado. src/scripts/hero.ts lo reproduce
+// entero: se escribe la tarea, se planifica, se revisa el plan y los agentes trabajan.
+import { t, type Lang } from "../i18n";
+
+interface Props {
+  lang: Lang;
+}
+const o = t[Astro.props.lang].orc;
+const [a, b, c] = o.subtasks;
+const fill = (s: string, k: string, v: string | number) => s.replace(`{${k}}`, String(v));
+
+// Íconos de Tabler, los mismos que usa la app (src/app/chrome.rs).
+const icon = {
+  close: "M18 6l-12 12M6 6l12 12",
+  check: "M5 12l5 5l10 -10",
+  chevron: "M6 9l6 6l6 -6",
+  external: "M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6M11 13l9 -9M15 4h5v5",
+  trash: "M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3",
+  back: "M9 14l-4 -4l4 -4M5 10h11a4 4 0 1 1 0 8h-1",
+};
+---
+
+<div class="orc" data-orc aria-hidden="true">
+  <header class="orc-head">
+    <div>
+      <div class="orc-title">{o.title}</div>
+      <div class="orc-sub">{o.repo}</div>
+    </div>
+    <span class="orc-icon-btn"><svg viewBox="0 0 24 24"><path d={icon.close} /></svg></span>
+  </header>
+
+  <!-- ① Tarea ─ ② Plan ─ ③ Seguimiento -->
+  <div class="orc-stepper" data-stepper data-current="2">
+    {o.steps.map((name, i) => (
+      <div class={`orc-step ${i < 2 ? "is-done" : "is-current"}`} data-step={i}>
+        <span class="orc-step-mark">
+          <span class="orc-step-n">{i + 1}</span>
+          <svg class="orc-step-check" viewBox="0 0 24 24"><path d={icon.check} /></svg>
+        </span>
+        <span class="orc-step-name">{name}</span>
+        <span class="orc-step-bar"><span class="orc-step-fill"></span></span>
+      </div>
+    ))}
+  </div>
+  <div class="orc-divider"></div>
+
+  <div class="orc-body">
+    <!-- 1. La tarea -->
+    <section class="orc-screen" data-screen="task">
+      <p class="orc-h">{o.ask}</p>
+      <p class="orc-note">{o.askNote}</p>
+      <div class="orc-field">
+        <span data-typed data-text={o.task}>{o.task}</span><span class="orc-caret"></span>
+      </div>
+      <div class="orc-inline">
+        <span class="orc-note">{o.startWith}</span>
+        {o.examples.map((e) => <span class="orc-chip">{e}</span>)}
+      </div>
+
+      <p class="orc-section"><span>{o.planner}</span><em>{o.plannerHint}</em></p>
+      <div class="orc-chips"><span class="orc-label">CLI</span><span class="orc-chip-row"><span class="orc-chip on">Claude Code</span><span class="orc-chip">Codex</span><span class="orc-chip">Gemini CLI</span></span></div>
+      <div class="orc-chips"><span class="orc-label">{o.model}</span><span class="orc-chip-row"><span class="orc-chip on">Opus 5.5</span><span class="orc-chip">Sonnet 5.5</span><span class="orc-chip">Haiku 5.5</span><span class="orc-chip">Fable 5.2</span></span></div>
+      <p class="orc-note">{o.plannerNote}</p>
+
+      <p class="orc-section"><span>{o.team}</span><em>{o.teamHint}</em></p>
+      <div class="orc-chips"><span class="orc-label">Claude Code</span><span class="orc-chip-row">{["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"].map((m) => <span class="orc-chip check on"><svg viewBox="0 0 24 24"><path d={icon.check} /></svg>{m}</span>)}</span></div>
+      <div class="orc-chips"><span class="orc-label">Codex</span><span class="orc-chip-row"><span class="orc-chip check on"><svg viewBox="0 0 24 24"><path d={icon.check} /></svg>Codex</span></span></div>
+      <div class="orc-chips"><span class="orc-label">{o.others}</span><span class="orc-chip-row"><span class="orc-chip check on"><svg viewBox="0 0 24 24"><path d={icon.check} /></svg>Gemini CLI</span></span></div>
+    </section>
+
+    <!-- 2. Claude Code arma el plan -->
+    <section class="orc-screen" data-screen="planning">
+      <div class="orc-planning">
+        <svg class="orc-spinner big" viewBox="0 0 34 34"><circle class="track" cx="17" cy="17" r="11" /><circle class="arc" cx="17" cy="17" r="11" /></svg>
+        <div>
+          <p class="orc-h">{o.analyzing}</p>
+          <p class="orc-note"><span data-clock>0:00</span> · {o.analyzingNote}</p>
+        </div>
+      </div>
+      <p class="orc-section"><span>{o.taskLabel}</span></p>
+      <div class="orc-card"><p class="orc-quote">{o.task}</p></div>
+      {[0.46, 0.62, 0.38].map((w, n) => (
+        <div class="orc-ghost" style={`--w: ${w}; --n: ${n}`}><span></span><span></span></div>
+      ))}
+    </section>
+
+    <!-- 3. El plan, por rondas -->
+    <section class="orc-screen" data-screen="review">
+      <p class="orc-h">{o.planTitle}</p>
+      <p class="orc-note">{o.planNote}</p>
+      <div class="orc-cards" data-graph>
+        <svg class="orc-lines"><path data-edge="0-2" /></svg>
+        <p class="orc-section"><span>{fill(o.round, "n", 1)}</span><em>{o.together}</em></p>
+        {[a, b].map((s, i) => (
+          <div class="orc-card" data-i={i}>
+            <div class="orc-row">
+              <span class="orc-num" data-node>{i + 1}</span>
+              <span class="orc-ctitle">{s.title}</span>
+              <span class="orc-btn ghost small">{o.edit}</span>
+              <span class="orc-exec">{s.agent}<svg viewBox="0 0 24 24"><path d={icon.chevron} /></svg></span>
+            </div>
+          </div>
+        ))}
+        <p class="orc-section"><span>{fill(o.round, "n", 2)}</span><em>{o.alone}</em></p>
+        <div class="orc-card" data-i="2">
+          <div class="orc-row">
+            <span class="orc-num" data-node>3</span>
+            <span class="orc-ctitle">{c.title}</span>
+            <span class="orc-badge" style="--c: var(--o-dim)">{o.after}</span>
+            <span class="orc-btn ghost small">{o.edit}</span>
+            <span class="orc-exec">{c.agent}<svg viewBox="0 0 24 24"><path d={icon.chevron} /></svg></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Seguimiento: los agentes trabajando. Cada tarjeta cambia con data-run. -->
+    <section class="orc-screen" data-screen="track" data-in-progress={o.inProgress} data-up-next={o.upNext} data-finished={o.finished}>
+      <p class="orc-h" data-progress={o.progress}>{fill(o.progress, "n", 3)}</p>
+      <div class="orc-progress"><span data-bar></span></div>
+      <p class="orc-usage" data-usage={o.usage}>{fill(o.usage, "u", "182k tokens · $0.42")}</p>
+      <p class="orc-note" data-next>{o.next}</p>
+      <div class="orc-cards" data-graph>
+        <svg class="orc-lines"><path data-edge="0-2" /></svg>
+        <p class="orc-section" data-round="1"><span>{fill(o.round, "n", 1)}</span><em>{o.finished}</em></p>
+        {[a, b].map((s, i) => (
+          <div class="orc-card" data-i={i} data-run="done">
+            <div class="orc-row">
+              <span class="orc-mark" data-node>
+                <span class="orc-num">{i + 1}</span>
+                <svg class="orc-spinner" viewBox="0 0 22 22"><circle class="track" cx="11" cy="11" r="8" /><circle class="arc" cx="11" cy="11" r="8" /></svg>
+              </span>
+              <span class="orc-ctitle">{s.title}</span>
+              <span class="orc-btn secondary small when-working"><svg viewBox="0 0 24 24"><path d={icon.external} /></svg>{o.viewTab}</span>
+              <span class="orc-btn ghost small when-working">{o.markDone}</span>
+              <span class="orc-status">
+                <span class="orc-badge s-working">{o.working}</span>
+                <span class="orc-badge s-review">{o.toReview}</span>
+                <span class="orc-badge s-done">{o.done}</span>
+              </span>
+            </div>
+            <p class="orc-detail"><span>{s.agent}</span><i class="when-working">· 2 min</i><i>· {s.branch}</i></p>
+            <p class="orc-activity when-working">{s.activity}</p>
+            <div class="orc-review when-review">
+              <p class="orc-mono">{s.commit}</p>
+              <p class="orc-mono">{s.stat}</p>
+              <div class="orc-actions">
+                <span class="orc-btn primary small" data-approve>{o.approve}</span>
+                <span class="orc-btn danger small">{o.discard}</span>
+              </div>
+              <div class="orc-actions">
+                <span class="orc-input">{o.whatChange}</span>
+                <span class="orc-btn secondary small disabled">{o.askChanges}</span>
+              </div>
+            </div>
+          </div>
+        ))}
+        <p class="orc-section" data-round="2"><span>{fill(o.round, "n", 2)}</span><em>{o.finished}</em></p>
+        <div class="orc-card" data-i="2" data-run="done">
+          <div class="orc-row">
+            <span class="orc-mark" data-node>
+              <span class="orc-num">3</span>
+              <svg class="orc-spinner" viewBox="0 0 22 22"><circle class="track" cx="11" cy="11" r="8" /><circle class="arc" cx="11" cy="11" r="8" /></svg>
+            </span>
+            <span class="orc-ctitle">{c.title}</span>
+            <span class="orc-btn secondary small when-working"><svg viewBox="0 0 24 24"><path d={icon.external} /></svg>{o.viewTab}</span>
+            <span class="orc-btn ghost small when-working">{o.markDone}</span>
+            <span class="orc-status">
+              <span class="orc-badge s-waiting">{o.waiting}</span>
+              <span class="orc-badge s-working">{o.working}</span>
+              <span class="orc-badge s-review">{o.toReview}</span>
+              <span class="orc-badge s-done">{o.done}</span>
+            </span>
+          </div>
+          <p class="orc-detail"><span>{c.agent}</span><i class="when-working">· 2 min</i><i class="when-waiting dep-working">· {o.waitingFor}</i><i class="when-waiting dep-review">· {o.waitingReview}</i><i class="not-waiting">· {c.branch}</i></p>
+          <p class="orc-activity when-working">{c.activity}</p>
+          <div class="orc-review when-review">
+            <p class="orc-mono">{c.commit}</p>
+            <p class="orc-mono">{c.stat}</p>
+            <div class="orc-actions">
+              <span class="orc-btn primary small" data-approve>{o.approve}</span>
+              <span class="orc-btn danger small">{o.discard}</span>
+            </div>
+            <div class="orc-actions">
+              <span class="orc-input">{o.whatChange}</span>
+              <span class="orc-btn secondary small disabled">{o.askChanges}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="orc-divider"></div>
+  <footer class="orc-foot">
+    <div class="orc-foot-v" data-foot="task">
+      <span class="orc-key">Esc</span><span class="orc-note">{o.close}</span>
+      <span class="orc-btn primary right" data-press>{o.createPlan}<kbd data-mod>⌘ Enter</kbd></span>
+    </div>
+    <div class="orc-foot-v" data-foot="planning">
+      <span class="orc-btn secondary right">{o.cancel}</span>
+    </div>
+    <div class="orc-foot-v" data-foot="review">
+      <span class="orc-btn ghost"><svg viewBox="0 0 24 24"><path d={icon.back} /></svg>{o.back}</span>
+      <span class="orc-btn primary right" data-press>{o.launch}<kbd data-mod>⌘ Enter</kbd></span>
+    </div>
+    <div class="orc-foot-v" data-foot="track">
+      <span class="orc-btn danger"><svg viewBox="0 0 24 24"><path d={icon.trash} /></svg>{o.stop}</span>
+      <span class="orc-btn primary right">{o.hide}<kbd>Esc</kbd></span>
+    </div>
+    <div class="orc-foot-v" data-foot="done">
+      <span class="orc-btn secondary">{o.integrate}</span>
+      <span class="orc-btn secondary">{o.clean}</span>
+      <span class="orc-btn danger"><svg viewBox="0 0 24 24"><path d={icon.trash} /></svg>{o.stop}</span>
+      <span class="orc-btn primary right">{o.hide}<kbd>Esc</kbd></span>
+    </div>
+  </footer>
+</div>
+
+<style is:global>
+  /* Las mezclas de colores de src/app/overlay.rs para un tema oscuro:
+     panel_fill = bg + 3.5% de fg; tint(x) = panel + x de fg; dim_text = fg con 32% del panel;
+     faint_text = fg con 46% del panel. */
+  .orc {
+    --o-fg: #f8f5f0;
+    --o-panel: color-mix(in srgb, #f8f5f0 3.5%, #020204);
+    --o-dim: color-mix(in srgb, var(--o-fg) 68%, var(--o-panel));
+    --o-faint: color-mix(in srgb, var(--o-fg) 54%, var(--o-panel));
+    --o-border: color-mix(in srgb, var(--o-fg) 11%, var(--o-panel));
+    --o-card: color-mix(in srgb, var(--o-fg) 2.8%, var(--o-panel));
+    --o-yellow: #e0c48a;
+    --o-red: #e8908a;
+    --pad: 20px;
+    /* La fuente de la interfaz de Orion es la del sistema (SF en macOS, Segoe UI en Windows). */
+    font-family: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-size: 13px; line-height: 1.35; color: var(--o-fg);
+    width: 100%; max-width: 720px; margin: 0 auto; text-align: left;
+    background: var(--o-panel);
+    border: 1px solid var(--o-border); border-radius: 14px;
+    box-shadow: 0 18px 60px 4px rgb(0 0 0 / 0.47), 0 40px 140px -30px rgb(232 217 192 / 0.1);
+    overflow: hidden;
+  }
+  .orc p { margin: 0; }
+  .orc svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  .orc-head { display: flex; align-items: center; justify-content: space-between; height: 60px; padding: 0 16px 0 var(--pad); }
+  .orc-title { font-size: 15px; font-weight: 600; line-height: 18px; }
+  .orc-sub { font-size: 12px; color: var(--o-dim); line-height: 16px; margin-top: 2px; }
+  .orc-icon-btn { width: 28px; height: 28px; display: grid; place-items: center; color: var(--o-dim); }
+  .orc-icon-btn svg { width: 15px; height: 15px; }
+
+  .orc-stepper { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; height: 38px; padding: 0 var(--pad); }
+  .orc-step { position: relative; display: flex; align-items: flex-start; gap: 6px; padding-top: 4px; color: var(--o-faint); }
+  .orc-step-mark { position: relative; width: 16px; height: 16px; display: grid; place-items: center; flex: none; }
+  .orc-step-n { width: 15px; height: 15px; border: 1px solid currentColor; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 600; line-height: 1; }
+  .orc-step-check { display: none; width: 13px; height: 13px; color: var(--o-dim); }
+  .orc-step-name { font-size: 12px; font-weight: 600; line-height: 18px; }
+  .orc-step-bar { position: absolute; left: 0; right: 0; bottom: 6px; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--o-fg) 9%, var(--o-panel)); overflow: hidden; }
+  .orc-step-fill { display: block; height: 100%; background: color-mix(in srgb, var(--o-fg) 75%, var(--o-panel)); transform-origin: left; }
+  .orc-step.is-current { color: var(--o-fg); }
+  .orc-step.is-done { color: var(--o-dim); }
+  .orc-step.is-done .orc-step-n { display: none; }
+  .orc-step.is-done .orc-step-check { display: block; }
+  .orc-divider { height: 1px; background: var(--o-border); }
+
+  /* Cada paso es una capa encima de la otra. Sin JavaScript solo ocupa lugar el último, con su
+     alto natural. Con .is-live, hero.ts le fija al cuerpo el alto mayor que alcanzan los demás pasos
+     (lo mide en cada estado, y otra vez si cambia el ancho): la ventana no crece ni se achica mientras anima,
+     así el texto de la página no se mueve debajo de quien sigue leyendo. El paso «Tarea» es más
+     largo, como en la app, donde tiene scroll: se corta abajo con un desvanecido. */
+  .orc-body { position: relative; }
+  .orc-screen { position: absolute; top: 0; left: 0; right: 0; padding: var(--pad); display: flex; flex-direction: column; gap: 8px; }
+  .orc-screen[data-screen="track"] { position: relative; }
+  .orc.is-live .orc-screen { position: absolute; }
+  .orc.is-live .orc-body { overflow: hidden; }
+  .orc-screen:not([data-screen="track"]) { visibility: hidden; }
+  .orc-screen[data-screen="task"] {
+    max-height: 100%; overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent);
+  }
+  .orc-h { font-size: 14px; font-weight: 600; }
+  .orc-note { font-size: 11.5px; color: var(--o-faint); }
+  .orc-usage { font-size: 12.5px; }
+  .orc-section { display: flex; align-items: baseline; gap: 8px; margin-top: 4px !important; }
+  .orc-section span { font-size: 12.5px; font-weight: 600; }
+  .orc-section em { font-style: normal; font-size: 11.5px; color: var(--o-faint); }
+
+  .orc-field {
+    min-height: 104px; padding: 12px; border-radius: 10px;
+    background: color-mix(in srgb, var(--o-fg) 2.8%, var(--o-panel));
+    border: 1px solid color-mix(in srgb, var(--o-fg) 36%, var(--o-panel));
+    font-size: 13.5px; line-height: 1.45;
+  }
+  .orc-caret { display: inline-block; width: 1.5px; height: 1.1em; margin-left: 1px; vertical-align: -0.2em; background: var(--o-fg); animation: orc-blink 1s steps(1) infinite; }
+  @keyframes orc-blink { 50% { opacity: 0; } }
+
+  .orc-planning { display: flex; gap: 10px; align-items: center; }
+  .orc-planning > div { display: grid; gap: 2px; }
+  .orc-spinner { flex: none; }
+  .orc-spinner circle { fill: none; stroke-width: 2; stroke-linecap: round; }
+  .orc-spinner .track { stroke: color-mix(in srgb, var(--o-fg) 10%, var(--o-panel)); }
+  .orc-spinner .arc { stroke: currentColor; stroke-dasharray: 18 100; transform-origin: center; animation: orc-spin 1.4s linear infinite; }
+  .orc-spinner.big { width: 34px; height: 34px; }
+  .orc-spinner.big .arc { stroke-dasharray: 26 100; }
+  @keyframes orc-spin { to { transform: rotate(360deg); } }
+  .orc-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .orc-chips { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: start; }
+  .orc-chips .orc-label { line-height: 26px; }
+  .orc-chip-row { display: grid; grid-template-columns: repeat(auto-fill, 104px); gap: 8px; }
+  .orc-label { font-size: 11.5px; color: var(--o-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .orc-chip {
+    height: 26px; padding: 0 10px; border-radius: 13px; flex: none;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    font-size: 12px; font-weight: 600; color: var(--o-dim); white-space: nowrap;
+    border: 1px solid var(--o-border);
+  }
+  .orc-chip.on {
+    color: var(--o-fg);
+    background: color-mix(in srgb, var(--o-fg) 12%, var(--o-panel));
+    border-color: color-mix(in srgb, var(--o-fg) 24%, var(--o-panel));
+  }
+  .orc-chip.check { justify-content: flex-start; padding-left: 8px; }
+  .orc-chip svg { width: 13px; height: 13px; }
+  .orc-quote { font-size: 12.5px; color: var(--o-dim); }
+  .orc-ghost {
+    position: relative; height: 46px; border-radius: 10px; flex: none;
+    border: 1px solid color-mix(in srgb, var(--o-fg) 8%, var(--o-panel));
+    animation: orc-wave 2.6s ease-in-out calc(var(--n) * 0.3s) infinite;
+  }
+  .orc-ghost span { position: absolute; top: 50%; background: color-mix(in srgb, var(--o-fg) 9%, var(--o-panel)); animation: inherit; }
+  .orc-ghost span:first-child { left: 13px; width: 18px; height: 18px; margin-top: -9px; border-radius: 50%; }
+  .orc-ghost span:last-child { left: 44px; width: calc(var(--w) * 100%); height: 10px; margin-top: -5px; border-radius: 5px; }
+  @keyframes orc-wave { 50% { opacity: 0.45; } }
+
+  /* Las tarjetas, con el margen del grafo a la izquierda (un carril de 12 px y 6 de aire). */
+  .orc-cards { position: relative; display: flex; flex-direction: column; gap: 8px; padding-left: 18px; }
+  .orc-lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; }
+  .orc-lines path { fill: none; stroke: var(--o-dim); stroke-width: 1.5; stroke-linecap: butt; }
+  .orc-lines path.moving { stroke: var(--o-fg); stroke-dasharray: 4 4; animation: orc-dash 0.5s linear infinite; }
+  .orc-lines path.solid { stroke: var(--o-fg); }
+  @keyframes orc-dash { to { stroke-dashoffset: -8; } }
+  .orc-card {
+    padding: 10px 12px; border-radius: 10px; flex: none;
+    background: var(--o-card); border: 1px solid var(--o-border);
+    display: flex; flex-direction: column; gap: 8px;
+    overflow: hidden; /* mientras cambia de alto, lo nuevo no se sale */
+  }
+  .orc-row { display: flex; align-items: center; gap: 8px; height: 28px; }
+  .orc-num {
+    width: 21px; height: 21px; border-radius: 50%; display: grid; place-items: center; flex: none;
+    background: color-mix(in srgb, var(--o-fg) 6%, var(--o-panel));
+    border: 1px solid color-mix(in srgb, var(--o-fg) 16%, var(--o-panel));
+    font-size: 11px; font-weight: 600; margin-right: 2px;
+  }
+  .orc-mark { position: relative; width: 22px; height: 22px; display: grid; place-items: center; flex: none; margin-right: 2px; }
+  .orc-mark > * { grid-area: 1 / 1; }
+  .orc-mark .orc-num { margin: 0; }
+  .orc-mark .orc-spinner { width: 22px; height: 22px; display: none; }
+  .orc-ctitle { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .orc-detail { display: flex; gap: 6px; padding-left: 32px; font-size: 11.5px; color: var(--o-dim); white-space: nowrap; overflow: hidden; }
+  .orc-detail i { font-style: normal; color: var(--o-faint); overflow: hidden; text-overflow: ellipsis; }
+  .orc-activity { padding-left: 32px; font-size: 11px; color: var(--o-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .orc-review { display: flex; flex-direction: column; gap: 8px; padding-left: 32px; }
+  .orc-mono { font-family: var(--mono); font-size: 11px; color: var(--o-dim); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+  .orc-actions { display: flex; gap: 8px; align-items: center; }
+  .orc-input {
+    flex: 1; height: 26px; padding: 0 8px; display: flex; align-items: center; border-radius: 5px;
+    background: color-mix(in srgb, var(--o-fg) 4%, var(--o-panel)); border: 1px solid var(--o-border);
+    font-size: 12px; color: var(--o-faint);
+  }
+
+  .orc-badge {
+    --c: var(--o-fg);
+    height: 20px; padding: 0 7px; border-radius: 6px; flex: none;
+    display: inline-flex; align-items: center;
+    font-size: 11px; font-weight: 600; color: var(--c);
+    background: color-mix(in srgb, var(--c) 14%, var(--o-panel));
+  }
+  .orc-status { display: grid; justify-items: end; flex: none; }
+  .orc-status > * { grid-area: 1 / 1; visibility: hidden; }
+  .s-waiting { --c: var(--o-dim); }
+  .s-review { --c: var(--o-yellow); }
+
+  /* Lo que se ve según cómo va la subtarea (los estados de `Run` y sus colores en `status`). */
+  .orc-card .when-working, .orc-card .when-review, .orc-card .when-waiting { display: none; }
+  .orc-card[data-run="working"] .when-working { display: revert; }
+  .orc-card[data-run="working"] .orc-btn.when-working { display: inline-flex; }
+  .orc-card[data-run="review"] .orc-review { display: flex; }
+  .orc-card[data-run="waiting"] .when-waiting { display: inline; }
+  .orc-card[data-dep="working"] .dep-review, .orc-card[data-dep="review"] .dep-working { display: none !important; }
+  .orc-card[data-run="waiting"] .not-waiting { display: none; }
+  .orc-card[data-run="working"] .orc-spinner { display: block; }
+  .orc-card[data-run="working"] .orc-mark .orc-num { visibility: hidden; }
+  .orc-card[data-run="waiting"] .s-waiting,
+  .orc-card[data-run="working"] .s-working,
+  .orc-card[data-run="review"] .s-review,
+  .orc-card[data-run="done"] .s-done { visibility: visible; }
+
+  /* Los botones de overlay::Button: 34 px (26 los chicos), relleno según el tipo. */
+  .orc-btn {
+    height: 34px; padding: 0 14px; border-radius: 9px; flex: none;
+    display: inline-flex; align-items: center; gap: 7px;
+    font-size: 13px; font-weight: 600; white-space: nowrap;
+    border: 1px solid transparent; color: var(--o-fg);
+  }
+  .orc-btn.small { height: 26px; padding: 0 10px; border-radius: 7px; font-size: 12px; }
+  .orc-btn svg { width: 14px; height: 14px; }
+  .orc-btn.primary { background: color-mix(in srgb, var(--o-fg) 92%, var(--o-panel)); color: var(--o-panel); }
+  .orc-btn.secondary { background: color-mix(in srgb, var(--o-fg) 7%, var(--o-panel)); border-color: color-mix(in srgb, var(--o-fg) 14%, var(--o-panel)); }
+  .orc-btn.ghost, .orc-btn.danger { color: var(--o-dim); }
+  .orc-btn.disabled { background: color-mix(in srgb, var(--o-fg) 4%, var(--o-panel)); border-color: color-mix(in srgb, var(--o-fg) 8%, var(--o-panel)); color: color-mix(in srgb, var(--o-fg) 35%, var(--o-panel)); }
+  .orc-btn kbd { border: 0; padding: 0; font: inherit; font-size: 11px; opacity: 0.6; margin-left: 3px; }
+  .orc-exec {
+    height: 28px; padding: 0 8px 0 12px; border-radius: 8px; flex: none;
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600;
+    background: color-mix(in srgb, var(--o-fg) 5.5%, var(--o-panel));
+    border: 1px solid color-mix(in srgb, var(--o-fg) 13%, var(--o-panel));
+  }
+  .orc-exec svg { width: 13px; height: 13px; color: var(--o-faint); }
+  .orc-key {
+    height: 19px; padding: 0 5px; border-radius: 5px; display: inline-flex; align-items: center;
+    font-size: 11px; font-weight: 600; color: var(--o-dim);
+    background: color-mix(in srgb, var(--o-fg) 5.5%, var(--o-panel));
+    border: 1px solid color-mix(in srgb, var(--o-fg) 13%, var(--o-panel));
+  }
+
+  .orc-progress { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--o-fg) 9%, var(--o-panel)); overflow: hidden; flex: none; }
+  .orc-progress span { display: block; height: 100%; border-radius: 3px; background: color-mix(in srgb, var(--o-fg) 75%, var(--o-panel)); transform-origin: left; }
+
+  .orc-foot { position: relative; height: 58px; }
+  .orc-foot-v { position: absolute; inset: 0; display: flex; align-items: center; gap: 8px; padding: 0 var(--pad); }
+  .orc-foot-v:not([data-foot="done"]) { visibility: hidden; }
+  .orc-foot-v .right { margin-left: auto; }
+
+  @media (max-width: 640px) {
+    .orc { --pad: 14px; }
+    .orc-chips { grid-template-columns: 76px minmax(0, 1fr); }
+    .orc-chip-row { grid-template-columns: repeat(auto-fill, 96px); }
+    .orc-btn.small.when-working, .orc-review .orc-mono + .orc-mono, .orc-exec, .orc .ghost.small, .orc-foot-v .secondary:not(.right) { display: none !important; }
+    .orc-step-name { font-size: 11px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .orc-caret, .orc-spinner .arc, .orc-ghost, .orc-lines path.moving { animation: none; }
+  }
+</style>
