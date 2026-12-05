@@ -74,6 +74,7 @@ visible o comportamiento engañoso en un flujo normal; **baja** = borde, cosmét
   fusionar y decirlo («el agente tiene cambios sin commitear» / «no hay commits que fusionar»).
 
 #### H5. «Descartar» del orquestador falla si el worktree tiene cambios, y puede marcar error después de haber borrado — media **(archivo en otra tarea)**
+- **Arreglado en v1.0.0**: «Descartar» usa `agents::discard_worktree`, que ahora trata la carpeta o la rama que ya no están como descartadas.
 - `src/app/orchestrate.rs:1428-1462`.
 - Usa `remove_worktree` (sin `--force`): con cambios sin commitear falla, aunque el botón dice
   «Descartar» y el de la pestaña (`discard_tab` → `discard_worktree`, `agents.rs:849`) sí fuerza.

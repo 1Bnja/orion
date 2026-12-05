@@ -507,15 +507,24 @@ pub(crate) fn delete_merged(repo: &Path, confirmed: &[Merged]) -> Result<String,
     }
 }
 
-/// Borra el worktree (con sus cambios sin guardar) y su rama, fusionada o no.
+/// Borra el worktree (con sus cambios sin guardar) y su rama, fusionada o no. Lo que ya no está
+/// (la carpeta o la rama) cuenta como borrado: el resultado es el mismo.
 /// ponytail: corre en el hilo de la ventana; con un `node_modules` o un `target/` tarda segundos
 /// y convendría un hilo.
 pub(crate) fn discard_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), String> {
-    git(
-        repo,
-        &["worktree", "remove", "--force", &path.to_string_lossy()],
-    )?;
-    git(repo, &["branch", "-D", branch]).map(|_| ())
+    if path.exists() {
+        git(
+            repo,
+            &["worktree", "remove", "--force", &path.to_string_lossy()],
+        )?;
+    } else {
+        // La carpeta ya no está: que git olvide el registro, así la rama se puede borrar.
+        let _ = git(repo, &["worktree", "prune"]);
+    }
+    if branch_exists(repo, branch) {
+        git(repo, &["branch", "-D", branch])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -875,14 +884,29 @@ no-existe
     #[test]
     fn free_branch_keeps_the_worktree_of_an_unmerged_branch() {
         let (base, repo, wt) = repo_with_agent("free-sin-fusionar");
-        commit_file(
-            &wt, "b.txt", "hola
-",
-        );
+        commit_file(&wt, "b.txt", "hola\n");
         free_branch(&repo, "orion/a-1", &[]).unwrap();
         assert!(wt.join("b.txt").exists());
         assert!(git(&repo, &["branch", "-d", "orion/a-1"]).is_err());
         assert!(wt.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn discard_succeeds_when_the_branch_or_folder_is_already_gone() {
+        let (base, repo, wt) = repo_with_agent("discard-ya-no");
+        // Ya integrada: `remove_worktree` se lleva la carpeta y la rama.
+        assert_eq!(remove_worktree(&repo, &wt, "orion/a-1"), Ok(true));
+        discard_worktree(&repo, &wt, "orion/a-1").unwrap();
+        // Rama sin fusionar y la carpeta borrada a mano: se olvida el registro y se va la rama.
+        let other = create_worktree(&repo, "b", None).unwrap();
+        commit_file(&other, "c.txt", "x\n");
+        std::fs::remove_dir_all(&other).unwrap();
+        discard_worktree(&repo, &other, "orion/b-1").unwrap();
+        assert!(!branch_exists(&repo, "orion/b-1"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn discard_removes_worktree_and_branch() {
         let (base, repo, wt) = repo_with_agent("discard");
