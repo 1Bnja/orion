@@ -4,6 +4,7 @@
 
 use super::super::{Orion, same_path_key};
 use crate::agents;
+use crate::i18n::{t, tf};
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -36,42 +37,72 @@ impl Cleanup {
         let dirty = n(|i| i.dirty);
         let merged = n(|i| !i.dirty && i.integrated);
         let unmerged = n(|i| !i.dirty && !i.integrated);
-        let mut text = format!(
-            "Se {} {} y se {} {}",
-            if self.tabs == 1 { "cierra" } else { "cierran" },
-            count(self.tabs, "pestaña", "pestañas"),
-            if worktrees == 1 { "borra" } else { "borran" },
-            count(worktrees, "worktree", "worktrees"),
+        let mut text = tf(
+            "{accion} {tabs} y {borrado} {wt}",
+            &[
+                (
+                    "accion",
+                    if self.tabs == 1 {
+                        t("Se cierra")
+                    } else {
+                        t("Se cierran")
+                    },
+                ),
+                ("tabs", &count(self.tabs, t("pestaña"), t("pestañas"))),
+                (
+                    "borrado",
+                    if worktrees == 1 {
+                        t("se borra")
+                    } else {
+                        t("se borran")
+                    },
+                ),
+                ("wt", &count(worktrees, t("worktree"), t("worktrees"))),
+            ],
         );
         let mut branches = Vec::new();
         if merged > 0 {
             let (are, go) = match merged {
-                1 => ("está", "se borra"),
-                _ => ("están", "se borran"),
+                1 => (t("está"), t("y se borra")),
+                _ => (t("están"), t("y se borran")),
             };
-            let what = count(merged, "rama", "ramas");
-            branches.push(format!("{what} ya {are} en {} y {go}", self.into));
+            let what = count(merged, t("rama"), t("ramas"));
+            branches.push(tf(
+                "{cuantas} ya {estan} en {rama} {borran}",
+                &[
+                    ("cuantas", &what),
+                    ("estan", are),
+                    ("rama", &self.into),
+                    ("borran", go),
+                ],
+            ));
         }
         if unmerged > 0 {
             let (keep, has) = match unmerged {
-                1 => ("se conserva", "tiene"),
-                _ => ("se conservan", "tienen"),
+                1 => (t("se conserva"), t("tiene")),
+                _ => (t("se conservan"), t("tienen")),
             };
-            let what = count(unmerged, "rama", "ramas");
-            branches.push(format!("{what} {keep} porque {has} trabajo sin fusionar"));
+            let what = count(unmerged, t("rama"), t("ramas"));
+            branches.push(tf(
+                "{cuantas} {conservan} porque {tienen} trabajo sin fusionar",
+                &[("cuantas", &what), ("conservan", keep), ("tienen", has)],
+            ));
         }
         if !branches.is_empty() {
             text += &format!("; {}", branches.join(", "));
         }
         if dirty > 0 {
             let (stay, has) = match dirty {
-                1 => ("se deja", "tiene"),
-                _ => ("se dejan", "tienen"),
+                1 => (t("se deja"), t("tiene")),
+                _ => (t("se dejan"), t("tienen")),
             };
-            let what = count(dirty, "worktree", "worktrees");
-            text += &format!("; {what} {stay} (con su rama) porque {has} cambios sin commitear");
+            let what = count(dirty, t("worktree"), t("worktrees"));
+            text += &tf(
+                "; {cuantas} {dejan} (con su rama) porque {tienen} cambios sin commitear",
+                &[("cuantas", &what), ("dejan", stay), ("tienen", has)],
+            );
         }
-        text + ". El plan deja de seguirse."
+        text + t(". El plan deja de seguirse.")
     }
 }
 
@@ -144,22 +175,35 @@ impl Orion {
                 Ok(true) => deleted += 1,
                 Ok(false) => kept += 1,
                 Err(_) if item.worktree.as_deref().is_some_and(agents::is_dirty) => {
-                    problems += &format!(" · {branch} se dejó: tiene cambios sin commitear");
+                    problems += &tf(
+                        " · {branch} se dejó: tiene cambios sin commitear",
+                        &[("branch", branch.as_str())],
+                    );
                 }
                 Err(e) => {
-                    problems += &format!(" · No pude borrar el worktree de {branch}: {e}");
+                    problems += &tf(
+                        " · No pude borrar el worktree de {branch}: {e}",
+                        &[("branch", branch.as_str()), ("e", &e.to_string())],
+                    );
                 }
             }
         }
         if let Some(o) = self.orchestrate.shown_mut() {
             o.forget();
         }
-        let mut text = format!(
-            "Plan limpiado. Pestañas cerradas: {}, worktrees borrados: {removed}, ramas borradas: {deleted}",
-            tabs.len()
+        let mut text = tf(
+            "Plan limpiado. Pestañas cerradas: {tabs}, worktrees borrados: {removed}, ramas borradas: {deleted}",
+            &[
+                ("tabs", &tabs.len().to_string()),
+                ("removed", &removed.to_string()),
+                ("deleted", &deleted.to_string()),
+            ],
         );
         if kept > 0 {
-            text += &format!(", ramas conservadas: {kept}");
+            text += &tf(
+                ", ramas conservadas: {kept}",
+                &[("kept", &kept.to_string())],
+            );
         }
         self.show_toast(text + &problems);
     }

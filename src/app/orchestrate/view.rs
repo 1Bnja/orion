@@ -12,6 +12,7 @@ use crate::agents::BranchSummary;
 use crate::colors::theme;
 use crate::config::{Executor, Price};
 use crate::file_graph::FileGraph;
+use crate::i18n::{t, tf};
 use crate::orchestrator::{
     INSTRUCTIONS_FILE, MAX_SUBTASKS, Subtask, all_planners, can_wait_for, clashes, launch_blocker,
     project_instructions, toggle_dependency,
@@ -162,8 +163,27 @@ pub(in crate::app) fn member_group(id: &str) -> String {
 /// «Predeterminado» (usa el modelo de la config del CLI).
 fn member_label(id: &str, group_size: usize) -> String {
     match id {
-        "codex" if group_size > 1 => "Predeterminado".into(),
+        "codex" if group_size > 1 => t("Predeterminado").into(),
         _ => display_name(id),
+    }
+}
+
+/// El nombre de un grupo del equipo en el idioma de la ventana. `member_group` devuelve la clave en
+/// español, que también ordena los grupos: por eso se traduce solo al dibujarlo.
+pub(in crate::app) fn group_name(group: &str) -> String {
+    match group {
+        "Otros" => t("Otros").into(),
+        "Tus agentes" => t("Tus agentes").into(),
+        other => other.to_string(),
+    }
+}
+
+/// Para qué sirve un ejecutor. Los del catálogo traen su texto en `PROVIDERS`, que se traduce al
+/// dibujar; un agente propio de config.toml trae el suyo. Al planificador le llega el original.
+fn use_for_of(id: &str, own: &str) -> String {
+    match (crate::agents::PROVIDERS.iter()).find(|p| crate::agents::slug(p.name) == id) {
+        Some(provider) => t(provider.use_for).into(),
+        None => own.into(),
     }
 }
 
@@ -336,7 +356,7 @@ pub(super) fn project_tabs(ui: &mut Ui, tabs: &[ProjectTab], shown: usize, out: 
                         let rect = Rect::from_center_size(rect.center(), vec2(18.0, 18.0));
                         let id = ui.scope_id().with(("cerrar-proyecto", k));
                         let close = chrome::icon_button(ui, rect, id, Icon::Close);
-                        if close.on_hover_text("Cerrar este proyecto").clicked() {
+                        if close.on_hover_text(t("Cerrar este proyecto")).clicked() {
                             out.push(Intent::CloseProject(k));
                         }
                     }
@@ -352,9 +372,9 @@ fn header(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
     let repo = super::super::folder_name(&o.dir);
     let top = overlay::header(
         ui,
-        "Orquestador",
+        t("Orquestador"),
         &repo,
-        "Cerrar (Esc). El plan se conserva mientras Orion siga abierto.",
+        t("Cerrar (Esc). El plan se conserva mientras Orion siga abierto."),
     );
     top.subtitle.on_hover_text(o.dir.display().to_string());
     if top.close {
@@ -373,7 +393,7 @@ fn stepper(ui: &mut Ui, current: usize) {
         current as f32,
         0.12,
     );
-    for (i, name) in STEPS.iter().enumerate() {
+    for (i, &name) in STEPS.iter().enumerate() {
         let x = inner.min.x + i as f32 * (each + 8.0);
         let bar = Rect::from_min_size(pos2(x, inner.max.y - 9.0), vec2(each, 3.0));
         ui.painter().rect_filled(bar, 2.0, tint(0.09));
@@ -408,7 +428,7 @@ fn stepper(ui: &mut Ui, current: usize) {
             pos2(x + 22.0, circle.y - 9.0),
             pos2(x + each, circle.y + 9.0),
         );
-        overlay::line_at(ui.painter(), text, name, medium(12.0), color);
+        overlay::line_at(ui.painter(), text, t(name), medium(12.0), color);
     }
 }
 
@@ -458,14 +478,15 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
     }
 
     ui.label(
-        RichText::new("¿Qué quieres lograr?")
+        RichText::new(t("¿Qué quieres lograr?"))
             .font(medium(14.0))
             .color(theme().fg),
     );
     note(
         ui,
-        "La tarea se divide en partes, tú apruebas el plan y cada agente trabaja en su propia \
-         pestaña y rama.",
+        t(
+            "La tarea se divide en partes, tú apruebas el plan y cada agente trabaja en su propia pestaña y rama.",
+        ),
     );
     let id = egui::Id::unique("orquestador-tarea");
     let focused = ui.memory(|m| m.has_focus(id));
@@ -478,10 +499,9 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
         .corner_radius(10.0)
         .inner_margin(12)
         .show(ui, |ui| {
-            let hint = RichText::new(
-                "Describe el resultado que esperas. Cuanto más concreto (archivos, \
-                 comportamiento, cómo probarlo), mejor será el plan.",
-            )
+            let hint = RichText::new(t(
+                "Describe el resultado que esperas. Cuanto más concreto (archivos, comportamiento, cómo probarlo), mejor será el plan.",
+            ))
             .size(13.5)
             .color(faint_text());
             let edit = egui::TextEdit::multiline(&mut o.task)
@@ -498,8 +518,9 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
         });
     ui.horizontal(|ui| {
         ui.set_height(26.0);
-        note(ui, "Empezar con:");
+        note(ui, t("Empezar con:"));
         for (name, text) in EXAMPLES {
+            let (name, text) = (t(name), t(text));
             if overlay::chip(ui, name, false, true, false).clicked() {
                 // Lo que ya escribiste no se pierde: va después del encabezado.
                 if !o.task.starts_with(text) {
@@ -512,8 +533,8 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
 
     section(
         ui,
-        "Planificador",
-        "analiza el repo y arma el plan, sin cambiar código",
+        t("Planificador"),
+        t("analiza el repo y arma el plan, sin cambiar código"),
     );
     // Solo los instalados: si el elegido desaparece, pasa al primero que haya.
     let available = crate::orchestrator::planners();
@@ -529,7 +550,7 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
         .collect();
     // Al lado de sus modelos, el que no fija ninguno es el de la config del CLI.
     let model_name = |i: usize, group_size: usize| match all[i].model {
-        None if group_size > 1 => "Predeterminado",
+        None if group_size > 1 => t("Predeterminado"),
         _ => all[i].name.as_str(),
     };
     let team_groups = team_groups(team);
@@ -570,7 +591,7 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
         .find(|g| all[g[0]].group == all[o.planner_model].group);
     if let Some(group) = current {
         let label = if groups.len() > 1 {
-            "Modelo"
+            t("Modelo")
         } else {
             all[group[0]].group
         };
@@ -590,13 +611,15 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
     note(
         ui,
         if available.is_empty() {
-            "No encuentro ningún planificador: instala Claude Code, Gemini CLI, Codex, Qwen Code o Antigravity CLI."
+            t(
+                "No encuentro ningún planificador: instala Claude Code, Gemini CLI, Codex, Qwen Code o Antigravity CLI.",
+            )
         } else {
             &all[o.planner_model].about
         },
     );
 
-    section(ui, "Equipo", "quiénes pueden recibir subtareas");
+    section(ui, t("Equipo"), t("quiénes pueden recibir subtareas"));
     let on = |o: &Orchestrate, m: &Member| m.1.is_none() && !o.excluded.contains(&m.0.id);
     let active = team.iter().filter(|m| on(o, m)).count();
     for (group, members) in &team_groups {
@@ -605,13 +628,14 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
                 let (executor, _) = member;
                 let selected = on(o, member);
                 // El último que queda no se puede apagar: alguien tiene que hacer el trabajo.
+                let use_for = use_for_of(&executor.id, &executor.use_for);
                 let tip = if selected && active == 1 {
                     format!(
-                        "{}\n\nDebe quedar al menos un agente activo.",
-                        executor.use_for
+                        "{use_for}\n\n{}",
+                        t("Debe quedar al menos un agente activo.")
                     )
                 } else {
-                    format!("{}\n\n{}", executor.use_for, executor.command)
+                    format!("{use_for}\n\n{}", executor.command)
                 };
                 Chip {
                     text: member_label(&executor.id, members.len()),
@@ -621,7 +645,7 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
                 }
             })
             .collect();
-        if let Some(k) = chip_grid(ui, group, &chips, width) {
+        if let Some(k) = chip_grid(ui, &group_name(group), &chips, width) {
             let id = &members[k].0.id;
             if !chips[k].on {
                 o.excluded.remove(id);
@@ -633,18 +657,17 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
     if team.is_empty() {
         note(
             ui,
-            "No hay ningún agente instalado: agrégalos en Configuración → Agentes.",
+            t("No hay ningún agente instalado: agrégalos en Configuración → Agentes."),
         );
     }
     ui.horizontal(|ui| {
-        if Button::new("Añadir otro agente", Kind::Ghost)
+        if Button::new(t("Añadir otro agente"), Kind::Ghost)
             .icon(Icon::Plus)
             .small()
             .show(ui)
-            .on_hover_text(
-                "Abre Configuración → Agentes para sumar agentes al equipo \
-                 (OpenCode, Codex, Gemini…).",
-            )
+            .on_hover_text(t(
+                "Abre Configuración → Agentes para sumar agentes al equipo (OpenCode, Codex, Gemini…).",
+            ))
             .clicked()
         {
             out.push(Intent::EditConfig);
@@ -655,14 +678,14 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
 /// Por qué no se puede planificar todavía; None = se puede.
 fn plan_blocker(o: &Orchestrate, team: &[Member]) -> Option<&'static str> {
     if o.task.trim().is_empty() {
-        Some("Escribe la tarea para continuar")
+        Some(t("Escribe la tarea para continuar"))
     } else if !team
         .iter()
         .any(|m| m.1.is_none() && !o.excluded.contains(&m.0.id))
     {
-        Some("No hay ningún agente disponible en el equipo")
+        Some(t("No hay ningún agente disponible en el equipo"))
     } else if !crate::orchestrator::planners().contains(&o.planner_model) {
-        Some("No hay ningún planificador instalado")
+        Some(t("No hay ningún planificador instalado"))
     } else {
         None
     }
@@ -679,21 +702,26 @@ fn planning(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
             ui.spacing_mut().item_spacing.y = 2.0;
             let planner = &all_planners()[o.planner_model].name;
             ui.label(
-                RichText::new(format!("{planner} está analizando el repo"))
+                RichText::new(tf(
+                    "{planner} está analizando el repo",
+                    &[("planner", planner.as_str())],
+                ))
                     .font(medium(14.0))
                     .color(theme().fg),
             );
             note(
                 ui,
-                &format!(
-                    "{}:{:02} · Suele tardar un par de minutos. Puedes cerrar esta ventana; seguirá en curso.",
-                    seconds / 60,
-                    seconds % 60
+                &tf(
+                    "{min}:{seg} · Suele tardar un par de minutos. Puedes cerrar esta ventana; seguirá en curso.",
+                    &[
+                        ("min", &(seconds / 60).to_string()),
+                        ("seg", &format!("{:02}", seconds % 60)),
+                    ],
                 ),
             );
         });
     });
-    section(ui, "Tarea", "");
+    section(ui, t("Tarea"), "");
     card(ui, None, |ui| {
         ui.label(RichText::new(o.task.trim()).size(12.5).color(dim_text()));
     });
@@ -933,7 +961,7 @@ fn executor_menu(
     );
     let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Cambiar el agente de esta subtarea");
+        .on_hover_text(t("Cambiar el agente de esta subtarea"));
 
     egui::Popup::menu(&response)
         .align(egui::RectAlign::BOTTOM_END)
@@ -944,7 +972,7 @@ fn executor_menu(
             for id in offered {
                 let use_for = (team.iter())
                     .find(|m| m.0.id == *id)
-                    .map_or("", |m| m.0.use_for.as_str());
+                    .map_or(String::new(), |m| use_for_of(&m.0.id, &m.0.use_for));
                 let (rect, row) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
                 let selected = id == current;
@@ -971,7 +999,7 @@ fn executor_menu(
                 overlay::line_at(
                     ui.painter(),
                     line(rect.min.y + 32.0),
-                    use_for,
+                    &use_for,
                     FontId::proportional(11.0),
                     faint_text(),
                 );
@@ -981,7 +1009,7 @@ fn executor_menu(
                 }
                 if row
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(use_for)
+                    .on_hover_text(use_for.as_str())
                     .clicked()
                 {
                     out.push(Intent::Pick(i, id.clone()));
@@ -1014,14 +1042,18 @@ fn link_circle(
         ui.painter()
             .circle_stroke(rect.center(), 11.0, Stroke::new(2.0, theme().accent()));
     }
-    let tip = match from {
-        _ if o.linking == Some(i) => "Clic para cancelar".into(),
-        None => "Clic aquí y luego en otro círculo para poner o quitar una dependencia".into(),
-        Some(_) if !allowed => "No se puede: se formaría un ciclo".into(),
-        Some(a) if subtasks[i].after.contains(&a) || subtasks[a].after.contains(&i) => {
-            format!("Quitar la dependencia entre #{} y #{}", a + 1, i + 1)
-        }
-        Some(a) => format!("Que #{} vaya después de #{}", i + 1, a + 1),
+    let tip: String = match from {
+        _ if o.linking == Some(i) => t("Clic para cancelar").into(),
+        None => t("Clic aquí y luego en otro círculo para poner o quitar una dependencia").into(),
+        Some(_) if !allowed => t("No se puede: se formaría un ciclo").into(),
+        Some(a) if subtasks[i].after.contains(&a) || subtasks[a].after.contains(&i) => tf(
+            "Quitar la dependencia entre #{a} y #{b}",
+            &[("a", &(a + 1).to_string()), ("b", &(i + 1).to_string())],
+        ),
+        Some(a) => tf(
+            "Que #{a} vaya después de #{b}",
+            &[("a", &(i + 1).to_string()), ("b", &(a + 1).to_string())],
+        ),
     };
     let cursor = if allowed {
         CursorIcon::PointingHand
@@ -1063,13 +1095,15 @@ fn editor(ui: &mut Ui, id: u32, i: usize, subtasks: &[Subtask], out: &mut Vec<In
     ui.add_space(4.0);
     let name = egui::TextEdit::singleline(&mut title)
         .id(egui::Id::unique(("orquestador-titulo", id)))
-        .hint_text("Título (da nombre a la rama)")
+        .hint_text(t("Título (da nombre a la rama)"))
         .char_limit(40)
         .font(FontId::proportional(13.0));
     let mut changed = field(ui, name);
     let text = egui::TextEdit::multiline(&mut prompt)
         .id(egui::Id::unique(("orquestador-prompt", id)))
-        .hint_text("Qué tiene que hacer el agente, que no ve las otras subtareas")
+        .hint_text(t(
+            "Qué tiene que hacer el agente, que no ve las otras subtareas",
+        ))
         .desired_rows(4)
         .font(FontId::proportional(12.5));
     changed |= field(ui, text);
@@ -1079,7 +1113,7 @@ fn editor(ui: &mut Ui, id: u32, i: usize, subtasks: &[Subtask], out: &mut Vec<In
     if subtasks.len() > 1 {
         note(
             ui,
-            "Empieza después de (sin marcar ninguna, empieza al lanzar):",
+            t("Empieza después de (sin marcar ninguna, empieza al lanzar):"),
         );
         ui.horizontal_wrapped(|ui| {
             for (j, other) in subtasks.iter().enumerate().filter(|&(j, _)| j != i) {
@@ -1088,7 +1122,7 @@ fn editor(ui: &mut Ui, id: u32, i: usize, subtasks: &[Subtask], out: &mut Vec<In
                 let check = egui::Checkbox::new(&mut on, label);
                 let response = ui.add_enabled(can_wait_for(subtasks, i, j), check);
                 if response
-                    .on_disabled_hover_text("No se puede: se formaría un ciclo")
+                    .on_disabled_hover_text(t("No se puede: se formaría un ciclo"))
                     .changed()
                 {
                     out.push(Intent::Link(j, i));
@@ -1097,7 +1131,7 @@ fn editor(ui: &mut Ui, id: u32, i: usize, subtasks: &[Subtask], out: &mut Vec<In
         });
     }
     if subtasks.len() > 1
-        && Button::new("Quitar subtarea", Kind::Danger)
+        && Button::new(t("Quitar subtarea"), Kind::Danger)
             .icon(Icon::Trash)
             .small()
             .show(ui)
@@ -1128,24 +1162,33 @@ fn review(
     let plural =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     ui.label(
-        RichText::new(format!(
-            "{} en {}",
-            plural(subtasks.len(), "subtarea", "subtareas"),
-            plural(total, "ronda", "rondas")
+        RichText::new(tf(
+            "{subtareas} en {rondas}",
+            &[
+                (
+                    "subtareas",
+                    &plural(subtasks.len(), t("subtarea"), t("subtareas")),
+                ),
+                ("rondas", &plural(total, t("ronda"), t("rondas"))),
+            ],
         ))
         .font(medium(14.0))
         .color(theme().fg),
     );
     note(
         ui,
-        "Cada subtarea abre una pestaña con su propia rama. Antes de lanzar puedes editarlas; \
-         haz clic en un círculo y luego en otro para poner o quitar una dependencia.",
+        t(
+            "Cada subtarea abre una pestaña con su propia rama. Antes de lanzar puedes editarlas; haz clic en un círculo y luego en otro para poner o quitar una dependencia.",
+        ),
     );
     if let Some(a) = o.linking {
         let a = a + 1;
         note(
             ui,
-            &format!("Elige otro círculo para unirlo con #{a} (Esc cancela)."),
+            &tf(
+                "Elige otro círculo para unirlo con #{a} (Esc cancela).",
+                &[("a", &a.to_string())],
+            ),
         );
     }
 
@@ -1154,13 +1197,25 @@ fn review(
             ui.horizontal(|ui| {
                 ui.set_height(28.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let chain = Button::new("Encadenar", Kind::Secondary).small().show(ui);
-                    let tip = format!("Que #{} vaya después de #{}", b + 1, a + 1);
+                    let chain = Button::new(t("Encadenar"), Kind::Secondary)
+                        .small()
+                        .show(ui);
+                    let tip = tf(
+                        "Que #{a} vaya después de #{b}",
+                        &[("a", &(b + 1).to_string()), ("b", &(a + 1).to_string())],
+                    );
                     if chain.on_hover_text(tip).clicked() {
                         out.push(Intent::Link(a, b));
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let text = format!("{} y {} {why}", a + 1, b + 1);
+                        let text = tf(
+                            "{a} y {b} {why}",
+                            &[
+                                ("a", &(a + 1).to_string()),
+                                ("b", &(b + 1).to_string()),
+                                ("why", &why.to_string()),
+                            ],
+                        );
                         let label = RichText::new(&text).size(12.5).color(theme().fg);
                         ui.add(egui::Label::new(label).truncate())
                             .on_hover_text(text);
@@ -1176,12 +1231,12 @@ fn review(
         let members: Vec<usize> = (0..subtasks.len())
             .filter(|&i| rounds[i] == round)
             .collect();
-        let title = format!("Ronda {round}");
+        let title = tf("Ronda {n}", &[("n", &round.to_string())]);
         let hint = match (round, members.len()) {
-            (1, 1) => "empieza al lanzar",
-            (1, _) => "empiezan juntas al lanzar",
-            (_, 1) => "empieza sola cuando esté listo lo que necesita",
-            _ => "empiezan solas cuando esté listo lo que necesitan",
+            (1, 1) => t("empieza al lanzar"),
+            (1, _) => t("empiezan juntas al lanzar"),
+            (_, 1) => t("empieza sola cuando esté listo lo que necesita"),
+            _ => t("empiezan solas cuando esté listo lo que necesitan"),
         };
         section(ui, &title, hint);
         for i in members {
@@ -1195,7 +1250,7 @@ fn review(
                     ui.add_space(2.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         executor_menu(ui, i, &s.executor, offered, team, out);
-                        let text = if open { "Cerrar" } else { "Editar" };
+                        let text = if open { t("Cerrar") } else { t("Editar") };
                         if Button::new(text, Kind::Ghost).small().show(ui).clicked() {
                             o.open_editor((!open).then_some(i));
                         }
@@ -1220,7 +1275,7 @@ fn review(
     let ui = parent;
     ui.add_space(4.0);
     let full = subtasks.len() >= MAX_SUBTASKS;
-    let add = Button::new("Agregar subtarea", Kind::Secondary)
+    let add = Button::new(t("Agregar subtarea"), Kind::Secondary)
         .icon(Icon::Plus)
         .small()
         .enabled(!full)
@@ -1229,11 +1284,14 @@ fn review(
         out.push(Intent::Add);
     }
     if full {
-        add.on_hover_text(format!("Un plan admite hasta {MAX_SUBTASKS} subtareas"));
+        add.on_hover_text(tf(
+            "Un plan admite hasta {n} subtareas",
+            &[("n", &MAX_SUBTASKS.to_string())],
+        ));
     }
     // ponytail: se lee en cada frame (es un archivo chico) y así se ve lo recién editado.
     if let Some(common) = project_instructions(&o.dir) {
-        let title = RichText::new("Instrucciones comunes")
+        let title = RichText::new(t("Instrucciones comunes"))
             .font(medium(12.5))
             .color(theme().fg);
         egui::CollapsingHeader::new(title)
@@ -1241,14 +1299,19 @@ fn review(
             .show(ui, |ui| {
                 note(
                     ui,
-                    &format!("Van al final de cada prompt. Se editan en {INSTRUCTIONS_FILE}."),
+                    &tf(
+                        "Van al final de cada prompt. Se editan en {archivo}.",
+                        &[("archivo", INSTRUCTIONS_FILE)],
+                    ),
                 );
                 note(ui, &common);
             });
     }
     note(
         ui,
-        "Al lanzar, esta ventana se cierra. Para seguir el avance, vuelve a abrir el orquestador.",
+        t(
+            "Al lanzar, esta ventana se cierra. Para seguir el avance, vuelve a abrir el orquestador.",
+        ),
     );
     if !availability.is_empty() {
         note(ui, availability);
@@ -1267,14 +1330,14 @@ fn failed(ui: &mut Ui, error: &str) {
                 18.0,
             );
             ui.label(
-                RichText::new("No se pudo crear el plan")
+                RichText::new(t("No se pudo crear el plan"))
                     .font(medium(14.0))
                     .color(theme().fg),
             );
         });
         ui.add(egui::Label::new(RichText::new(error).size(12.5).color(dim_text())).wrap());
     });
-    note(ui, "Tu texto se conserva. Puedes reintentar o editarlo.");
+    note(ui, t("Tu texto se conserva. Puedes reintentar o editarlo."));
 }
 
 /// La primera letra en mayúscula: los motivos se escriben para ir en medio de una frase.
@@ -1290,15 +1353,15 @@ fn status(run: &Run, title: &str) -> (&'static str, Color32, Option<String>) {
     let (text, bad) = run.label(title);
     match run {
         _ if bad => (
-            "Necesita atención",
+            t("Necesita atención"),
             theme().ansi[1],
             Some(capitalized(&text)),
         ),
-        Run::Waiting => ("En espera", dim_text(), None),
-        Run::Working { .. } => ("Trabajando", theme().fg, None),
-        Run::Checking { .. } => ("Comprobando", theme().fg, None),
-        Run::Review { .. } => ("Por revisar", theme().ansi[3], None),
-        _ => ("Lista", theme().fg, None),
+        Run::Waiting => (t("En espera"), dim_text(), None),
+        Run::Working { .. } => (t("Trabajando"), theme().fg, None),
+        Run::Checking { .. } => (t("Comprobando"), theme().fg, None),
+        Run::Review { .. } => (t("Por revisar"), theme().ansi[3], None),
+        _ => (t("Lista"), theme().fg, None),
     }
 }
 
@@ -1318,25 +1381,31 @@ fn waiting_text<'a>(deps: impl IntoIterator<Item = (usize, &'a Run, Option<Durat
         .map(|(i, run, time)| {
             let state = match run {
                 Run::Working { .. } => match time {
-                    Some(time) => format!("trabajando, {}", elapsed(time)),
-                    None => "trabajando".into(),
+                    Some(time) => tf(
+                        "trabajando, {tiempo}",
+                        &[("tiempo", &elapsed(time).to_string())],
+                    ),
+                    None => t("trabajando").into(),
                 },
-                Run::Waiting => "en espera".into(),
-                Run::Checking { .. } => "comprobando".into(),
-                Run::Review { .. } => "por revisar".into(),
-                Run::Blocked(_) => "bloqueada".into(),
-                _ => "necesita atención".into(),
+                Run::Waiting => t("en espera").into(),
+                Run::Checking { .. } => t("comprobando").into(),
+                Run::Review { .. } => t("por revisar").into(),
+                Run::Blocked(_) => t("bloqueada").into(),
+                _ => t("necesita atención").into(),
             };
             format!("#{} ({state})", i + 1)
         })
         .collect();
     let Some(last) = pending.pop() else {
-        return "Por arrancar".into();
+        return t("Por arrancar").into();
     };
     if pending.is_empty() {
-        format!("Espera a {last}")
+        tf("Espera a {ultima}", &[("ultima", &last)])
     } else {
-        format!("Espera a {} y {last}", pending.join(", "))
+        tf(
+            "Espera a {lista} y {ultima}",
+            &[("lista", &pending.join(", ")), ("ultima", &last)],
+        )
     }
 }
 
@@ -1369,7 +1438,7 @@ fn review_card(
                 ui.add_space(32.0);
                 note(
                     ui,
-                    "Tiene cambios sin commitear: no entran en lo que se aprueba",
+                    t("Tiene cambios sin commitear: no entran en lo que se aprueba"),
                 );
             });
         }
@@ -1379,18 +1448,20 @@ fn review_card(
     ui.horizontal(|ui| {
         ui.add_space(32.0);
         if !failed
-            && Button::new("Aprobar", Kind::Primary)
+            && Button::new(t("Aprobar"), Kind::Primary)
                 .small()
                 .show(ui)
-                .on_hover_text("Da por buena su rama: las subtareas que dependen de ella arrancan")
+                .on_hover_text(t(
+                    "Da por buena su rama: las subtareas que dependen de ella arrancan",
+                ))
                 .clicked()
         {
             out.push(Intent::Approve(i));
         }
-        if Button::new("Descartar", Kind::Danger)
+        if Button::new(t("Descartar"), Kind::Danger)
             .small()
             .show(ui)
-            .on_hover_text("Borra su rama y su worktree y la marca bloqueada")
+            .on_hover_text(t("Borra su rama y su worktree y la marca bloqueada"))
             .clicked()
         {
             out.push(Intent::Discard(i));
@@ -1399,18 +1470,18 @@ fn review_card(
     ui.horizontal(|ui| {
         ui.add_space(32.0);
         let hint = if failed {
-            "Algo más que deba cambiar (opcional)…"
+            t("Algo más que deba cambiar (opcional)…")
         } else {
-            "Qué debería cambiar…"
+            t("Qué debería cambiar…")
         };
         let edit = egui::TextEdit::singleline(&mut message).hint_text(hint);
         ui.add(edit.desired_width(ui.available_width() - 130.0));
         let ready = failed || !message.trim().is_empty();
         let ask = ui.add_enabled_ui(ready, |ui| {
-            Button::new("Pedir cambios", Kind::Secondary)
+            Button::new(t("Pedir cambios"), Kind::Secondary)
                 .small()
                 .show(ui)
-                .on_hover_text("Vuelve a lanzar su agente con lo que escribiste")
+                .on_hover_text(t("Vuelve a lanzar su agente con lo que escribiste"))
                 .clicked()
         });
         if ask.inner {
@@ -1432,15 +1503,15 @@ fn plan_spend(ui: &mut Ui, o: &Orchestrate, spend: &Spend) {
         .collect();
     let total = usage::merge(read.iter().copied());
     let mut text = if read.len() < dirs.len() {
-        "calculando…".into()
+        t("calculando…").into()
     } else {
         usage::summary(&total, spend.prices)
     };
     let empty = read.iter().filter(|t| t.is_empty()).count();
     if !total.is_empty() && empty > 0 {
-        text += &format!(" · subtareas sin datos: {empty}");
+        text += &tf(" · subtareas sin datos: {n}", &[("n", &empty.to_string())]);
     }
-    let text = RichText::new(format!("Consumo del plan: {text}"))
+    let text = RichText::new(tf("Consumo del plan: {consumo}", &[("consumo", &text)]))
         .size(12.5)
         .color(theme().fg);
     let label = ui.label(text);
@@ -1452,11 +1523,14 @@ fn plan_spend(ui: &mut Ui, o: &Orchestrate, spend: &Spend) {
 /// Lo que gastó el agente de una subtarea.
 fn subtask_spend(ui: &mut Ui, dir: &std::path::Path, spend: &Spend) {
     let used = spend.report.agents.get(dir);
-    let text = used.map_or_else(|| "calculando…".into(), |t| usage::summary(t, spend.prices));
+    let text = used.map_or_else(
+        || t("calculando…").into(),
+        |u| usage::summary(u, spend.prices),
+    );
     ui.horizontal(|ui| {
         ui.add_space(32.0);
         let label = ui.label(
-            RichText::new(format!("Consumo: {text}"))
+            RichText::new(tf("Consumo: {consumo}", &[("consumo", &text)]))
                 .size(11.5)
                 .color(dim_text()),
         );
@@ -1476,7 +1550,7 @@ fn running(
     if o.paused {
         note(
             ui,
-            "Plan recuperado, en pausa. Revisa los commits y pulsa Reanudar.",
+            t("Plan recuperado, en pausa. Revisa los commits y pulsa Reanudar."),
         );
     }
     let time = ui.input(|i| i.time);
@@ -1485,9 +1559,12 @@ fn running(
         .count();
     let total = o.plan.len();
     ui.label(
-        RichText::new(format!("{done} de {total} subtareas listas"))
-            .font(medium(14.0))
-            .color(theme().fg),
+        RichText::new(tf(
+            "{hechas} de {total} subtareas listas",
+            &[("hechas", &done.to_string()), ("total", &total.to_string())],
+        ))
+        .font(medium(14.0))
+        .color(theme().fg),
     );
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
     ui.painter().rect_filled(bar, 3.0, tint(0.09));
@@ -1502,16 +1579,17 @@ fn running(
     }
     plan_spend(ui, o, spend);
     if let Some((s, _)) = o.plan.iter().find(|(_, run)| matches!(run, Run::Waiting)) {
-        note(ui, &format!("Siguiente: {}", s.title));
+        note(ui, &tf("Siguiente: {titulo}", &[("titulo", &s.title)]));
     }
     note(
         ui,
-        "Cuando un agente acabe, revisa su trabajo, confirma que hizo commit y escribe /exit. \
-         Las que dependen de él empiezan solas.",
+        t(
+            "Cuando un agente acabe, revisa su trabajo, confirma que hizo commit y escribe /exit. Las que dependen de él empiezan solas.",
+        ),
     );
     note(
         ui,
-        "Al final, «Integrar» fusiona las ramas en una feat/… nueva: no toca tu rama principal.",
+        t("Al final, «Integrar» fusiona las ramas en una feat/… nueva: no toca tu rama principal."),
     );
     ui.add_space(4.0);
 
@@ -1526,11 +1604,11 @@ fn running(
     let mut working = false;
     for round in 1..=rounds.iter().copied().max().unwrap_or(0) {
         let hint = match active {
-            Some(active) if round == active => "en curso",
-            Some(active) if round > active => "a continuación",
-            _ => "terminada",
+            Some(active) if round == active => t("en curso"),
+            Some(active) if round > active => t("a continuación"),
+            _ => t("terminada"),
         };
-        section(ui, &format!("Ronda {round}"), hint);
+        section(ui, &tf("Ronda {n}", &[("n", &round.to_string())]), hint);
         for (i, (s, run)) in o.plan.iter().enumerate() {
             if rounds[i] != round {
                 continue;
@@ -1555,23 +1633,22 @@ fn running(
                         if let Run::Working { branch, .. } = run
                             && o.committed.contains(branch)
                         {
-                            overlay::badge(ui, "Ya hizo commit", theme().ansi[3]);
+                            overlay::badge(ui, t("Ya hizo commit"), theme().ansi[3]);
                         }
                         // «Reintentar» solo vuelve a lanzar una bloqueada. A una que ya terminó o se
                         // cerró no la ejecuta de nuevo: mira otra vez sus commits, y así se llama.
                         let (text, tip) = match run {
                             Run::Blocked(_) => (
-                                "Reintentar",
-                                "Intenta arrancarla de nuevo cuando estén listas las que necesita",
+                                t("Reintentar"),
+                                t("Intenta arrancarla de nuevo cuando estén listas las que necesita"),
                             ),
                             Run::CheckFailed { .. } => (
-                                "Reintentar",
-                                "Vuelve a correr la comprobación y, si pasa, a revisión",
+                                t("Reintentar"),
+                                t("Vuelve a correr la comprobación y, si pasa, a revisión"),
                             ),
                             _ => (
-                                "Revisar commits",
-                                "No vuelve a ejecutar el agente: mira si su rama tiene commits y, si \
-                                 los tiene, la pasa a comprobación y revisión",
+                                t("Revisar commits"),
+                                t("No vuelve a ejecutar el agente: mira si su rama tiene commits y, si los tiene, la pasa a comprobación y revisión"),
                             ),
                         };
                         if run.can_retry()
@@ -1586,18 +1663,17 @@ fn running(
                         }
                         if let Run::Working { pane, .. } = run {
                             // Plan B si la shell no avisa cuándo termina el agente (cmd, WSL).
-                            if Button::new("Marcar terminada", Kind::Ghost)
+                            if Button::new(t("Marcar terminada"), Kind::Ghost)
                                 .small()
                                 .show(ui)
-                                .on_hover_text(
-                                    "Úsalo si Orion no detectó que el agente cerró (cmd, WSL). Se \
-                                     comprueban sus commits.",
-                                )
+                                .on_hover_text(t(
+                                    "Úsalo si Orion no detectó que el agente cerró (cmd, WSL). Se comprueban sus commits.",
+                                ))
                                 .clicked()
                             {
                                 out.push(Intent::Finish(i));
                             }
-                            if Button::new("Ver pestaña", Kind::Secondary)
+                            if Button::new(t("Ver pestaña"), Kind::Secondary)
                                 .icon(Icon::ExternalLink)
                                 .small()
                                 .show(ui)
@@ -1704,45 +1780,42 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
             ui.horizontal(|ui| {
                 ui.set_height(34.0);
                 if !o.plan.is_empty() {
-                    if o.paused && Button::new("Reanudar", Kind::Secondary).show(ui).clicked() {
+                    if o.paused && Button::new(t("Reanudar"), Kind::Secondary).show(ui).clicked() {
                         out.push(Intent::Resume);
                     }
                     let finished = o.plan.iter().all(|(_, run)| run.succeeded());
                     if finished
-                        && Button::new("Integrar", Kind::Secondary)
+                        && Button::new(t("Integrar"), Kind::Secondary)
                             .show(ui)
-                            .on_hover_text(
-                                "Crea feat/<plan> desde la rama actual y fusiona las ramas del plan \
-                                 en orden de rondas. Con un conflicto se detiene.",
-                            )
+                            .on_hover_text(t(
+                                "Crea feat/<plan> desde la rama actual y fusiona las ramas del plan en orden de rondas. Con un conflicto se detiene.",
+                            ))
                             .clicked()
                     {
                         out.push(Intent::Integrate);
                     }
                     if finished
-                        && Button::new("Limpiar", Kind::Secondary)
+                        && Button::new(t("Limpiar"), Kind::Secondary)
                             .show(ui)
-                            .on_hover_text(
-                                "Cierra las pestañas del plan, borra sus worktrees y las ramas ya \
-                                 integradas. Antes pide confirmación.",
-                            )
+                            .on_hover_text(t(
+                                "Cierra las pestañas del plan, borra sus worktrees y las ramas ya integradas. Antes pide confirmación.",
+                            ))
                             .clicked()
                     {
                         out.push(Intent::Clean);
                     }
-                    if Button::new("Dejar de seguir", Kind::Danger)
+                    if Button::new(t("Dejar de seguir"), Kind::Danger)
                         .icon(Icon::Trash)
                         .show(ui)
-                        .on_hover_text(
-                            "No lanza las subtareas pendientes. Las pestañas y ramas se conservan. \
-                             No se puede deshacer.",
-                        )
+                        .on_hover_text(t(
+                            "No lanza las subtareas pendientes. Las pestañas y ramas se conservan. No se puede deshacer.",
+                        ))
                         .clicked()
                     {
                         out.push(Intent::Forget);
                     }
                     right(ui, |ui| {
-                        if Button::new("Ocultar", Kind::Primary)
+                        if Button::new(t("Ocultar"), Kind::Primary)
                             .keys("Esc")
                             .show(ui)
                             .clicked()
@@ -1755,10 +1828,10 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                 match step {
                     Step::Writing => {
                         overlay::keys(ui, "Esc");
-                        note(ui, "Cerrar");
+                        note(ui, t("Cerrar"));
                         right(ui, |ui| {
                             let why = plan_blocker(o, team);
-                            let button = Button::new("Crear plan", Kind::Primary)
+                            let button = Button::new(t("Crear plan"), Kind::Primary)
                                 .keys(keys!("+Enter"))
                                 .enabled(why.is_none())
                                 .show(ui);
@@ -1772,15 +1845,15 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                         });
                     }
                     Step::Planning => right(ui, |ui| {
-                        if Button::new("Cancelar", Kind::Secondary).show(ui).clicked() {
+                        if Button::new(t("Cancelar"), Kind::Secondary).show(ui).clicked() {
                             out.push(Intent::Back);
                         }
                     }),
                     Step::Ready(subtasks, ..) => {
-                        if Button::new("Volver", Kind::Ghost)
+                        if Button::new(t("Volver"), Kind::Ghost)
                             .icon(Icon::ArrowBackUp)
                             .show(ui)
-                            .on_hover_text("Descarta este plan y tus cambios")
+                            .on_hover_text(t("Descarta este plan y tus cambios"))
                             .clicked()
                         {
                             out.push(Intent::Back);
@@ -1788,9 +1861,9 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                         right(ui, |ui| {
                             let n = subtasks.len();
                             let text = if n == 1 {
-                                "Lanzar 1 agente".into()
+                                t("Lanzar 1 agente").into()
                             } else {
-                                format!("Lanzar {n} agentes")
+                                tf("Lanzar {n} agentes", &[("n", &n.to_string())])
                             };
                             let why = launch_blocker(subtasks);
                             let button = Button::new(&text, Kind::Primary)
@@ -1807,7 +1880,7 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                         });
                     }
                     Step::Failed(_) => {
-                        if Button::new("Editar la tarea", Kind::Ghost)
+                        if Button::new(t("Editar la tarea"), Kind::Ghost)
                             .icon(Icon::ArrowBackUp)
                             .show(ui)
                             .clicked()
@@ -1815,7 +1888,7 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                             out.push(Intent::Back);
                         }
                         right(ui, |ui| {
-                            if Button::new("Reintentar", Kind::Primary)
+                            if Button::new(t("Reintentar"), Kind::Primary)
                                 .icon(Icon::Refresh)
                                 .show(ui)
                                 .clicked()
@@ -1836,7 +1909,7 @@ fn confirm_clean(ui: &mut Ui, summary: &str, out: &mut Vec<Intent>) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.set_height(34.0);
-        if Button::new("Cancelar", Kind::Secondary)
+        if Button::new(t("Cancelar"), Kind::Secondary)
             .keys("Esc")
             .show(ui)
             .clicked()
@@ -1844,7 +1917,7 @@ fn confirm_clean(ui: &mut Ui, summary: &str, out: &mut Vec<Intent>) {
             out.push(Intent::CancelClean);
         }
         right(ui, |ui| {
-            if Button::new("Limpiar plan", Kind::Danger)
+            if Button::new(t("Limpiar plan"), Kind::Danger)
                 .icon(Icon::Trash)
                 .show(ui)
                 .clicked()
