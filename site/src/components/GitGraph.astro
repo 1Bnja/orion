@@ -151,7 +151,9 @@ const edges = RAW.flatMap((c, i) =>
      la pantalla y el ancho sale de la proporción del dibujo. Sin JavaScript se ve lo más nuevo,
      que queda a la izquierda. */
   .gitg {
-    width: 100vw; margin-inline: calc(50% - 50vw); overflow: hidden;
+    /* De borde a borde de la página: cqw y no vw, que en Windows suma la barra de scroll. */
+    width: 100vw; margin-inline: calc(50% - 50vw);
+    width: 100cqw; margin-inline: calc(50% - 50cqw); overflow: hidden;
     -webkit-mask-image: linear-gradient(to right, transparent, #000 12%, #000 88%, transparent);
     mask-image: linear-gradient(to right, transparent, #000 12%, #000 88%, transparent);
   }

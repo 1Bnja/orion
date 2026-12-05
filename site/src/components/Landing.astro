@@ -301,8 +301,11 @@ const jsonLd = {
   /* El fondo va también en html: es lo que Safari muestra bajo sus barras y al estirar la página,
      y de donde iOS 26 toma el color de las barras. Las anclas paran debajo de la cabecera. */
   html { scroll-behavior: smooth; background: var(--bg); color-scheme: dark; scroll-padding-top: calc(72px + env(safe-area-inset-top)); }
+  /* body es el contenedor de las unidades cq: 100cqw es el ancho de la página sin la barra de
+     scroll. 100vw la incluye, y en Windows (barra fija) eso abre un scroll horizontal. */
   body {
     margin: 0;
+    container-type: inline-size;
     background: var(--bg);
     color: var(--fg);
     font: 16px/1.6 var(--sans);
