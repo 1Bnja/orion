@@ -25,7 +25,7 @@ Orion also stores two files next to `config.toml`:
 language = "en"         # en, es, pt, fr, de; omit it to follow the system language
 theme = "Orion"         # Orion, Vercel, Tokyo Night, Catppuccin Mocha, Dracula, Gruvbox, Catppuccin Latte
 shell = "PowerShell"    # the shell used for new tabs
-backdrop = "Mica"       # Ninguno (none), Mica, Acrílico (acrylic)
+backdrop = "Mica"       # Ninguno, Mica or Acrílico
 check_updates = true    # check GitHub Releases for a new version on launch
 
 [font]

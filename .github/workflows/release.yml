@@ -2,6 +2,9 @@
 # archivos y los publica juntos en una sola release de GitHub.
 #   git tag v0.1.0
 #   git push origin v0.1.0
+# Las notas de la release son la sección `## [<versión>]` de CHANGELOG.md (la del tag). Si esa
+# sección no existe, se generan desde los commits. Antes de etiquetar, Cargo.toml y el CHANGELOG
+# deben tener la misma versión.
 # También se puede correr a mano (Actions → Release → Run workflow): arma los archivos y los deja
 # como artefactos, sin publicar nada. Sirve para probar.
 name: Release
@@ -101,16 +104,42 @@ jobs:
     needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     steps:
+      # Hace falta para leer CHANGELOG.md (las notas de la release salen de ahí).
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
+      # La sección `## [<versión>]` va hasta el siguiente `## [`. Si no está o queda vacía, NOTES_FILE
+      # no se define y la release usa --generate-notes.
+      - name: Sacar las notas del CHANGELOG
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          awk -v v="$version" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            /^## \[/ { on = 0 }
+            on
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if [ -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "NOTES_FILE=$RUNNER_TEMP/notes.md" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No hay sección [$version] en CHANGELOG.md: las notas salen de los commits"
+          fi
+
       - name: Publicar la release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ -n "${NOTES_FILE:-}" ]; then
+            notes=(--notes-file "$NOTES_FILE")
+          else
+            notes=(--generate-notes)
+          fi
           gh release create "${{ github.ref_name }}" dist/*.zip dist/*.tar.gz dist/*.sha256 \
             --repo "${{ github.repository }}" \
             --title "Orion ${{ github.ref_name }}" \
-            --generate-notes
+            "${notes[@]}"
