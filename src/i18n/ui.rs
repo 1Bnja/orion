@@ -244,15 +244,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "Descartar rama…",
-        [
-            "Discard branch…",
-            "Descartar branch…",
-            "Abandonner la branche…",
-            "Branch verwerfen…",
-        ],
-    ),
-    (
         "Cerrar la terminal",
         [
             "Close terminal",
@@ -1905,6 +1896,34 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Próximo tema",
             "Thème suivant",
             "Nächstes Design",
+        ],
+    ),
+    ("Todo", ["All", "Tudo", "Tout", "Alle"]),
+    (
+        "No hay ninguna pestaña abierta",
+        [
+            "No tab is open",
+            "Nenhuma aba está aberta",
+            "Aucun onglet n'est ouvert",
+            "Kein Tab ist geöffnet",
+        ],
+    ),
+    (
+        "Solo hay una pestaña",
+        [
+            "Only one tab is open",
+            "Só há uma aba",
+            "Il n'y a qu'un seul onglet",
+            "Es ist nur ein Tab geöffnet",
+        ],
+    ),
+    (
+        "Caben hasta 4 paneles: quita uno con su × o suelta la terminal en el centro de otro",
+        [
+            "Up to 4 panes fit: remove one with its × or drop the terminal in the middle of another",
+            "Cabem até 4 painéis: remova um com o seu × ou solte o terminal no centro de outro",
+            "Jusqu'à 4 volets tiennent : retirez-en un avec sa × ou déposez le terminal au centre d'un autre",
+            "Bis zu 4 Felder passen: Entferne eins über sein × oder ziehe das Terminal in die Mitte eines anderen",
         ],
     ),
 ];

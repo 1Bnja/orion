@@ -298,7 +298,7 @@ impl Orion {
                 ui.close();
             }
             ui.separator();
-            ui.weak("Terminal");
+            ui.weak(t("Terminal"));
             let default = default_shell(&self.settings);
             if ui
                 .button(tf(

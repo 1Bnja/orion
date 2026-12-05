@@ -734,21 +734,32 @@ impl Session {
                         }
                         ui.separator();
                         if ui
-                            .button(keys!("Dividir a la derecha   ", "+Shift+D", ""))
+                            .button(format!(
+                                "{}{}",
+                                t("Dividir a la derecha"),
+                                keys!("   ", "+Shift+D", "")
+                            ))
                             .clicked()
                         {
                             self.split_request = Some(true);
                             ui.close();
                         }
                         if ui
-                            .button(keys!("Dividir hacia abajo   ", "+Shift+E", ""))
+                            .button(format!(
+                                "{}{}",
+                                t("Dividir hacia abajo"),
+                                keys!("   ", "+Shift+E", "")
+                            ))
                             .clicked()
                         {
                             self.split_request = Some(false);
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button(keys!("Configuración…   ", "+,", "")).clicked() {
+                        if ui
+                            .button(format!("{}{}", t("Configuración…"), keys!("   ", "+,", "")))
+                            .clicked()
+                        {
                             open_menu = true;
                             ui.close();
                         }
