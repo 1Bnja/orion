@@ -9,23 +9,33 @@ use crate::colors::theme;
 use crate::i18n::{t, tf};
 use eframe::egui::{self, FontId, RichText, Ui};
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
 
 pub(super) struct Review {
     pub(super) worktree: PathBuf,
     pub(super) branch: String,
     /// La rama del repo principal, donde se fusiona.
     pub(super) into: String,
-    pub(super) summary: Result<BranchSummary, String>,
+    /// None mientras el hilo la arma.
+    summary: Option<Result<BranchSummary, String>>,
+    loading: Receiver<Result<BranchSummary, String>>,
     /// Ya apretó "Descartar rama…": falta que confirme.
     confirm: bool,
 }
 
 impl Review {
-    /// Lee el estado de git de la pestaña. ponytail: en el hilo de la ventana (git tarda poco).
+    /// Lee el estado de git de la pestaña. El resumen (`git diff` de la rama, lento si es grande) va
+    /// en un hilo. ponytail: no se refresca solo; «Fusionar» igual mira los cambios sin commitear.
     pub(super) fn load(repo: &std::path::Path, worktree: PathBuf) -> Result<Self, String> {
         let branch = agents::current_branch(&worktree)?;
+        let (tx, loading) = mpsc::channel();
+        let (root, tree, name) = (repo.to_path_buf(), worktree.clone(), branch.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(agents::branch_summary(&root, &tree, &name));
+        });
         Ok(Self {
-            summary: agents::branch_summary(repo, &worktree, &branch),
+            summary: None,
+            loading,
             into: agents::current_branch(repo).unwrap_or_else(|_| "?".into()),
             worktree,
             branch,
@@ -50,6 +60,13 @@ impl Orion {
             self.review = None; // la pestaña ya no existe
             return None;
         };
+        if review.summary.is_none() {
+            match review.loading.try_recv() {
+                Ok(summary) => review.summary = Some(summary),
+                // El hilo no tiene el contexto para avisar: se vuelve a mirar en un rato.
+                Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+            }
+        }
         let mut action = None;
         let mut close = !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -79,7 +96,11 @@ const WIDTH: f32 = 560.0;
 /// Los commits de la rama y qué archivos tocan, en monoespaciada y tenue: es salida de git.
 fn summary(ui: &mut Ui, review: &Review) {
     let mono = |text: &str| RichText::new(text).monospace().size(12.0);
-    match &review.summary {
+    let Some(loaded) = &review.summary else {
+        ui.label(mono(t("Cargando…")).color(dim_text()));
+        return;
+    };
+    match loaded {
         Err(e) => {
             ui.label(mono(e).color(theme().ansi[1]));
         }

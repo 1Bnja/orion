@@ -116,7 +116,7 @@ Before launching, each subtask has a menu to switch its executor. See
   and PowerShell on macOS and Linux.
 - **A complete terminal**: 24-bit color, mouse support, full-screen apps, selection and clipboard.
 - **Updates itself**: Orion lets you know when a new version is out and installs it in one click
-  (Windows and macOS; on Linux, download the new release).
+  (Windows, macOS and Linux).
 
 ## Install
 

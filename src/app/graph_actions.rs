@@ -13,6 +13,7 @@ use crate::git_graph::{FileChange, Refs, joined};
 use crate::git_ops::{self, InProgress, PullMode, ResetMode, WorkStatus};
 use crate::i18n::{t, tf};
 use crate::links::{self, Link};
+use crate::logo::Logo;
 use eframe::egui::{self, Color32, FontId, Key, Modifiers, RichText, Sense, pos2, vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -437,7 +438,8 @@ pub(super) struct Actions {
     state: State,
     /// La rama actual; `None` con HEAD suelto.
     current: Option<String>,
-    stashes: usize,
+    /// El commit de `stash@{0}` con el que se pintó la barra: `Pop` comprueba que siga ahí.
+    stash: Option<String>,
     dialog: Option<Dialog>,
     summary: String,
     description: String,
@@ -456,7 +458,7 @@ impl Actions {
             done: None,
             state: State::default(),
             current: None,
-            stashes: 0,
+            stash: None,
             dialog: None,
             summary: String::new(),
             description: String::new(),
@@ -472,7 +474,7 @@ impl Actions {
             .iter()
             .find(|r| r.current)
             .map(|r| r.name.clone());
-        self.stashes = refs.stashes.len();
+        self.stash = refs.stashes.first().map(|s| s.target.clone());
         self.state = state;
     }
 
@@ -481,19 +483,27 @@ impl Actions {
         self.state.tracking.get(branch).copied()
     }
 
+    /// Las ramas fusionadas que se pueden borrar: las de un plan en curso no.
+    fn deletable(&self, plans: &HashMap<String, Logo>) -> Vec<Merged> {
+        (self.state.merged.iter())
+            .filter(|m| !plans.contains_key(&m.branch))
+            .cloned()
+            .collect()
+    }
+
     /// Si la rama local ya está fusionada en la actual y se puede borrar.
     pub(super) fn is_merged(&self, branch: &str) -> bool {
         self.state.merged.iter().any(|m| m.branch == branch)
     }
 
     /// Cuántas ramas borraría «Borrar ramas ya fusionadas».
-    pub(super) fn merged_count(&self) -> usize {
-        self.state.merged.len()
+    pub(super) fn merged_count(&self, plans: &HashMap<String, Logo>) -> usize {
+        self.deletable(plans).len()
     }
 
     /// Lista las ramas ya fusionadas y pide confirmación para borrarlas.
-    pub(super) fn ask_delete_merged(&mut self) {
-        let merged = self.state.merged.clone();
+    pub(super) fn ask_delete_merged(&mut self, plans: &HashMap<String, Logo>) {
+        let merged = self.deletable(plans);
         let list: String = (merged.iter())
             .map(|m| match m.worktree {
                 Some(_) => tf("\n• {branch} (y su worktree)", &[("branch", &m.branch)]),
@@ -766,9 +776,14 @@ impl Actions {
             {
                 self.run(&ctx, t("Stash"), |r| git_ops::stash_push(r, None));
             }
-            let pop = idle && self.stashes > 0;
-            if icon_text_button(ui, Icon::PackageExport, t("Pop"), pop).clicked() && pop {
-                self.run(&ctx, t("Pop"), |r| git_ops::stash_pop(r, 0));
+            let pop = idle && self.stash.is_some();
+            if icon_text_button(ui, Icon::PackageExport, t("Pop"), pop).clicked()
+                && pop
+                && let Some(hash) = self.stash.clone()
+            {
+                self.run(&ctx, t("Pop"), move |r| {
+                    git_ops::stash_check(r, 0, &hash).and_then(|()| git_ops::stash_pop(r, 0))
+                });
             }
             let pr = branch.is_some();
             if icon_text_button(ui, Icon::GitPullRequest, t("Crear PR"), pr).clicked() && pr {
@@ -1425,9 +1440,15 @@ impl Actions {
                         ),
                         t("Borrar"),
                         Box::new(move |r: &Path| {
-                            // ponytail: si después `-d` falla por no fusionada, el worktree ya se fue; la rama queda.
-                            let result = crate::agents::free_branch(r, &n)
-                                .and_then(|_| git_ops::delete_branch(r, &n, false));
+                            // El worktree se quita solo si `-d` va a pasar: si no, git falla
+                            // igual (la rama está abierta) y no se pierde nada.
+                            // ponytail: no mira si hay una pestaña adentro (eso lo sabe `app`).
+                            let free = if git_ops::deletable(r, &n) {
+                                crate::agents::free_branch(r, &n)
+                            } else {
+                                Ok(())
+                            };
+                            let result = free.and_then(|_| git_ops::delete_branch(r, &n, false));
                             Done::DeleteBranch(n, result)
                         }),
                     ));

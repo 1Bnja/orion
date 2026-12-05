@@ -10,7 +10,7 @@
 //! config.toml se ve al instante. Los formatos son de cada herramienta y pueden cambiar: lo que
 //! no se entiende se salta.
 //!
-//! ponytail: cada refresco vuelve a leer enteros los archivos tocados desde la fecha que interesa;
+//! ponytail: en Codex, cada refresco vuelve a leer enteros los archivos tocados desde la fecha que interesa;
 //! si pesa, guardar lo leído por (archivo, fecha de modificación).
 
 use crate::config::{DailyLimit, LimitTool, Price};
@@ -695,11 +695,6 @@ impl Homes {
     }
 }
 
-/// Una ruta en una forma comparable (git usa `/` y Windows no distingue mayúsculas).
-fn path_key(path: &str) -> String {
-    path.replace('\\', "/").to_lowercase()
-}
-
 /// `agents` son los worktrees a mirar y desde cuándo cuenta cada uno; `midnight`, el comienzo
 /// de hoy.
 fn scan(
@@ -728,8 +723,10 @@ fn scan(
             let own = (claude.values())
                 .filter(|&&(f, _)| f == folder)
                 .map(|&(_, r)| r);
-            let key = path_key(&dir.to_string_lossy());
-            let sessions = codex.iter().filter(|(cwd, _)| path_key(cwd) == key);
+            let key = crate::paths::key(dir);
+            let sessions = codex
+                .iter()
+                .filter(|(cwd, _)| crate::paths::key(Path::new(cwd)) == key);
             let records = own.chain(sessions.flat_map(|s| &s.1));
             (dir.clone(), tally(records, *since))
         })
@@ -758,7 +755,7 @@ fn offset(ident: &str) -> Option<i64> {
 /// git, el día es el de UTC.
 /// ponytail: el día en que cambia el horario de verano, el corte se corre una hora.
 fn local_day(now: i64) -> (i64, i64) {
-    let ident = crate::update::quiet("git")
+    let ident = crate::process::quiet("git")
         .args(["var", "GIT_COMMITTER_IDENT"])
         // Que responda aunque git no tenga nombre ni correo configurados.
         .env("GIT_COMMITTER_NAME", "orion")

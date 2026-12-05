@@ -16,8 +16,6 @@ pub(super) fn medium(size: f32) -> FontId {
     FontId::new(size, medium_family())
 }
 
-// Algunos íconos todavía no se usan: son para las acciones de git de la tarea siguiente.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 pub(super) enum Icon {
@@ -36,7 +34,6 @@ pub(super) enum Icon {
     Font = 11,
     Terminal = 12,
     Advanced = 13,
-    Save = 14,
     ChevronRight = 15,
     GitBranch = 16,
     GitCommit = 17,
@@ -66,8 +63,6 @@ pub(super) enum Icon {
     FileMinus = 35,
     FileDiff = 36,
     ExternalLink = 37,
-    /// Menú de más acciones.
-    Dots = 38,
     ChartBar = 39,
     /// Orquestar: una tarea que se reparte en subtareas.
     Sitemap = 40,
@@ -96,7 +91,6 @@ impl Icon {
             Icon::Font => include_bytes!("../../assets/icons/typography.png"),
             Icon::Terminal => include_bytes!("../../assets/icons/terminal-2.png"),
             Icon::Advanced => include_bytes!("../../assets/icons/adjustments.png"),
-            Icon::Save => include_bytes!("../../assets/icons/brush.png"),
             Icon::ChevronRight => include_bytes!("../../assets/icons/chevron-right.png"),
             Icon::GitBranch => include_bytes!("../../assets/icons/git-branch.png"),
             Icon::GitCommit => include_bytes!("../../assets/icons/git-commit.png"),
@@ -120,7 +114,6 @@ impl Icon {
             Icon::FileMinus => include_bytes!("../../assets/icons/file-minus.png"),
             Icon::FileDiff => include_bytes!("../../assets/icons/file-diff.png"),
             Icon::ExternalLink => include_bytes!("../../assets/icons/external-link.png"),
-            Icon::Dots => include_bytes!("../../assets/icons/dots.png"),
             Icon::ChartBar => include_bytes!("../../assets/icons/chart-bar.png"),
             Icon::Sitemap => include_bytes!("../../assets/icons/sitemap.png"),
             Icon::GraphNodes => include_bytes!("../../assets/icons/graph-nodes.png"),
@@ -657,7 +650,6 @@ mod tests {
             Icon::Font,
             Icon::Terminal,
             Icon::Advanced,
-            Icon::Save,
             Icon::ChevronRight,
             Icon::GitBranch,
             Icon::GitCommit,
@@ -681,7 +673,6 @@ mod tests {
             Icon::FileMinus,
             Icon::FileDiff,
             Icon::ExternalLink,
-            Icon::Dots,
             Icon::ChartBar,
             Icon::Sitemap,
             Icon::GraphNodes,

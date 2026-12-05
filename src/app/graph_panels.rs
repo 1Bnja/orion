@@ -377,7 +377,7 @@ impl Panels {
                             // Las ramas de agentes son locales: se tratan como «Ramas».
                             let local = matches!(title, "Ramas" | "Agentes");
                             let branches = local || title == "Remotas";
-                            let merged = actions.merged_count();
+                            let merged = actions.merged_count(plans);
                             if title == "Ramas" && merged > 0 {
                                 let text = tf(
                                     "Borrar fusionadas ({merged})",
@@ -387,7 +387,7 @@ impl Panels {
                                     .on_hover_text(t("Borrar ramas ya fusionadas…"))
                                     .clicked()
                                 {
-                                    actions.ask_delete_merged();
+                                    actions.ask_delete_merged(plans);
                                 }
                             }
                             for &item in &items {

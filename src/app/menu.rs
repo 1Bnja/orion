@@ -18,34 +18,34 @@ use super::settings::Section;
 
 /// Estado del menú de configuración.
 #[derive(Default)]
-pub(crate) struct SettingsMenu {
-    pub(crate) open: bool,
+pub(super) struct SettingsMenu {
+    pub(super) open: bool,
     /// Se llena la primera vez que se abre (leer las fuentes toma unos milisegundos).
-    pub(crate) fonts: Vec<FontChoice>,
-    pub(crate) search: String,
-    pub(crate) show_all: bool,
+    pub(super) fonts: Vec<FontChoice>,
+    pub(super) search: String,
+    pub(super) show_all: bool,
     /// Texto del buscador de secciones.
-    pub(crate) filter: String,
+    pub(super) filter: String,
     /// La última sección elegida: se recuerda mientras Orion siga abierto.
-    pub(crate) section: Section,
+    pub(super) section: Section,
     /// Estado de la sección Agentes (formulario y modelos de Ollama).
     pub(super) agents: super::settings_agents::AgentsPanel,
     /// Estado de la sección Asistente (modelos de Ollama y la prueba).
     pub(super) assistant: super::settings_assistant::AssistantPanel,
     pub(super) usage: super::settings_usage::DailyLimitsEditor,
     /// Name typed in "Guardar como tema".
-    pub(crate) theme_name: String,
+    pub(super) theme_name: String,
     /// Last error from saving a theme, if any.
-    pub(crate) theme_error: Option<String>,
+    pub(super) theme_error: Option<String>,
     /// Whether "Más colores" is expanded in the Colores section.
-    pub(crate) more_colors: bool,
+    pub(super) more_colors: bool,
     /// El tema (oscuro o no) que ya se le pidió a la ventana de ajustes: pedirlo en cada frame
     /// hace que Windows la vuelva a pintar entera (SetWindowTheme) y la ventana tiembla.
-    pub(crate) theme_sent: Option<bool>,
+    pub(super) theme_sent: Option<bool>,
 }
 
 /// Resolves the theme the settings would show (built-in or custom + overrides), without applying it.
-pub(crate) fn preview_theme(settings: &Settings) -> crate::colors::Theme {
+pub(super) fn preview_theme(settings: &Settings) -> crate::colors::Theme {
     let overrides = settings.colors.overrides();
     if let Some(custom) = settings
         .custom_themes
@@ -60,7 +60,7 @@ pub(crate) fn preview_theme(settings: &Settings) -> crate::colors::Theme {
 }
 
 /// Cambia el tema: los colores de la terminal y los de las ventanas de egui (configuración, paleta).
-pub(crate) fn apply_theme(ctx: &egui::Context, settings: &Settings) {
+pub(super) fn apply_theme(ctx: &egui::Context, settings: &Settings) {
     let overrides = settings.colors.overrides();
     let resolved = if let Some(custom) = settings
         .custom_themes
@@ -83,7 +83,7 @@ pub(crate) fn apply_theme(ctx: &egui::Context, settings: &Settings) {
 }
 
 /// Color preview card: empty terminal strip + equal swatches (updates as you edit).
-pub(crate) fn theme_preview(ui: &mut egui::Ui, settings: &Settings) {
+pub(super) fn theme_preview(ui: &mut egui::Ui, settings: &Settings) {
     let t = preview_theme(settings);
     let frame = egui::Frame::new()
         .fill(t.bg)
@@ -136,7 +136,7 @@ pub(crate) fn theme_preview(ui: &mut egui::Ui, settings: &Settings) {
 }
 
 /// Saves the current look as a named theme and selects it.
-pub(crate) fn save_as_theme(settings: &mut Settings, name: &str) -> Result<(), String> {
+pub(super) fn save_as_theme(settings: &mut Settings, name: &str) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err(tr("Ponle un nombre al tema").into());
@@ -157,7 +157,7 @@ pub(crate) fn save_as_theme(settings: &mut Settings, name: &str) -> Result<(), S
 }
 
 impl Orion {
-    pub(crate) fn open_menu(&mut self) {
+    pub(super) fn open_menu(&mut self) {
         if !self.menu.open {
             self.menu.usage = Default::default();
         }
@@ -169,7 +169,7 @@ impl Orion {
     }
 
     /// Abre Configuración en la sección Agentes (y la trae al frente si ya estaba abierta).
-    pub(crate) fn open_agents_settings(&mut self, ctx: &egui::Context) {
+    pub(super) fn open_agents_settings(&mut self, ctx: &egui::Context) {
         self.open_section_settings(ctx, Section::Agentes);
     }
 
@@ -182,7 +182,7 @@ impl Orion {
     }
 
     /// Aplica una configuración nueva al instante (la fuente solo si cambió) y la guarda en config.toml.
-    pub(crate) fn change_settings(&mut self, ctx: &egui::Context, new: Settings) {
+    pub(super) fn change_settings(&mut self, ctx: &egui::Context, new: Settings) {
         self.apply_settings(ctx, new);
         if let Err(e) = self.save_config(&self.settings.clone()) {
             self.show_toast(tf(
@@ -194,7 +194,7 @@ impl Orion {
 
     /// Guarda en config.toml, salvo que tenga un error: escribir encima borraría lo que tenía
     /// (agentes, ejecutores, precios) y quedarían los valores por defecto.
-    pub(crate) fn save_config(&self, settings: &Settings) -> Result<(), String> {
+    pub(super) fn save_config(&self, settings: &Settings) -> Result<(), String> {
         if let Some(e) = &self.config_error {
             return Err(tf(
                 "config.toml tiene un error ({error}); arréglalo y se vuelve a leer solo",
@@ -205,7 +205,7 @@ impl Orion {
     }
 
     /// Aplica una configuración sin guardarla (la fuente y el tema solo si cambiaron).
-    pub(crate) fn apply_settings(&mut self, ctx: &egui::Context, new: Settings) {
+    pub(super) fn apply_settings(&mut self, ctx: &egui::Context, new: Settings) {
         if new.font.family != self.settings.font.family {
             apply_font(ctx, &new.font.family);
         }
@@ -235,7 +235,7 @@ impl Orion {
     }
 
     /// El material de la ventana (Mica o acrílico) y la barra de título clara u oscura según el tema.
-    pub(crate) fn apply_window_look(&self) {
+    pub(super) fn apply_window_look(&self) {
         let wanted = find_backdrop(&self.settings.backdrop).unwrap_or(Backdrop::None);
         let backdrop = crate::renderer::shown_backdrop(wanted);
         set_surface_alpha(backdrop.alpha());
@@ -245,7 +245,7 @@ impl Orion {
     }
 
     /// Una fuente arrastrada a la ventana: se copia a la carpeta de Orion y se usa.
-    pub(crate) fn font_dropped(&mut self, ctx: &egui::Context, path: &Path) {
+    pub(super) fn font_dropped(&mut self, ctx: &egui::Context, path: &Path) {
         match add_font(path) {
             Ok(dest) => {
                 let mut new = self.settings.clone();
@@ -260,7 +260,7 @@ impl Orion {
 }
 
 /// One row inside an `egui::Grid`: label | swatch | hex | reset. Call `end_row` is done here.
-pub(crate) fn color_row(ui: &mut egui::Ui, key: &str, value: &mut Option<String>) {
+pub(super) fn color_row(ui: &mut egui::Ui, key: &str, value: &mut Option<String>) {
     let base = color_base(key);
     ui.add_sized(
         egui::vec2(120.0, 22.0),
@@ -309,7 +309,7 @@ pub(crate) fn color_row(ui: &mut egui::Ui, key: &str, value: &mut Option<String>
 }
 
 /// Aligned table of color rows (same columns on every line).
-pub(crate) fn color_table<'a>(
+pub(super) fn color_table<'a>(
     ui: &mut egui::Ui,
     id: &'static str,
     rows: impl IntoIterator<Item = (&'static str, &'a mut Option<String>)>,

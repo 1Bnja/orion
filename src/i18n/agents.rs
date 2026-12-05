@@ -2833,4 +2833,260 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "einen Code-Agenten öffnen, der mit lokalen Ollama-Modellen verbunden ist",
         ],
     ),
+    (
+        "no pude crear {ruta}: {e}",
+        [
+            "couldn't create {ruta}: {e}",
+            "não consegui criar {ruta}: {e}",
+            "impossible de créer {ruta} : {e}",
+            "{ruta} konnte nicht erstellt werden: {e}",
+        ],
+    ),
+    (
+        "no encuentro git ({e})",
+        [
+            "git not found ({e})",
+            "não encontro o git ({e})",
+            "git introuvable ({e})",
+            "git nicht gefunden ({e})",
+        ],
+    ),
+    (
+        "el repo no está en ninguna rama (HEAD suelto)",
+        [
+            "the repo is not on any branch (detached HEAD)",
+            "o repo não está em nenhuma branch (HEAD solto)",
+            "le dépôt n'est sur aucune branche (HEAD détaché)",
+            "das Repo ist auf keinem Branch (losgelöster HEAD)",
+        ],
+    ),
+    (
+        "el agente tiene cambios sin commitear en su worktree",
+        [
+            "the agent has uncommitted changes in its worktree",
+            "o agente tem alterações sem commit no worktree",
+            "l'agent a des changements non validés dans son worktree",
+            "der Agent hat nicht committete Änderungen in seinem Worktree",
+        ],
+    ),
+    (
+        "la rama no tiene commits que fusionar",
+        [
+            "the branch has no commits to merge",
+            "a branch não tem commits para mesclar",
+            "la branche n'a aucun commit à fusionner",
+            "der Branch hat keine Commits zum Mergen",
+        ],
+    ),
+    (
+        "el repo principal tiene cambios sin guardar: guárdalos antes de fusionar",
+        [
+            "the main repo has uncommitted changes: commit them before merging",
+            "o repo principal tem alterações não salvas: salve-as antes de mesclar",
+            "le dépôt principal a des changements non enregistrés : enregistrez-les avant de fusionner",
+            "das Haupt-Repo hat ungesicherte Änderungen: sichere sie vor dem Mergen",
+        ],
+    ),
+    (
+        "conflicto al fusionar, se deshizo la fusión ({e})",
+        [
+            "merge conflict, the merge was undone ({e})",
+            "conflito ao mesclar, a mesclagem foi desfeita ({e})",
+            "conflit à la fusion, la fusion a été annulée ({e})",
+            "Merge-Konflikt, der Merge wurde rückgängig gemacht ({e})",
+        ],
+    ),
+    (
+        "el repo principal tiene cambios sin guardar: guárdalos antes de integrar",
+        [
+            "the main repo has uncommitted changes: commit them before integrating",
+            "o repo principal tem alterações não salvas: salve-as antes de integrar",
+            "le dépôt principal a des changements non enregistrés : enregistrez-les avant d'intégrer",
+            "das Haupt-Repo hat ungesicherte Änderungen: sichere sie vor dem Integrieren",
+        ],
+    ),
+    (
+        "{branch} no entró en {target} (ya entraron {i} de {total}): {e}",
+        [
+            "{branch} did not get into {target} ({i} of {total} already in): {e}",
+            "{branch} não entrou em {target} (já entraram {i} de {total}): {e}",
+            "{branch} n'est pas entrée dans {target} ({i} sur {total} déjà intégrées) : {e}",
+            "{branch} kam nicht in {target} ({i} von {total} sind schon drin): {e}",
+        ],
+    ),
+    (
+        "El repo quedó en {target}; para volver: git checkout {antes}",
+        [
+            "The repo is now on {target}; to go back: git checkout {antes}",
+            "O repo ficou em {target}; para voltar: git checkout {antes}",
+            "Le dépôt est resté sur {target} ; pour revenir : git checkout {antes}",
+            "Das Repo steht jetzt auf {target}; zurück mit: git checkout {antes}",
+        ],
+    ),
+    (
+        "cambió desde que se listó",
+        [
+            "it changed since it was listed",
+            "mudou desde que foi listada",
+            "elle a changé depuis qu'elle a été listée",
+            "hat sich seit dem Auflisten geändert",
+        ],
+    ),
+    (
+        "git no la borró",
+        [
+            "git did not delete it",
+            "o git não a apagou",
+            "git ne l'a pas supprimée",
+            "git hat ihn nicht gelöscht",
+        ],
+    ),
+    (
+        "Quedaron sin borrar:{lista}",
+        [
+            "Not deleted:{lista}",
+            "Ficaram sem apagar:{lista}",
+            "Non supprimées :{lista}",
+            "Nicht gelöscht:{lista}",
+        ],
+    ),
+    (
+        "no pude abrir {name} ({e})",
+        [
+            "couldn't open {name} ({e})",
+            "não consegui abrir {name} ({e})",
+            "impossible d'ouvrir {name} ({e})",
+            "{name} konnte nicht geöffnet werden ({e})",
+        ],
+    ),
+    (
+        "cancelado",
+        ["cancelled", "cancelado", "annulé", "abgebrochen"],
+    ),
+    (
+        "{name} falló: {error}",
+        [
+            "{name} failed: {error}",
+            "{name} falhou: {error}",
+            "{name} a échoué : {error}",
+            "{name} ist fehlgeschlagen: {error}",
+        ],
+    ),
+    (
+        "«{comando}» tardó más de {min} min y lo corté: revisa que no se quede esperando algo",
+        [
+            "“{comando}” took more than {min} min and I stopped it: check that it isn't waiting for something",
+            "“{comando}” demorou mais de {min} min e foi interrompido: veja se não fica esperando algo",
+            "« {comando} » a dépassé {min} min et a été arrêté : vérifiez qu'il n'attend rien",
+            "„{comando}“ dauerte länger als {min} min und wurde abgebrochen: prüfe, ob er auf etwas wartet",
+        ],
+    ),
+    (
+        "no pude esperar a «{comando}»: {e}",
+        [
+            "couldn't wait for “{comando}”: {e}",
+            "não consegui esperar “{comando}”: {e}",
+            "impossible d'attendre « {comando} » : {e}",
+            "auf „{comando}“ konnte nicht gewartet werden: {e}",
+        ],
+    ),
+    (
+        "no entendí la respuesta de {name} ({e})",
+        [
+            "I couldn't understand {name}'s answer ({e})",
+            "não entendi a resposta de {name} ({e})",
+            "réponse de {name} incompréhensible ({e})",
+            "die Antwort von {name} war nicht verständlich ({e})",
+        ],
+    ),
+    (
+        "{name} no pudo planificar: {why}",
+        [
+            "{name} couldn't make the plan: {why}",
+            "{name} não conseguiu planejar: {why}",
+            "{name} n'a pas pu planifier : {why}",
+            "{name} konnte nicht planen: {why}",
+        ],
+    ),
+    (
+        "{name} no devolvió un plan",
+        [
+            "{name} returned no plan",
+            "{name} não devolveu um plano",
+            "{name} n'a renvoyé aucun plan",
+            "{name} hat keinen Plan geliefert",
+        ],
+    ),
+    (
+        "el plan vino vacío",
+        [
+            "the plan came back empty",
+            "o plano veio vazio",
+            "le plan est vide",
+            "der Plan ist leer",
+        ],
+    ),
+    (
+        "el plan pidió un ejecutor desconocido: {id}",
+        [
+            "the plan asked for an unknown executor: {id}",
+            "o plano pediu um executor desconhecido: {id}",
+            "le plan demande un exécuteur inconnu : {id}",
+            "der Plan verlangt einen unbekannten Ausführer: {id}",
+        ],
+    ),
+    (
+        "el plan dice que «{titulo}» (subtarea {i}) va después de la {otra}: solo puede depender de subtareas anteriores",
+        [
+            "the plan says “{titulo}” (subtask {i}) goes after {otra}: it can only depend on earlier subtasks",
+            "o plano diz que “{titulo}” (subtarefa {i}) vem depois da {otra}: só pode depender de subtarefas anteriores",
+            "le plan place « {titulo} » (sous-tâche {i}) après la {otra} : elle ne peut dépendre que de sous-tâches précédentes",
+            "laut Plan kommt „{titulo}“ (Teilaufgabe {i}) nach {otra}: sie darf nur von früheren abhängen",
+        ],
+    ),
+    (
+        "no pude fusionar {branch}: {e}",
+        [
+            "couldn't merge {branch}: {e}",
+            "não consegui mesclar {branch}: {e}",
+            "impossible de fusionner {branch} : {e}",
+            "{branch} konnte nicht gemergt werden: {e}",
+        ],
+    ),
+    (
+        "no pude correr «{comando}»: {e}",
+        [
+            "couldn't run “{comando}”: {e}",
+            "não consegui executar “{comando}”: {e}",
+            "impossible d'exécuter « {comando} » : {e}",
+            "„{comando}“ konnte nicht ausgeführt werden: {e}",
+        ],
+    ),
+    (
+        "la instalación de {name} está rota (falta {archivo}): reinstálala",
+        [
+            "the {name} installation is broken ({archivo} is missing): reinstall it",
+            "a instalação de {name} está quebrada (falta {archivo}): reinstale",
+            "l'installation de {name} est cassée ({archivo} manque) : réinstallez-la",
+            "die Installation von {name} ist defekt ({archivo} fehlt): installiere neu",
+        ],
+    ),
+    (
+        "no encuentro {name} (`{binario}`)",
+        [
+            "{name} not found (`{binario}`)",
+            "não encontro {name} (`{binario}`)",
+            "{name} introuvable (`{binario}`)",
+            "{name} nicht gefunden (`{binario}`)",
+        ],
+    ),
+    (
+        "Con varios agentes, cada uno necesita su rama",
+        [
+            "With several agents, each one needs its own branch",
+            "Com vários agentes, cada um precisa da própria branch",
+            "Avec plusieurs agents, chacun a besoin de sa branche",
+            "Bei mehreren Agenten braucht jeder seinen eigenen Branch",
+        ],
+    ),
 ];

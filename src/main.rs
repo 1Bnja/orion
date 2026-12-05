@@ -1,4 +1,4 @@
-//! Orion: una terminal simple para Windows 11, escrita en Rust.
+//! Orion: una terminal simple para Windows 11, macOS y Linux, escrita en Rust.
 //!
 //! Recorrido de los datos:
 //!   teclado/mouse → `input` → shell (en un `pty`) → bytes → parser VT → `Term` (la grilla)
@@ -20,6 +20,7 @@ mod colors;
 mod config;
 mod file_graph;
 mod fonts;
+mod git;
 mod git_graph;
 mod git_ops;
 mod grid;
@@ -30,11 +31,14 @@ mod links;
 mod local_models;
 mod logo;
 mod orchestrator;
+mod paths;
+mod process;
 mod project_map;
 mod pty;
 mod renderer;
 mod update;
 mod usage;
+mod worktree;
 
 fn main() -> Result<(), pty::Error> {
     // Tamaño inicial; se corrige en el primer frame, cuando ya sabemos cuánto mide la ventana.

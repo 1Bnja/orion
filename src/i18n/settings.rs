@@ -520,4 +520,139 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     ("Total", ["Total", "Total", "Total", "Gesamt"]),
+    (
+        "theme.name vacío",
+        [
+            "theme.name is empty",
+            "theme.name vazio",
+            "theme.name est vide",
+            "theme.name ist leer",
+        ],
+    ),
+    (
+        "theme.{clave}: '{valor}' no es #RRGGBB",
+        [
+            "theme.{clave}: '{valor}' is not #RRGGBB",
+            "theme.{clave}: '{valor}' não é #RRGGBB",
+            "theme.{clave} : '{valor}' n'est pas #RRGGBB",
+            "theme.{clave}: '{valor}' ist nicht #RRGGBB",
+        ],
+    ),
+    (
+        "colors.{clave}: '{valor}' no es un color #RRGGBB",
+        [
+            "colors.{clave}: '{valor}' is not a #RRGGBB color",
+            "colors.{clave}: '{valor}' não é uma cor #RRGGBB",
+            "colors.{clave} : '{valor}' n'est pas une couleur #RRGGBB",
+            "colors.{clave}: '{valor}' ist keine #RRGGBB-Farbe",
+        ],
+    ),
+    (
+        "línea {line}: {error}",
+        [
+            "line {line}: {error}",
+            "linha {line}: {error}",
+            "ligne {line} : {error}",
+            "Zeile {line}: {error}",
+        ],
+    ),
+    (
+        "no conozco el idioma \"{valor}\"",
+        [
+            "unknown language \"{valor}\"",
+            "idioma desconhecido \"{valor}\"",
+            "langue inconnue « {valor} »",
+            "unbekannte Sprache \"{valor}\"",
+        ],
+    ),
+    (
+        "daily_limit: hay más de un tope para {tool}",
+        [
+            "daily_limit: more than one limit for {tool}",
+            "daily_limit: há mais de um limite para {tool}",
+            "daily_limit : plus d'un plafond pour {tool}",
+            "daily_limit: mehr als ein Limit für {tool}",
+        ],
+    ),
+    (
+        "daily_limit ({tool}): indica tokens o usd",
+        [
+            "daily_limit ({tool}): set tokens or usd",
+            "daily_limit ({tool}): indique tokens ou usd",
+            "daily_limit ({tool}) : indiquez tokens ou usd",
+            "daily_limit ({tool}): gib tokens oder usd an",
+        ],
+    ),
+    (
+        "daily_limit ({tool}): tokens debe ser mayor que cero",
+        [
+            "daily_limit ({tool}): tokens must be greater than zero",
+            "daily_limit ({tool}): tokens deve ser maior que zero",
+            "daily_limit ({tool}) : tokens doit être supérieur à zéro",
+            "daily_limit ({tool}): tokens muss größer als null sein",
+        ],
+    ),
+    (
+        "daily_limit ({tool}): usd debe ser finito y mayor que cero",
+        [
+            "daily_limit ({tool}): usd must be finite and greater than zero",
+            "daily_limit ({tool}): usd deve ser finito e maior que zero",
+            "daily_limit ({tool}) : usd doit être fini et supérieur à zéro",
+            "daily_limit ({tool}): usd muss endlich und größer als null sein",
+        ],
+    ),
+    (
+        "no hay un tema \"{valor}\"",
+        [
+            "there is no theme \"{valor}\"",
+            "não há um tema \"{valor}\"",
+            "il n'y a pas de thème « {valor} »",
+            "es gibt kein Design \"{valor}\"",
+        ],
+    ),
+    (
+        "no conozco la shell \"{valor}\"",
+        [
+            "unknown shell \"{valor}\"",
+            "shell desconhecida \"{valor}\"",
+            "shell inconnu « {valor} »",
+            "unbekannte Shell \"{valor}\"",
+        ],
+    ),
+    (
+        "no hay un fondo \"{valor}\"",
+        [
+            "there is no background \"{valor}\"",
+            "não há um fundo \"{valor}\"",
+            "il n'y a pas de fond « {valor} »",
+            "es gibt keinen Hintergrund \"{valor}\"",
+        ],
+    ),
+    (
+        "no conozco el motor gráfico \"{valor}\"",
+        [
+            "unknown graphics engine \"{valor}\"",
+            "motor gráfico desconhecido \"{valor}\"",
+            "moteur graphique inconnu « {valor} »",
+            "unbekannte Grafik-Engine \"{valor}\"",
+        ],
+    ),
+    (
+        "no lo pude leer: {e}",
+        [
+            "couldn't read it: {e}",
+            "não consegui ler: {e}",
+            "lecture impossible : {e}",
+            "konnte nicht gelesen werden: {e}",
+        ],
+    ),
+    (
+        "no encuentro la carpeta de configuración",
+        [
+            "I can’t find the configuration folder",
+            "não encontro a pasta de configuração",
+            "dossier de configuration introuvable",
+            "Konfigurationsordner nicht gefunden",
+        ],
+    ),
 ];
