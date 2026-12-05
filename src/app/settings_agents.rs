@@ -661,16 +661,16 @@ fn add_form(ui: &mut egui::Ui, new: &mut Settings, panel: &mut AgentsPanel) {
     );
     setting_row(
         ui,
-        "Worktree propio",
-        "Trabaja en su propia rama y carpeta, sin tocar la tuya",
+        t("Worktree propio"),
+        t("Trabaja en su propia rama y carpeta, sin tocar la tuya"),
         |ui| {
             toggle(ui, "", &mut form.worktree);
         },
     );
     setting_row(
         ui,
-        "Usar en el orquestador",
-        "El orquestador puede darle partes de una tarea",
+        t("Usar en el orquestador"),
+        t("El orquestador puede darle partes de una tarea"),
         |ui| {
             toggle(ui, "", &mut form.orchestrate);
         },

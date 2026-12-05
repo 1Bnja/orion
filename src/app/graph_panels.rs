@@ -428,7 +428,7 @@ impl Panels {
                                     );
                                     let id = egui::Id::unique(("grafo-plan", &item.name));
                                     if icon_button(ui, button, id, Icon::ExternalLink)
-                                        .on_hover_text("Ver su tarjeta en el orquestador")
+                                        .on_hover_text(t("Ver su tarjeta en el orquestador"))
                                         .clicked()
                                     {
                                         self.open_plan = Some(item.name.clone());

@@ -1395,11 +1395,9 @@ impl Actions {
                 ui.separator();
                 if item(ui, Icon::ArrowBarUp, t("Push"), idle) {
                     let n = name.clone();
-                    self.run(
-                        &ctx,
-                        tf("Push de {name}", &[("name", name.as_str())]),
-                        move |r| git_ops::push(r, &n, false),
-                    );
+                    self.run(&ctx, tf("Push de {b}", &[("b", name.as_str())]), move |r| {
+                        git_ops::push(r, &n, false)
+                    });
                 }
                 let pr = if current {
                     t("Crear PR…")

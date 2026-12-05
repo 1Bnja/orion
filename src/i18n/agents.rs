@@ -96,7 +96,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "«{title}» ya hizo commit en su rama",
         [
             "«{title}» already committed on its branch",
-            "«{title}» já fez commit no seu ramo",
+            "«{title}» já fez commit no seu branch",
             "«{title}» a déjà fait un commit sur sa branche",
             "«{title}» hat auf seinem Branch bereits committet",
         ],
@@ -141,7 +141,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "Integrando las ramas del plan…",
         [
             "Integrating the plan's branches…",
-            "Integrando os ramos do plano…",
+            "Integrando os branches do plano…",
             "Intégration des branches du plan…",
             "Die Branches des Plans werden integriert…",
         ],
@@ -222,7 +222,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "«{one}» arrancó en su rama",
         [
             "«{one}» started on its branch",
-            "«{one}» começou no seu ramo",
+            "«{one}» começou no seu branch",
             "«{one}» a démarré sur sa branche",
             "«{one}» ist auf seinem Branch gestartet",
         ],
@@ -231,7 +231,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "{n} agentes arrancaron, cada uno en su rama",
         [
             "{n} agents started, each on its own branch",
-            "{n} agentes começaram, cada um no seu ramo",
+            "{n} agentes começaram, cada um no seu branch",
             "{n} agents ont démarré, chacun sur sa propre branche",
             "{n} Agenten gestartet, jeder auf seinem eigenen Branch",
         ],
@@ -385,7 +385,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "La tarea se divide en partes, tú apruebas el plan y cada agente trabaja en su propia pestaña y rama.",
         [
             "The task is split into parts: you approve the plan and each agent works in its own tab and branch.",
-            "A tarefa se divide em partes: você aprova o plano e cada agente trabalha na sua própria aba e ramo.",
+            "A tarefa se divide em partes: você aprova o plano e cada agente trabalha na sua própria aba e branch.",
             "La tâche est découpée en parties : vous approuvez le plan et chaque agent travaille dans son propre onglet et sa propre branche.",
             "Die Aufgabe wird in Teile zerlegt: du genehmigst den Plan, und jeder Agent arbeitet in seinem eigenen Tab und Branch.",
         ],
@@ -620,7 +620,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "Título (da nombre a la rama)",
         [
             "Title (names the branch)",
-            "Título (dá nome ao ramo)",
+            "Título (dá nome ao branch)",
             "Titre (donne son nom à la branche)",
             "Titel (benennt den Branch)",
         ],
@@ -675,7 +675,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "Cada subtarea abre una pestaña con su propia rama. Antes de lanzar puedes editarlas; haz clic en un círculo y luego en otro para poner o quitar una dependencia.",
         [
             "Each subtask opens a tab with its own branch. You can edit them before launching; click one circle and then another to add or remove a dependency.",
-            "Cada subtarefa abre uma aba com o seu próprio ramo. Antes de lançar, você pode editá-las; clique em um círculo e depois em outro para criar ou remover uma dependência.",
+            "Cada subtarefa abre uma aba com o seu próprio branch. Antes de lançar, você pode editá-las; clique em um círculo e depois em outro para criar ou remover uma dependência.",
             "Chaque sous-tâche ouvre un onglet avec sa propre branche. Vous pouvez les modifier avant le lancement ; cliquez sur un cercle puis sur un autre pour ajouter ou retirer une dépendance.",
             "Jede Teilaufgabe öffnet einen Tab mit eigenem Branch. Vor dem Start kannst du sie bearbeiten; klicke auf einen Kreis und dann auf einen anderen, um eine Abhängigkeit hinzuzufügen oder zu entfernen.",
         ],
@@ -869,20 +869,16 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "Da por buena su rama: las subtareas que dependen de ella arrancan",
         [
             "Approve its branch: the subtasks that depend on it start",
-            "Aprove o ramo: as subtarefas que dependem dele começam",
+            "Aprove o branch: as subtarefas que dependem dele começam",
             "Approuve sa branche : les sous-tâches qui en dépendent démarrent",
             "Genehmigt den Branch: die Teilaufgaben, die davon abhängen, starten",
         ],
     ),
     (
-        "Descartar",
-        ["Discard", "Descartar", "Abandonner", "Verwerfen"],
-    ),
-    (
         "Borra su rama y su worktree y la marca bloqueada",
         [
             "Deletes its branch and worktree and marks it as blocked",
-            "Apaga o ramo e o worktree e a marca como bloqueada",
+            "Apaga o branch e o worktree e a marca como bloqueada",
             "Supprime sa branche et son worktree et la marque comme bloquée",
             "Löscht ihren Branch und Worktree und markiert sie als blockiert",
         ],
@@ -999,7 +995,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "Al final, «Integrar» fusiona las ramas en una feat/… nueva: no toca tu rama principal.",
         [
             "At the end, «Integrate» merges the branches into a new feat/…: it doesn't touch your main branch.",
-            "No final, «Integrar» funde os ramos em um novo feat/…: não mexe no seu ramo principal.",
+            "No final, «Integrar» funde os branches em um novo feat/…: não mexe no seu branch principal.",
             "À la fin, «Intégrer» fusionne les branches dans une nouvelle feat/… : elle ne touche pas à votre branche principale.",
             "Am Ende führt «Integrieren» die Branches in einem neuen feat/… zusammen: dein Hauptbranch bleibt unberührt.",
         ],
@@ -1052,7 +1048,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "No vuelve a ejecutar el agente: mira si su rama tiene commits y, si los tiene, la pasa a comprobación y revisión",
         [
             "Doesn't run the agent again: it checks whether its branch has commits and, if so, moves it to check and review",
-            "Não executa o agente de novo: verifica se o ramo tem commits e, se tiver, o leva à verificação e à revisão",
+            "Não executa o agente de novo: verifica se o branch tem commits e, se tiver, o leva à verificação e à revisão",
             "N'exécute pas l'agent à nouveau : vérifie si sa branche a des commits et, si oui, la fait passer à la vérification et à la relecture",
             "Führt den Agenten nicht erneut aus: prüft, ob sein Branch Commits hat, und schickt ihn dann zur Prüfung und Kontrolle",
         ],
@@ -1088,7 +1084,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "Crea feat/<plan> desde la rama actual y fusiona las ramas del plan en orden de rondas. Con un conflicto se detiene.",
         [
             "Creates feat/<plan> from the current branch and merges the plan's branches in round order. It stops on a conflict.",
-            "Cria feat/<plan> a partir do ramo atual e funde os ramos do plano na ordem das rodadas. Com um conflito, para.",
+            "Cria feat/<plan> a partir do branch atual e funde os branches do plano na ordem das rodadas. Com um conflito, para.",
             "Crée feat/<plan> depuis la branche actuelle et fusionne les branches du plan dans l'ordre des tours. En cas de conflit, elle s'arrête.",
             "Erstellt feat/<plan> vom aktuellen Branch und führt die Branches des Plans in Rundenreihenfolge zusammen. Bei einem Konflikt wird angehalten.",
         ],
@@ -1098,7 +1094,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "Cierra las pestañas del plan, borra sus worktrees y las ramas ya integradas. Antes pide confirmación.",
         [
             "Closes the plan's tabs, deletes its worktrees and the already integrated branches. It asks for confirmation first.",
-            "Fecha as abas do plano, apaga seus worktrees e os ramos já integrados. Antes pede confirmação.",
+            "Fecha as abas do plano, apaga seus worktrees e os branches já integrados. Antes pede confirmação.",
             "Ferme les onglets du plan, supprime ses worktrees et les branches déjà intégrées. Demande d'abord confirmation.",
             "Schließt die Tabs des Plans, löscht seine Worktrees und die bereits integrierten Branches. Vorher wird um Bestätigung gebeten.",
         ],
@@ -1116,7 +1112,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "No lanza las subtareas pendientes. Las pestañas y ramas se conservan. No se puede deshacer.",
         [
             "Doesn't launch the pending subtasks. Tabs and branches are kept. This can't be undone.",
-            "Não lança as subtarefas pendentes. As abas e os ramos são mantidos. Não tem como desfazer.",
+            "Não lança as subtarefas pendentes. As abas e os branches são mantidos. Não tem como desfazer.",
             "Ne lance pas les sous-tâches en attente. Les onglets et branches sont conservés. Impossible à annuler.",
             "Startet die ausstehenden Teilaufgaben nicht. Tabs und Branches bleiben erhalten. Nicht rückgängig zu machen.",
         ],
@@ -1196,8 +1192,8 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "worktrees",
         ["worktrees", "worktrees", "worktrees", "Worktrees"],
     ),
-    ("rama", ["branch", "ramo", "branche", "Branch"]),
-    ("ramas", ["branches", "ramos", "branches", "Branches"]),
+    ("rama", ["branch", "branch", "branche", "Branch"]),
+    ("ramas", ["branches", "branches", "branches", "Branches"]),
     (
         "{cuantas} ya {estan} en {rama} {borran}",
         [
@@ -1258,7 +1254,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "; {cuantas} {dejan} (con su rama) porque {tienen} cambios sin commitear",
         [
             "; {cuantas} {dejan} (with its branch) because {tienen} uncommitted changes",
-            "; {cuantas} {dejan} (com o seu ramo) porque {tienen} alterações sem commit",
+            "; {cuantas} {dejan} (com o seu branch) porque {tienen} alterações sem commit",
             "; {cuantas} {dejan} (avec sa branche) car {tienen} des modifications non commitées",
             "; {cuantas} {dejan} (mit ihrem Branch): {tienen} uncommittete Änderungen",
         ],
@@ -1278,7 +1274,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "Plan limpiado. Pestañas cerradas: {tabs}, worktrees borrados: {removed}, ramas borradas: {deleted}",
         [
             "Plan cleaned up. Tabs closed: {tabs}, worktrees deleted: {removed}, branches deleted: {deleted}",
-            "Plano limpo. Abas fechadas: {tabs}, worktrees apagados: {removed}, ramos apagados: {deleted}",
+            "Plano limpo. Abas fechadas: {tabs}, worktrees apagados: {removed}, branches apagados: {deleted}",
             "Plan nettoyé. Onglets fermés : {tabs}, worktrees supprimés : {removed}, branches supprimées : {deleted}",
             "Plan aufgeräumt. Geschlossene Tabs: {tabs}, gelöschte Worktrees: {removed}, gelöschte Branches: {deleted}",
         ],
@@ -1287,7 +1283,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ", ramas conservadas: {kept}",
         [
             ", branches kept: {kept}",
-            ", ramos mantidos: {kept}",
+            ", branches mantidos: {kept}",
             ", branches conservées : {kept}",
             ", Branches behalten: {kept}",
         ],
@@ -1365,30 +1361,12 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "Nuevo proyecto",
-        [
-            "New project",
-            "Novo projeto",
-            "Nouveau projet",
-            "Neues Projekt",
-        ],
-    ),
-    (
         "Un repo y los agentes que trabajarán en él, cada uno en su pestaña",
         [
             "A repo and the agents that will work in it, each in its own tab",
             "Um repo e os agentes que vão trabalhar nele, cada um na sua aba",
             "Un dépôt et les agents qui y travailleront, chacun dans son onglet",
             "Ein Repo und die Agenten, die darin arbeiten, jeder in seinem eigenen Tab",
-        ],
-    ),
-    (
-        "Cerrar (Esc)",
-        [
-            "Close (Esc)",
-            "Fechar (Esc)",
-            "Fermer (Échap)",
-            "Schließen (Esc)",
         ],
     ),
     (
@@ -1454,10 +1432,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "Recientes",
-        ["Recent", "Recentes", "Récents", "Zuletzt verwendet"],
-    ),
-    (
         "Junto a este repo",
         [
             "Next to this repo",
@@ -1484,7 +1458,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Keine installierten Agenten gefunden (Claude Code, Codex, Gemini…) und keine [[agent]]-Profile in config.toml.",
         ],
     ),
-    ("Rama", ["Branch", "Branch", "Branche", "Branch"]),
     (
         "Con varios agentes, cada uno trabaja en su propia rama orion/… para no pisarse",
         [
@@ -1925,7 +1898,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Benutzerdefiniert",
         ],
     ),
-    ("Nombre", ["Name", "Nome", "Nom", "Name"]),
     (
         "Como se verá en la paleta y el menú",
         [

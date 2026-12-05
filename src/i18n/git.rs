@@ -312,4 +312,5 @@ Bereits in den aktuellen Branch fusioniert"]),
     ("Formato, sin cambiar el código", ["Formatting, without changing the code", "Formatação, sem mudar o código", "Mise en forme, sans changer le code", "Formatierung, ohne den Code zu ändern"]),
     ("Mantenimiento: dependencias, CI, scripts", ["Maintenance: dependencies, CI, scripts", "Manutenção: dependências, CI, scripts", "Maintenance : dépendances, CI, scripts", "Wartung: Abhängigkeiten, CI, Skripte"]),
     ("Checkout de {branch}", ["Checkout of {branch}", "Checkout de {branch}", "Checkout de {branch}", "Checkout von {branch}"]),
+    ("Ver su tarjeta en el orquestador", ["See its card in the orchestrator", "Ver o cartão dele no orquestrador", "Voir sa carte dans l'orchestrateur", "Seine Karte im Orchestrator anzeigen"]),
 ];
