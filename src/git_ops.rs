@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::git_graph::{FileChange, joined};
+use crate::i18n::{t, tf};
 
 /// Una operación a medias que espera `continue_op` o `abort`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,9 +58,12 @@ fn command(repo: &Path, args: &[&str]) -> Command {
 
 /// Corre el comando; devuelve (stdout, stderr) tal cual, o el mensaje de error.
 fn output(mut cmd: Command, what: &str) -> Result<(String, String), String> {
-    let out = cmd
-        .output()
-        .map_err(|e| format!("no pude ejecutar {what} ({e})"))?;
+    let out = cmd.output().map_err(|e| {
+        tf(
+            "no pude ejecutar {what} ({e})",
+            &[("what", what), ("e", &e.to_string())],
+        )
+    })?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     if out.status.success() {
@@ -68,7 +72,10 @@ fn output(mut cmd: Command, what: &str) -> Result<(String, String), String> {
     // Los conflictos se cuentan por stdout: se juntan los dos.
     let message = join(&stdout, &stderr);
     Err(if message.is_empty() {
-        format!("{what} falló sin dar un mensaje ({})", out.status)
+        tf(
+            "{what} falló sin dar un mensaje ({status})",
+            &[("what", what), ("status", &out.status.to_string())],
+        )
     } else {
         message
     })
@@ -95,7 +102,7 @@ fn read(repo: &Path, args: &[&str]) -> Result<String, String> {
 /// Rechaza nombres y revs vacíos o que git podría leer como opción.
 fn check(names: &[&str]) -> Result<(), String> {
     match names.iter().find(|n| n.is_empty() || n.starts_with('-')) {
-        Some(name) => Err(format!("nombre no válido: «{name}»")),
+        Some(name) => Err(tf("nombre no válido: «{name}»", &[("name", *name)])),
         None => Ok(()),
     }
 }
@@ -108,7 +115,7 @@ fn pathspec(path: &str) -> String {
 /// Corre `args -- rutas`. Sin rutas es un error: git lo tomaría como "todo".
 fn run_paths(repo: &Path, args: &[&str], paths: &[String]) -> Result<String, String> {
     if paths.is_empty() || paths.iter().any(|p| p.is_empty()) {
-        return Err("no hay rutas".to_string());
+        return Err(t("no hay rutas").to_string());
     }
     let specs: Vec<String> = paths.iter().map(|p| pathspec(p)).collect();
     let mut all = args.to_vec();
@@ -254,7 +261,12 @@ pub fn wip_diff(repo: &Path, path: &str, staged: bool) -> Result<String, String>
     let mut bytes = Vec::new();
     std::fs::File::open(&file)
         .and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 2 << 20), &mut bytes))
-        .map_err(|e| format!("no pude leer {}: {e}", file.display()))?;
+        .map_err(|e| {
+            tf(
+                "no pude leer {file}: {e}",
+                &[("file", &file.display().to_string()), ("e", &e.to_string())],
+            )
+        })?;
     if bytes.contains(&0) {
         return Ok(String::new());
     }
@@ -291,7 +303,7 @@ pub fn apply_hunk(repo: &Path, patch: &str, reverse: bool) -> Result<String, Str
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let error = |e: std::io::Error| format!("no pude ejecutar git ({e})");
+    let error = |e: std::io::Error| tf("no pude ejecutar git ({e})", &[("e", &e.to_string())]);
     let mut child = cmd.spawn().map_err(error)?;
     // Soltar el stdin al terminar de escribir es lo que le dice a git que no hay más.
     if let Some(mut stdin) = child.stdin.take() {
@@ -441,7 +453,7 @@ pub fn stash_check(repo: &Path, index: usize, hash: &str) -> Result<(), String> 
     );
     match now {
         Ok(now) if now.trim() == hash => Ok(()),
-        _ => Err("la pila de stashes cambió: vuelve a elegir el stash".to_string()),
+        _ => Err(t("la pila de stashes cambió: vuelve a elegir el stash").to_string()),
     }
 }
 
@@ -484,7 +496,7 @@ pub fn push(repo: &Path, branch: &str, force_with_lease: bool) -> Result<String,
     check(&[branch])?;
     let local = format!("refs/heads/{branch}");
     read(repo, &["rev-parse", "--verify", "--end-of-options", &local])
-        .map_err(|_| format!("no existe la rama «{branch}»"))?;
+        .map_err(|_| tf("no existe la rama «{branch}»", &[("branch", branch)]))?;
     let upstream = read(
         repo,
         &[
@@ -509,7 +521,7 @@ pub fn push(repo: &Path, branch: &str, force_with_lease: bool) -> Result<String,
                 .lines()
                 .find(|r| *r == "origin")
                 .or_else(|| remotes.lines().next())
-                .ok_or("el repo no tiene ningún remoto")?;
+                .ok_or(t("el repo no tiene ningún remoto"))?;
             args.push("-u");
             (remote.to_string(), local.clone())
         }
@@ -531,7 +543,12 @@ pub fn delete_remote_branch(repo: &Path, remote_branch: &str) -> Result<String, 
             Some((remote, branch))
         })
         .max_by_key(|(remote, _)| remote.len())
-        .ok_or_else(|| format!("«{remote_branch}» no es una rama de un remoto"))?;
+        .ok_or_else(|| {
+            tf(
+                "«{remote_branch}» no es una rama de un remoto",
+                &[("remote_branch", remote_branch)],
+            )
+        })?;
     check(&[remote, branch])?;
     let full = format!("refs/heads/{branch}");
     run(
@@ -563,7 +580,7 @@ pub fn take(repo: &Path, path: &str, ours: bool) -> Result<String, String> {
     let paths = [path.to_string()];
     let stages = read(repo, &["ls-files", "-u", "-z", "--", &pathspec(path)])?;
     if stages.is_empty() {
-        return Err(format!("«{path}» no está en conflicto"));
+        return Err(tf("«{path}» no está en conflicto", &[("path", path)]));
     }
     let (flag, stage_mark) = if ours {
         ("--ours", " 2\t")
@@ -621,7 +638,7 @@ pub fn create_pr(repo: &Path, title: &str, body: &str, base: &str) -> Result<Str
     // tarde (o se quede esperando red) para terminar diciendo lo mismo.
     let origin = read(repo, &["remote", "get-url", "origin"]).unwrap_or_default();
     if github_slug(origin.trim()).is_none() {
-        return Err("origin no es un repo de GitHub".into());
+        return Err(t("origin no es un repo de GitHub").into());
     }
     let mut cmd = crate::update::quiet("gh");
     cmd.current_dir(repo)
@@ -640,7 +657,12 @@ pub fn create_pr(repo: &Path, title: &str, body: &str, base: &str) -> Result<Str
         .map(str::trim)
         .find(|line| line.starts_with("https://"))
         .map(String::from)
-        .ok_or_else(|| format!("gh no devolvió la URL: {}", join(&stdout, &stderr)))
+        .ok_or_else(|| {
+            tf(
+                "gh no devolvió la URL: {salida}",
+                &[("salida", &join(&stdout, &stderr))],
+            )
+        })
 }
 
 /// La rama por defecto de `origin` (a la que apunta `origin/HEAD`), si git la sabe.

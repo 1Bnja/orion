@@ -8,6 +8,7 @@ use super::chrome::{
 };
 use crate::colors::{mix, readable, surface, theme};
 use crate::file_graph::{FileGraph, FileNode, node_radius};
+use crate::i18n::{t, tf};
 use crate::links::{self, Link};
 use eframe::egui::epaint::PathShape;
 use eframe::egui::{
@@ -734,13 +735,18 @@ fn inspector_frame() -> egui::Frame {
 
 /// Resumen `'N archivos · M vínculos'` (con aviso de omitidos si `truncated > 0`).
 fn summary_text(graph: &FileGraph, with_truncated: bool) -> String {
-    let base = format!(
-        "{} archivos · {} vínculos",
-        graph.nodes.len(),
-        graph.edges.len()
+    let base = tf(
+        "{n} archivos · {m} vínculos",
+        &[
+            ("n", &graph.nodes.len().to_string()),
+            ("m", &graph.edges.len().to_string()),
+        ],
     );
     if with_truncated && graph.truncated > 0 {
-        format!("{base} (+{} omitidos)", graph.truncated)
+        tf(
+            "{base} (+{n} omitidos)",
+            &[("base", &base), ("n", &graph.truncated.to_string())],
+        )
     } else {
         base
     }
@@ -851,7 +857,7 @@ impl FileGraphView {
         let mut reload = false;
         ui.horizontal(|ui| {
             let search_w = (ui.available_width() - 560.0).clamp(130.0, 260.0);
-            let search = search_field(ui, &mut self.filter, "Buscar archivo o ruta…", search_w);
+            let search = search_field(ui, &mut self.filter, t("Buscar archivo o ruta…"), search_w);
             let enter = ui.input(|i| i.key_pressed(Key::Enter));
             if search.lost_focus() && enter {
                 let needle = self.filter.trim().to_lowercase();
@@ -869,7 +875,7 @@ impl FileGraphView {
 
             ui.add_space(6.0);
             let prev_orphans = self.show_orphans;
-            toggle(ui, "Huérfanos", &mut self.show_orphans);
+            toggle(ui, t("Huérfanos"), &mut self.show_orphans);
             if self.show_orphans != prev_orphans {
                 if let Some(sel) = self.selected
                     && !node_visible(&self.graph.nodes[sel], self.show_orphans)
@@ -879,21 +885,21 @@ impl FileGraphView {
                 self.sim.wake();
             }
 
-            toggle(ui, "Flechas", &mut self.show_arrows);
+            toggle(ui, t("Flechas"), &mut self.show_arrows);
 
-            let forces_btn = icon_text_button(ui, Icon::Advanced, "Fuerzas", true);
+            let forces_btn = icon_text_button(ui, Icon::Advanced, t("Fuerzas"), true);
             egui::Popup::menu(&forces_btn)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
                     ui.set_min_width(240.0);
                     let before = self.forces;
-                    ui.label(egui::RichText::new("Simulación física").font(medium(12.5)));
+                    ui.label(egui::RichText::new(t("Simulación física")).font(medium(12.5)));
                     ui.add_space(4.0);
                     egui::Grid::new("file-graph-forces-grid")
                         .num_columns(2)
                         .spacing([10.0, 6.0])
                         .show(ui, |ui| {
-                            ui.label("Repulsión");
+                            ui.label(t("Repulsión"));
                             ui.add(
                                 egui::Slider::new(&mut self.forces.repel_force, 500.0..=20_000.0)
                                     .logarithmic(true)
@@ -901,21 +907,21 @@ impl FileGraphView {
                             );
                             ui.end_row();
 
-                            ui.label("Distancia de enlace");
+                            ui.label(t("Distancia de enlace"));
                             ui.add(
                                 egui::Slider::new(&mut self.forces.link_distance, 15.0..=200.0)
                                     .max_decimals(0),
                             );
                             ui.end_row();
 
-                            ui.label("Fuerza de enlace");
+                            ui.label(t("Fuerza de enlace"));
                             ui.add(
                                 egui::Slider::new(&mut self.forces.link_force, 0.01..=0.35)
                                     .max_decimals(2),
                             );
                             ui.end_row();
 
-                            ui.label("Gravedad central");
+                            ui.label(t("Gravedad central"));
                             ui.add(
                                 egui::Slider::new(&mut self.forces.center_force, 0.0..=0.15)
                                     .max_decimals(3),
@@ -923,7 +929,7 @@ impl FileGraphView {
                             ui.end_row();
                         });
                     ui.add_space(6.0);
-                    if icon_text_button(ui, Icon::ArrowBackUp, "Reiniciar", true).clicked() {
+                    if icon_text_button(ui, Icon::ArrowBackUp, t("Reiniciar"), true).clicked() {
                         self.forces = Forces::default();
                     }
                     if self.forces != before {
@@ -931,14 +937,14 @@ impl FileGraphView {
                     }
                 });
 
-            if icon_text_button(ui, Icon::ArrowBackUp, "Ajustar", true)
-                .on_hover_text("Encuadrar todos los archivos visibles")
+            if icon_text_button(ui, Icon::ArrowBackUp, t("Ajustar"), true)
+                .on_hover_text(t("Encuadrar todos los archivos visibles"))
                 .clicked()
             {
                 self.needs_fit = true;
             }
 
-            if icon_text_button(ui, Icon::Refresh, "Recargar", !busy).clicked() && !busy {
+            if icon_text_button(ui, Icon::Refresh, t("Recargar"), !busy).clicked() && !busy {
                 reload = true;
             }
             if busy {
@@ -955,10 +961,9 @@ impl FileGraphView {
                 }
                 let resp = ui.label(rt);
                 if self.graph.truncated > 0 {
-                    resp.on_hover_text(format!(
-                        "Se mostraron los primeros {} archivos ({} omitidos por el tope).",
-                        self.graph.nodes.len(),
-                        self.graph.truncated
+                    resp.on_hover_text(tf(
+                        "Se mostraron los primeros {shown} archivos ({omitted} omitidos por el tope).",
+                        &[("shown", &self.graph.nodes.len().to_string()), ("omitted", &self.graph.truncated.to_string())],
                     ));
                 }
             });
@@ -997,7 +1002,7 @@ impl FileGraphView {
             .frame(inspector_frame())
             .show_separator_line(true)
             .show(ui, |ui| {
-                let t = theme();
+                let th = theme();
                 let dot_color = folder_color(&folder);
 
                 // Cabecera: punto de carpeta, nombre y botón cerrar.
@@ -1016,14 +1021,14 @@ impl FileGraphView {
                     pos2(header.min.x + 16.0, header.min.y),
                     pos2(close_rect.min.x - 6.0, header.max.y),
                 );
-                label(ui.painter(), title_rect, &name, medium(13.5), t.fg);
+                label(ui.painter(), title_rect, &name, medium(13.5), th.fg);
                 if icon_button(
                     ui,
                     close_rect,
                     ui.make_persistent_id("file-graph-inspector-close"),
                     Icon::Close,
                 )
-                .on_hover_text("Cerrar panel")
+                .on_hover_text(t("Cerrar panel"))
                 .clicked()
                 {
                     close = true;
@@ -1037,12 +1042,12 @@ impl FileGraphView {
                     path_rect,
                     &path,
                     FontId::monospace(11.5),
-                    t.muted(),
+                    th.muted(),
                 );
                 path_resp.on_hover_text(&path);
 
                 ui.add_space(6.0);
-                if icon_text_button(ui, Icon::ExternalLink, "Abrir archivo", true).clicked() {
+                if icon_text_button(ui, Icon::ExternalLink, t("Abrir archivo"), true).clicked() {
                     open_selected = true;
                 }
 
@@ -1056,34 +1061,34 @@ impl FileGraphView {
                     .spacing([12.0, 4.0])
                     .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new("Uniones totales")
+                            egui::RichText::new(t("Uniones totales"))
                                 .font(FontId::proportional(12.0))
-                                .color(t.secondary()),
+                                .color(th.secondary()),
                         );
                         ui.label(egui::RichText::new(degree.to_string()).font(medium(12.0)));
                         ui.end_row();
 
                         ui.label(
-                            egui::RichText::new("Lo llaman (entrantes)")
+                            egui::RichText::new(t("Lo llaman (entrantes)"))
                                 .font(FontId::proportional(12.0))
-                                .color(t.secondary()),
+                                .color(th.secondary()),
                         );
                         ui.label(
                             egui::RichText::new(in_count.to_string())
                                 .font(medium(12.0))
-                                .color(readable(t.ansi[2], t.bg)),
+                                .color(readable(th.ansi[2], th.bg)),
                         );
                         ui.end_row();
 
                         ui.label(
-                            egui::RichText::new("Llama a (salientes)")
+                            egui::RichText::new(t("Llama a (salientes)"))
                                 .font(FontId::proportional(12.0))
-                                .color(t.secondary()),
+                                .color(th.secondary()),
                         );
                         ui.label(
                             egui::RichText::new(out_count.to_string())
                                 .font(medium(12.0))
-                                .color(t.accent()),
+                                .color(th.accent()),
                         );
                         ui.end_row();
                     });
@@ -1099,17 +1104,17 @@ impl FileGraphView {
                     .show(ui, |ui| {
                         self.neighbor_section(
                             ui,
-                            "Lo llaman",
+                            t("Lo llaman"),
                             &incoming_ids,
-                            readable(t.ansi[2], t.bg),
+                            readable(th.ansi[2], th.bg),
                             &mut jump_to,
                         );
                         ui.add_space(10.0);
                         self.neighbor_section(
                             ui,
-                            "Llama a",
+                            t("Llama a"),
                             &outgoing_ids,
-                            t.accent(),
+                            th.accent(),
                             &mut jump_to,
                         );
                     });
@@ -1136,22 +1141,25 @@ impl FileGraphView {
         accent: Color32,
         jump_to: &mut Option<usize>,
     ) {
-        let t = theme();
+        let th = theme();
         ui.horizontal(|ui| {
             let (dot, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 3.0, accent);
             ui.label(
-                egui::RichText::new(format!("{title} ({})", neighbors.len()))
-                    .font(medium(12.0))
-                    .color(t.fg),
+                egui::RichText::new(tf(
+                    "{title} ({n})",
+                    &[("title", title), ("n", &neighbors.len().to_string())],
+                ))
+                .font(medium(12.0))
+                .color(th.fg),
             );
         });
         ui.add_space(2.0);
         if neighbors.is_empty() {
             ui.label(
-                egui::RichText::new("Ninguno")
+                egui::RichText::new(t("Ninguno"))
                     .font(FontId::proportional(12.0))
-                    .color(t.muted()),
+                    .color(th.muted()),
             );
             return;
         }
@@ -1170,7 +1178,11 @@ impl FileGraphView {
                 text_rect,
                 &n.name,
                 FontId::proportional(12.5),
-                if resp.hovered() { t.fg } else { t.secondary() },
+                if resp.hovered() {
+                    th.fg
+                } else {
+                    th.secondary()
+                },
             );
             if resp.on_hover_text(&n.path).clicked() {
                 *jump_to = Some(n_idx);
@@ -1183,7 +1195,7 @@ impl FileGraphView {
         let avail = ui.available_size();
         let (rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
         let center = rect.center();
-        let t = theme();
+        let th = theme();
 
         if self.needs_fit && rect.width() > 1.0 && rect.height() > 1.0 {
             self.camera
@@ -1327,15 +1339,15 @@ impl FileGraphView {
 
         // Fondo y dibujo recortado al rectángulo del lienzo.
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        painter.rect_filled(rect, 0.0, t.bg);
+        painter.rect_filled(rect, 0.0, th.bg);
 
         if self.graph.nodes.is_empty() {
             painter.text(
                 center,
                 Align2::CENTER_CENTER,
-                "No se encontraron archivos para graficar.",
+                t("No se encontraron archivos para graficar."),
                 FontId::proportional(13.5),
-                t.muted(),
+                th.muted(),
             );
             return;
         }
@@ -1356,9 +1368,9 @@ impl FileGraphView {
             }
         }
 
-        let incoming_color = readable(t.ansi[2], t.bg);
-        let outgoing_color = t.accent();
-        let base_edge_color = mix(t.bg, t.fg, 0.22);
+        let incoming_color = readable(th.ansi[2], th.bg);
+        let outgoing_color = th.accent();
+        let base_edge_color = mix(th.bg, th.fg, 0.22);
         let arrow_size = (7.0 * self.camera.zoom.sqrt()).clamp(4.0, 10.0);
 
         // 1. Aristas: primero las atenuadas/normales, después las conectadas al nodo enfocado.
@@ -1475,22 +1487,22 @@ impl FileGraphView {
                     painter.circle_stroke(
                         screen,
                         r + 4.0,
-                        Stroke::new(2.2, t.accent().gamma_multiply(0.45)),
+                        Stroke::new(2.2, th.accent().gamma_multiply(0.45)),
                     );
                 }
 
                 painter.circle_filled(screen, r, fill);
 
                 if is_primary {
-                    painter.circle_stroke(screen, r + 1.0, Stroke::new(1.5, t.accent()));
+                    painter.circle_stroke(screen, r + 1.0, Stroke::new(1.5, th.accent()));
                 } else if is_match {
                     painter.circle_stroke(
                         screen,
                         r + 2.0,
-                        Stroke::new(1.5, t.accent().gamma_multiply(0.85)),
+                        Stroke::new(1.5, th.accent().gamma_multiply(0.85)),
                     );
                 } else if !dimmed {
-                    painter.circle_stroke(screen, r, Stroke::new(0.8, mix(t.bg, fill, 0.55)));
+                    painter.circle_stroke(screen, r, Stroke::new(0.8, mix(th.bg, fill, 0.55)));
                 }
             }
         }
@@ -1525,9 +1537,9 @@ impl FileGraphView {
             }
 
             let text_color = if is_primary {
-                t.fg
+                th.fg
             } else {
-                t.secondary().gamma_multiply(opacity)
+                th.secondary().gamma_multiply(opacity)
             };
             let font = if is_primary {
                 medium(12.0)
@@ -1546,11 +1558,15 @@ impl FileGraphView {
         // Tooltip discreto en la esquina inferior izquierda cuando se apunta un nodo.
         if let Some(idx) = self.hovered {
             let n = &self.graph.nodes[idx];
-            let info = format!(
-                "{} · {} entrantes · {} salientes",
-                n.path, n.incoming, n.outgoing
+            let info = tf(
+                "{path} · {incoming} entrantes · {outgoing} salientes",
+                &[
+                    ("path", &n.path),
+                    ("incoming", &n.incoming.to_string()),
+                    ("outgoing", &n.outgoing.to_string()),
+                ],
             );
-            let galley = painter.layout_no_wrap(info, FontId::proportional(11.5), t.fg);
+            let galley = painter.layout_no_wrap(info, FontId::proportional(11.5), th.fg);
             let pad = vec2(8.0, 4.0);
             let badge = Rect::from_min_size(
                 pos2(
@@ -1562,11 +1578,11 @@ impl FileGraphView {
             painter.rect(
                 badge,
                 RADIUS,
-                surface(t.sidebar()).gamma_multiply(0.92),
-                Stroke::new(1.0, t.line()),
+                surface(th.sidebar()).gamma_multiply(0.92),
+                Stroke::new(1.0, th.line()),
                 StrokeKind::Inside,
             );
-            painter.galley(badge.min + pad, galley, t.fg);
+            painter.galley(badge.min + pad, galley, th.fg);
         }
     }
 }
@@ -1629,7 +1645,7 @@ impl FileGraphTab {
         let result = self.loading.as_ref().and_then(|rx| match rx.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err("la carga se interrumpió".into())),
+            Err(TryRecvError::Disconnected) => Some(Err(t("la carga se interrumpió").into())),
         });
 
         if let Some(result) = result {
@@ -1651,8 +1667,8 @@ impl FileGraphTab {
     pub(super) fn detail(&self) -> String {
         match (&self.view, &self.error) {
             (Some(view), _) => summary_text(&view.graph, false),
-            (None, Some(_)) => "No se pudo leer".into(),
-            (None, None) => "Cargando…".into(),
+            (None, Some(_)) => t("No se pudo leer").into(),
+            (None, None) => t("Cargando…").into(),
         }
     }
 
@@ -1665,10 +1681,13 @@ impl FileGraphTab {
             ui.horizontal(|ui| {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
-                    format!("No pude leer el grafo de archivos: {e}"),
+                    tf(
+                        "No pude leer el grafo de archivos: {e}",
+                        &[("e", e.as_str())],
+                    ),
                 );
                 if no_view
-                    && icon_text_button(ui, Icon::Refresh, "Reintentar", !busy).clicked()
+                    && icon_text_button(ui, Icon::Refresh, t("Reintentar"), !busy).clicked()
                     && !busy
                 {
                     retry = true;

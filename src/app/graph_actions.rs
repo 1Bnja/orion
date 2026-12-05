@@ -11,6 +11,7 @@ use crate::agents::Merged;
 use crate::colors::{readable, theme};
 use crate::git_graph::{FileChange, Refs, joined};
 use crate::git_ops::{self, InProgress, PullMode, ResetMode, WorkStatus};
+use crate::i18n::{t, tf};
 use crate::links::{self, Link};
 use eframe::egui::{self, Color32, FontId, Key, Modifiers, RichText, Sense, pos2, vec2};
 use std::collections::HashMap;
@@ -427,6 +428,8 @@ pub(super) struct Actions {
     repo: PathBuf,
     /// La operación en curso: su nombre y por dónde llega el resultado.
     running: Option<(String, Receiver<Done>)>,
+    /// La operación en marcha no avisa al terminar (preparar, quitar, resolver).
+    quiet: bool,
     /// La última operación que falló y su error completo.
     error: Option<(String, String)>,
     /// La última operación que salió bien y cuándo terminó (se muestra unos segundos).
@@ -448,6 +451,7 @@ impl Actions {
         Self {
             repo,
             running: None,
+            quiet: false,
             error: None,
             done: None,
             state: State::default(),
@@ -492,18 +496,18 @@ impl Actions {
         let merged = self.state.merged.clone();
         let list: String = (merged.iter())
             .map(|m| match m.worktree {
-                Some(_) => format!("\n• {} (y su worktree)", m.branch),
-                None => format!("\n• {}", m.branch),
+                Some(_) => tf("\n• {branch} (y su worktree)", &[("branch", &m.branch)]),
+                None => tf("\n• {branch}", &[("branch", &m.branch)]),
             })
             .collect();
         let into = self.current.as_deref().unwrap_or("HEAD");
         self.dialog = Some(confirm(
-            "Borrar ramas ya fusionadas",
-            format!(
-                "Su trabajo ya está en {into}. Se borran estas ramas locales (las del remoto \
-                 quedan):\n{list}"
+            t("Borrar ramas ya fusionadas"),
+            tf(
+                "Su trabajo ya está en {into}. Se borran estas ramas locales (las del remoto quedan):\n{list}",
+                &[("into", into), ("list", &list)],
             ),
-            "Borrar",
+            t("Borrar"),
             text(move |r| crate::agents::delete_merged(r, &merged)),
         ));
     }
@@ -525,6 +529,7 @@ impl Actions {
         });
         self.error = None;
         self.done = None;
+        self.quiet = false;
         self.running = Some((label.into(), rx));
     }
 
@@ -537,6 +542,20 @@ impl Actions {
         self.start(ctx, label, text(f));
     }
 
+    /// Como `run`, pero sin el aviso de «listo» al terminar: lo que se hace a cada rato.
+    fn run_quiet(
+        &mut self,
+        ctx: &egui::Context,
+        label: impl Into<String>,
+        f: impl FnOnce(&Path) -> Result<String, String> + Send + 'static,
+    ) {
+        let was_idle = self.running.is_none();
+        self.run(ctx, label, f);
+        if was_idle {
+            self.quiet = true;
+        }
+    }
+
     /// Recoge la operación que terminó. Devuelve true si hay que recargar el grafo.
     pub(super) fn poll(&mut self) -> bool {
         let Some((label, rx)) = &self.running else {
@@ -546,7 +565,7 @@ impl Actions {
             Ok(done) => done,
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => {
-                Done::Text(Err("la operación se interrumpió".into()))
+                Done::Text(Err(t("la operación se interrumpió").into()))
             }
         };
         let label = label.clone();
@@ -556,9 +575,8 @@ impl Actions {
         match done {
             Done::Text(Ok(_)) => {
                 // Lo que se hace a cada rato (preparar, quitar) no necesita aviso.
-                let quiet = ["Preparar", "Quitar", "Resolver"];
-                if !quiet.iter().any(|q| label.starts_with(q)) {
-                    success = Some(format!("{label}: listo"));
+                if !self.quiet {
+                    success = Some(tf("{label}: listo", &[("label", &label)]));
                 }
             }
             Done::Text(Err(e)) => failed = Some(e),
@@ -567,20 +585,28 @@ impl Actions {
                     self.summary.clear();
                     self.description.clear();
                     let what = if self.amend {
-                        "Commit corregido"
+                        t("Commit corregido")
                     } else {
-                        "Commit"
+                        t("Commit")
                     };
                     self.amend = false;
                     let hash = commit_hash(&output).map_or(String::new(), |h| format!(" {h}"));
                     success = Some(match push {
                         Some(Err(e)) => {
-                            failed =
-                                Some(format!("El commit quedó hecho, pero el push falló:\n{e}"));
+                            failed = Some(tf(
+                                "El commit quedó hecho, pero el push falló:\n{e}",
+                                &[("e", e.as_str())],
+                            ));
                             None
                         }
-                        Some(Ok(_)) => Some(format!("{what}{hash} hecho y subido")),
-                        None => Some(format!("{what}{hash} hecho")),
+                        Some(Ok(_)) => Some(tf(
+                            "{what}{hash} hecho y subido",
+                            &[("what", what), ("hash", hash.as_str())],
+                        )),
+                        None => Some(tf(
+                            "{what}{hash} hecho",
+                            &[("what", what), ("hash", hash.as_str())],
+                        )),
                     })
                     .flatten();
                 }
@@ -597,12 +623,13 @@ impl Actions {
             }
             Done::DeleteBranch(_, Ok(_)) => {}
             Done::DeleteBranch(name, Err(e)) => {
-                let body = format!(
-                    "{e}\n\nSi la borras igual, se pierden los commits que no estén en otra rama."
+                let body = tf(
+                    "{e}\n\nSi la borras igual, se pierden los commits que no estén en otra rama.",
+                    &[("e", e.as_str())],
                 );
-                let title = format!("Forzar el borrado de {name}");
+                let title = tf("Forzar el borrado de {name}", &[("name", name.as_str())]);
                 let job = text(move |r| git_ops::delete_branch(r, &name, true));
-                self.dialog = Some(confirm(title, body, "Borrar igual", job));
+                self.dialog = Some(confirm(title, body, t("Borrar igual"), job));
             }
             Done::Pr(result) => match &mut self.dialog {
                 Some(Dialog::Pr(form)) => match result {
@@ -643,23 +670,35 @@ impl Actions {
             }
         };
         ui.horizontal(|ui| {
-            if icon_text_button(ui, Icon::Refresh, "Fetch", idle).clicked() && idle {
-                self.run(&ctx, "Fetch", git_ops::fetch);
+            if icon_text_button(ui, Icon::Refresh, t("Fetch"), idle).clicked() && idle {
+                self.run(&ctx, t("Fetch"), git_ops::fetch);
             }
 
-            let pull =
-                icon_text_button(ui, Icon::ArrowBarToDown, &count("Pull", '↓', behind), idle)
-                    .on_hover_text(match behind {
-                        0 => "Traer los commits nuevos del remoto".to_string(),
-                        n => format!("El remoto tiene {n} commit(s) que no tienes"),
-                    });
+            let pull = icon_text_button(
+                ui,
+                Icon::ArrowBarToDown,
+                &count(t("Pull"), '↓', behind),
+                idle,
+            )
+            .on_hover_text(match behind {
+                0 => t("Traer los commits nuevos del remoto").to_string(),
+                n => tf(
+                    "El remoto tiene {n} commit(s) que no tienes",
+                    &[("n", &n.to_string())],
+                ),
+            });
             if idle {
                 egui::Popup::menu(&pull).show(|ui| {
-                    if item(ui, Icon::ArrowBarToDown, "Pull (solo fast-forward)", true) {
-                        self.run(&ctx, "Pull", |r| git_ops::pull(r, PullMode::FastForward));
+                    if item(
+                        ui,
+                        Icon::ArrowBarToDown,
+                        t("Pull (solo fast-forward)"),
+                        true,
+                    ) {
+                        self.run(&ctx, t("Pull"), |r| git_ops::pull(r, PullMode::FastForward));
                     }
-                    if item(ui, Icon::GitMerge, "Pull con rebase", true) {
-                        self.run(&ctx, "Pull con rebase", |r| {
+                    if item(ui, Icon::GitMerge, t("Pull con rebase"), true) {
+                        self.run(&ctx, t("Pull con rebase"), |r| {
                             git_ops::pull(r, PullMode::Rebase)
                         });
                     }
@@ -669,33 +708,34 @@ impl Actions {
             let push = icon_text_button(
                 ui,
                 Icon::ArrowBarUp,
-                &count("Push", '↑', ahead),
+                &count(t("Push"), '↑', ahead),
                 idle && branch.is_some(),
             )
             .on_hover_text(match ahead {
-                0 => "Subir tu rama al remoto".to_string(),
-                n => format!("Tienes {n} commit(s) sin subir"),
+                0 => t("Subir tu rama al remoto").to_string(),
+                n => tf("Tienes {n} commit(s) sin subir", &[("n", &n.to_string())]),
             });
             if let (true, Some(b)) = (idle, &branch) {
                 egui::Popup::menu(&push).show(|ui| {
                     if !upstream {
-                        ui.weak(format!(
-                            "{b} no tiene upstream: se sube a origin y queda configurado."
+                        ui.weak(tf(
+                            "{b} no tiene upstream: se sube a origin y queda configurado.",
+                            &[("b", b.as_str())],
                         ));
                     }
-                    if item(ui, Icon::ArrowBarUp, &format!("Push de {b}"), true) {
+                    if item(ui, Icon::ArrowBarUp, &tf("Push de {b}", &[("b", b.as_str())]), true) {
                         let b = b.clone();
-                        self.run(&ctx, "Push", move |r| git_ops::push(r, &b, false));
+                        self.run(&ctx, t("Push"), move |r| git_ops::push(r, &b, false));
                     }
-                    if item(ui, Icon::AlertTriangle, "Push con force-with-lease…", true) {
+                    if item(ui, Icon::AlertTriangle, t("Push con force-with-lease…"), true) {
                         let name = b.clone();
                         let job = text(move |r| git_ops::push(r, &name, true));
                         self.dialog = Some(confirm(
-                            format!("Push forzado de {b}"),
-                            "Reemplaza la rama del remoto por la tuya. Si alguien subió commits \
+                            tf("Push forzado de {b}", &[("b", b.as_str())]),
+                            t("Reemplaza la rama del remoto por la tuya. Si alguien subió commits \
                              que no tienes, git lo rechaza (force-with-lease); si no, lo que \
-                             había en el remoto y no está en tu rama se pierde.",
-                            "Push forzado",
+                             había en el remoto y no está en tu rama se pierde."),
+                            t("Push forzado"),
                             job,
                         ));
                     }
@@ -706,13 +746,13 @@ impl Actions {
                 label(
                     ui.painter(),
                     rect,
-                    "sin upstream",
+                    t("sin upstream"),
                     FontId::proportional(11.5),
                     theme().ansi[3],
                 );
             }
 
-            if icon_text_button(ui, Icon::GitBranch, "Rama", idle).clicked() && idle {
+            if icon_text_button(ui, Icon::GitBranch, t("Rama"), idle).clicked() && idle {
                 let at = selected.unwrap_or("HEAD").to_string();
                 self.dialog = Some(Dialog::Name {
                     kind: NameKind::Branch(at),
@@ -720,18 +760,18 @@ impl Actions {
                     checkout: true,
                 });
             }
-            if icon_text_button(ui, Icon::Archive, "Stash", idle && dirty).clicked()
+            if icon_text_button(ui, Icon::Archive, t("Stash"), idle && dirty).clicked()
                 && idle
                 && dirty
             {
-                self.run(&ctx, "Stash", |r| git_ops::stash_push(r, None));
+                self.run(&ctx, t("Stash"), |r| git_ops::stash_push(r, None));
             }
             let pop = idle && self.stashes > 0;
-            if icon_text_button(ui, Icon::PackageExport, "Pop", pop).clicked() && pop {
-                self.run(&ctx, "Pop", |r| git_ops::stash_pop(r, 0));
+            if icon_text_button(ui, Icon::PackageExport, t("Pop"), pop).clicked() && pop {
+                self.run(&ctx, t("Pop"), |r| git_ops::stash_pop(r, 0));
             }
             let pr = branch.is_some();
-            if icon_text_button(ui, Icon::GitPullRequest, "Crear PR", pr).clicked() && pr {
+            if icon_text_button(ui, Icon::GitPullRequest, t("Crear PR"), pr).clicked() && pr {
                 self.open_pr();
             }
             if let Some((label_text, _)) = &self.running {
@@ -836,13 +876,13 @@ impl Actions {
                 label(
                     ui.painter(),
                     title,
-                    format!("{what} falló"),
+                    tf("{what} falló", &[("what", what.as_str())]),
                     medium(12.5),
                     theme().fg,
                 );
                 let id = ui.make_persistent_id("cerrar-error-git");
                 close = icon_button(ui, close_rect, id, Icon::Close)
-                    .on_hover_text("Cerrar")
+                    .on_hover_text(t("Cerrar"))
                     .clicked();
                 egui::ScrollArea::vertical()
                     .max_height(160.0)
@@ -873,20 +913,23 @@ impl Actions {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icon_text_button(ui, Icon::Check, "Continuar", idle).clicked() && idle {
+                        if icon_text_button(ui, Icon::Check, t("Continuar"), idle).clicked() && idle
+                        {
                             self.run(
                                 &ctx,
-                                format!("Continuar el {}", op_name(op).to_lowercase()),
+                                tf("Continuar el {op}", &[("op", &op_name(op).to_lowercase())]),
                                 move |r| git_ops::continue_op(r, op),
                             );
                         }
-                        if icon_text_button(ui, Icon::Close, "Abortar", idle).clicked() && idle {
+                        if icon_text_button(ui, Icon::Close, t("Abortar"), idle).clicked() && idle {
                             let name = op_name(op).to_lowercase();
                             self.dialog = Some(confirm(
-                                format!("Abortar el {name}"),
-                                "Todo vuelve a como estaba antes de empezar: se pierden los \
+                                tf("Abortar el {name}", &[("name", &name)]),
+                                t(
+                                    "Todo vuelve a como estaba antes de empezar: se pierden los \
                                  conflictos que ya resolviste. No se puede deshacer.",
-                                "Abortar",
+                                ),
+                                t("Abortar"),
                                 text(move |r| git_ops::abort(r, op)),
                             ));
                         }
@@ -898,11 +941,17 @@ impl Actions {
                             pos2(rect.min.x + 9.0, rect.center().y),
                             yellow,
                         );
-                        let text = format!(
-                            "{} en curso · {n} {}",
-                            op_name(op),
-                            if n == 1 { "conflicto" } else { "conflictos" }
-                        );
+                        let text = if n == 1 {
+                            tf(
+                                "{op} en curso · {n} conflicto",
+                                &[("op", op_name(op)), ("n", &n.to_string())],
+                            )
+                        } else {
+                            tf(
+                                "{op} en curso · {n} conflictos",
+                                &[("op", op_name(op)), ("n", &n.to_string())],
+                            )
+                        };
                         let rect =
                             egui::Rect::from_min_max(pos2(rect.min.x + 24.0, rect.min.y), rect.max);
                         label(ui.painter(), rect, text, medium(12.5), theme().fg);
@@ -914,11 +963,11 @@ impl Actions {
     /// Prepara un bloque de un diff, o con `reverse` lo quita de lo preparado.
     pub(super) fn apply_hunk(&mut self, ctx: &egui::Context, patch: String, reverse: bool) {
         let what = if reverse {
-            "Quitar bloque"
+            t("Quitar bloque")
         } else {
-            "Preparar bloque"
+            t("Preparar bloque")
         };
-        self.run(ctx, what, move |r| git_ops::apply_hunk(r, &patch, reverse));
+        self.run_quiet(ctx, what, move |r| git_ops::apply_hunk(r, &patch, reverse));
     }
 
     pub(super) fn dialog_open(&self) -> bool {
@@ -944,7 +993,7 @@ impl Actions {
         let mut clicked = None;
 
         if !status.conflicted.is_empty() {
-            section(ui, "En conflicto", status.conflicted.len(), None);
+            section(ui, t("En conflicto"), status.conflicted.len(), None);
             for path in &status.conflicted {
                 let file = FileChange {
                     path: path.clone(),
@@ -958,17 +1007,21 @@ impl Actions {
                 // ensanchar el panel.
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(20.0);
-                    let mine = icon_text_button(ui, Icon::Check, "Usar el mío", idle).clicked();
+                    let mine = icon_text_button(ui, Icon::Check, t("Usar el mío"), idle).clicked();
                     let theirs =
-                        icon_text_button(ui, Icon::GitMerge, "Usar el de ellos", idle).clicked();
+                        icon_text_button(ui, Icon::GitMerge, t("Usar el de ellos"), idle).clicked();
                     if idle && (mine || theirs) {
                         let ours = take_ours(status.in_progress, mine);
                         let path = path.clone();
-                        self.run(&ctx, format!("Resolver {path}"), move |r| {
-                            git_ops::take(r, &path, ours)
-                        });
+                        self.run_quiet(
+                            &ctx,
+                            tf("Resolver {path}", &[("path", path.as_str())]),
+                            move |r| git_ops::take(r, &path, ours),
+                        );
                     }
-                    if icon_text_button(ui, Icon::ExternalLink, "Abrir en editor", true).clicked() {
+                    if icon_text_button(ui, Icon::ExternalLink, t("Abrir en editor"), true)
+                        .clicked()
+                    {
                         links::open(Link::File {
                             path: self.repo.join(path),
                             line: None,
@@ -983,31 +1036,35 @@ impl Actions {
         let all = |files: &[FileChange]| files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
         if section(
             ui,
-            "Sin preparar",
+            t("Sin preparar"),
             status.unstaged.len(),
-            Some((Icon::Plus, "Preparar todo")),
+            Some((Icon::Plus, t("Preparar todo"))),
         ) && idle
         {
             let paths = all(&status.unstaged);
-            self.run(&ctx, "Preparar todo", move |r| git_ops::stage(r, &paths));
+            self.run_quiet(&ctx, t("Preparar todo"), move |r| git_ops::stage(r, &paths));
         }
-        let buttons = [(Icon::Plus, "Preparar"), (Icon::Trash, "Descartar…")];
+        let buttons = [(Icon::Plus, t("Preparar")), (Icon::Trash, t("Descartar…"))];
         for file in &status.unstaged {
             let shown = open == Some((false, file.path.as_str()));
             let (row, button) = file_row(ui, "sin-preparar", file, shown, &buttons, idle);
             self.open_on_double_click(ui, &file.path);
             let paths = vec![file.path.clone()];
             match button {
-                Some(0) => self.run(&ctx, format!("Preparar {}", file.path), move |r| {
-                    git_ops::stage(r, &paths)
-                }),
+                Some(0) => self.run_quiet(
+                    &ctx,
+                    tf("Preparar {path}", &[("path", file.path.as_str())]),
+                    move |r| git_ops::stage(r, &paths),
+                ),
                 Some(_) => {
                     let job = text(move |r| git_ops::discard(r, &paths));
                     self.dialog = Some(confirm(
-                        format!("Descartar {}", file.path),
-                        "Se pierden los cambios sin preparar de este archivo (si es nuevo, se \
+                        tf("Descartar {path}", &[("path", file.path.as_str())]),
+                        t(
+                            "Se pierden los cambios sin preparar de este archivo (si es nuevo, se \
                          borra). No se puede deshacer.",
-                        "Descartar",
+                        ),
+                        t("Descartar"),
                         job,
                     ));
                 }
@@ -1018,24 +1075,26 @@ impl Actions {
         ui.add_space(8.0);
         if section(
             ui,
-            "Preparados",
+            t("Preparados"),
             status.staged.len(),
-            Some((Icon::Close, "Quitar todo")),
+            Some((Icon::Close, t("Quitar todo"))),
         ) && idle
         {
             let paths = all(&status.staged);
-            self.run(&ctx, "Quitar todo", move |r| git_ops::unstage(r, &paths));
+            self.run_quiet(&ctx, t("Quitar todo"), move |r| git_ops::unstage(r, &paths));
         }
         for file in &status.staged {
             let shown = open == Some((true, file.path.as_str()));
-            let buttons = [(Icon::Close, "Quitar")];
+            let buttons = [(Icon::Close, t("Quitar"))];
             let (row, button) = file_row(ui, "preparado", file, shown, &buttons, idle);
             self.open_on_double_click(ui, &file.path);
             if button.is_some() {
                 let paths = vec![file.path.clone()];
-                self.run(&ctx, format!("Quitar {}", file.path), move |r| {
-                    git_ops::unstage(r, &paths)
-                });
+                self.run_quiet(
+                    &ctx,
+                    tf("Quitar {path}", &[("path", file.path.as_str())]),
+                    move |r| git_ops::unstage(r, &paths),
+                );
             } else if row {
                 clicked = Some((true, file.path.clone()));
             }
@@ -1049,7 +1108,7 @@ impl Actions {
             let current = commit_type(&self.summary);
             for (kind, what) in COMMIT_TYPES {
                 if pill(ui, kind, current == Some(kind))
-                    .on_hover_text(what)
+                    .on_hover_text(t(what))
                     .clicked()
                 {
                     self.summary = with_commit_type(&self.summary, kind);
@@ -1060,7 +1119,7 @@ impl Actions {
         let n = self.summary.chars().count();
         ui.horizontal(|ui| {
             let edit = egui::TextEdit::singleline(&mut self.summary)
-                .hint_text("Resumen: qué cambia, en una línea")
+                .hint_text(t("Resumen: qué cambia, en una línea"))
                 // El contador (28) y el espacio entre los dos.
                 .desired_width(
                     (ui.available_width() - 28.0 - ui.spacing().item_spacing.x).max(40.0),
@@ -1076,7 +1135,9 @@ impl Actions {
             );
         });
         let description = egui::TextEdit::multiline(&mut self.description)
-            .hint_text("Descripción: por qué cambia y qué hay que saber para revisarlo")
+            .hint_text(t(
+                "Descripción: por qué cambia y qué hay que saber para revisarlo",
+            ))
             .desired_rows(5)
             .desired_width(f32::INFINITY);
         ui.add(description);
@@ -1084,13 +1145,26 @@ impl Actions {
         if long > 0 {
             ui.horizontal_wrapped(|ui| {
                 let text = match long {
-                    1 => format!("1 línea pasa de {WRAP} caracteres"),
-                    n => format!("{n} líneas pasan de {WRAP} caracteres"),
+                    1 => tf(
+                        "1 línea pasa de {w} caracteres",
+                        &[("w", &WRAP.to_string())],
+                    ),
+                    n => tf(
+                        "{n} líneas pasan de {w} caracteres",
+                        &[("n", &n.to_string()), ("w", &WRAP.to_string())],
+                    ),
                 };
                 ui.label(RichText::new(text).size(11.5).color(theme().ansi[3]));
-                let fix = icon_text_button(ui, Icon::Font, &format!("Ajustar a {WRAP}"), true);
+                let fix = icon_text_button(
+                    ui,
+                    Icon::Font,
+                    &tf("Ajustar a {w}", &[("w", &WRAP.to_string())]),
+                    true,
+                );
                 if fix
-                    .on_hover_text("Corta las líneas largas en palabras, sin juntar las cortas")
+                    .on_hover_text(t(
+                        "Corta las líneas largas en palabras, sin juntar las cortas",
+                    ))
                     .clicked()
                 {
                     self.description = wrap_message(&self.description);
@@ -1098,12 +1172,12 @@ impl Actions {
             });
         }
         let was = self.amend;
-        toggle(ui, "Amend", &mut self.amend).on_hover_text("Cambia el último commit");
+        toggle(ui, t("Amend"), &mut self.amend).on_hover_text(t("Cambia el último commit"));
         if self.amend && !was {
             if idle {
                 self.start(
                     &ctx,
-                    "Leer el último commit",
+                    t("Leer el último commit"),
                     Box::new(|r: &Path| {
                         Done::Message(crate::agents::git(r, &["log", "-1", "--format=%B"]))
                     }),
@@ -1116,8 +1190,9 @@ impl Actions {
             idle && !self.summary.trim().is_empty() && (!status.staged.is_empty() || self.amend);
         let can_push = ready && self.current.is_some();
         ui.horizontal_wrapped(|ui| {
-            let commit = icon_text_button(ui, Icon::GitCommit, "Commit", ready).clicked();
-            let push = icon_text_button(ui, Icon::ArrowBarUp, "Commit y push", can_push).clicked();
+            let commit = icon_text_button(ui, Icon::GitCommit, t("Commit"), ready).clicked();
+            let push =
+                icon_text_button(ui, Icon::ArrowBarUp, t("Commit y push"), can_push).clicked();
             ui.weak(keys!("+Enter"));
             if ready && (commit || enter) {
                 self.commit(&ctx, false);
@@ -1150,7 +1225,11 @@ impl Actions {
         };
         let amend = self.amend;
         let branch = self.current.clone().filter(|_| push);
-        let label = if push { "Commit y push" } else { "Commit" };
+        let label = if push {
+            t("Commit y push")
+        } else {
+            t("Commit")
+        };
         self.start(
             ctx,
             label,
@@ -1170,24 +1249,26 @@ impl Actions {
         let ctx = ui.ctx().clone();
         let idle = self.idle();
         let (id, name) = (id.to_string(), short(id).to_string());
-        if item(ui, Icon::Check, "Checkout…", idle) {
+        if item(ui, Icon::Check, t("Checkout…"), idle) {
             let rev = id.clone();
             self.dialog = Some(confirm(
-                format!("Checkout de {name}"),
-                "HEAD queda suelto (detached): los commits que hagas ahí no quedan en ninguna \
+                tf("Checkout de {name}", &[("name", &name)]),
+                t(
+                    "HEAD queda suelto (detached): los commits que hagas ahí no quedan en ninguna \
                  rama hasta que crees una.",
-                "Checkout",
+                ),
+                t("Checkout"),
                 text(move |r| git_ops::checkout(r, &rev)),
             ));
         }
-        if item(ui, Icon::GitBranch, "Crear rama aquí…", idle) {
+        if item(ui, Icon::GitBranch, t("Crear rama aquí…"), idle) {
             self.dialog = Some(Dialog::Name {
                 kind: NameKind::Branch(id.clone()),
                 value: String::new(),
                 checkout: true,
             });
         }
-        if item(ui, Icon::Tag, "Crear tag aquí…", idle) {
+        if item(ui, Icon::Tag, t("Crear tag aquí…"), idle) {
             self.dialog = Some(Dialog::Name {
                 kind: NameKind::Tag(id.clone()),
                 value: String::new(),
@@ -1195,15 +1276,17 @@ impl Actions {
             });
         }
         ui.separator();
-        if item(ui, Icon::GitCherryPick, "Cherry-pick", idle) {
+        if item(ui, Icon::GitCherryPick, t("Cherry-pick"), idle) {
             let rev = id.clone();
-            self.run(&ctx, format!("Cherry-pick de {name}"), move |r| {
-                git_ops::cherry_pick(r, &rev)
-            });
+            self.run(
+                &ctx,
+                tf("Cherry-pick de {name}", &[("name", &name)]),
+                move |r| git_ops::cherry_pick(r, &rev),
+            );
         }
-        if item(ui, Icon::ArrowBackUp, "Revert", idle) {
+        if item(ui, Icon::ArrowBackUp, t("Revert"), idle) {
             let rev = id.clone();
-            self.run(&ctx, format!("Revert de {name}"), move |r| {
+            self.run(&ctx, tf("Revert de {name}", &[("name", &name)]), move |r| {
                 git_ops::revert(r, &rev)
             });
         }
@@ -1213,7 +1296,10 @@ impl Actions {
             if item(
                 ui,
                 Icon::ArrowBackUp,
-                &format!("Reset {text_mode} de {branch} aquí"),
+                &tf(
+                    "Reset {mode} de {branch} aquí",
+                    &[("mode", text_mode), ("branch", branch.as_str())],
+                ),
                 idle,
             ) {
                 let rev = id.clone();
@@ -1225,20 +1311,28 @@ impl Actions {
         if item(
             ui,
             Icon::AlertTriangle,
-            &format!("Reset hard de {branch} aquí…"),
+            &tf(
+                "Reset hard de {branch} aquí…",
+                &[("branch", branch.as_str())],
+            ),
             idle,
         ) {
             let rev = id.clone();
             self.dialog = Some(confirm(
-                format!("Reset hard de {branch} a {name}"),
-                "Se pierden todos los cambios sin commitear (preparados o no) y los commits de \
+                tf(
+                    "Reset hard de {branch} a {name}",
+                    &[("branch", branch.as_str()), ("name", &name)],
+                ),
+                t(
+                    "Se pierden todos los cambios sin commitear (preparados o no) y los commits de \
                  la rama posteriores a este. No se puede deshacer.",
+                ),
                 "Reset hard",
                 text(move |r| git_ops::reset(r, &rev, ResetMode::Hard)),
             ));
         }
         ui.separator();
-        if item(ui, Icon::Copy, "Copiar hash", true) {
+        if item(ui, Icon::Copy, t("Copiar hash"), true) {
             ctx.copy_text(id);
         }
     }
@@ -1249,9 +1343,11 @@ impl Actions {
     pub(super) fn checkout(&mut self, ctx: &egui::Context, branch: &str) {
         if self.idle() {
             let b = branch.to_string();
-            self.run(ctx, format!("Checkout de {branch}"), move |r| {
-                git_ops::checkout(r, &b)
-            });
+            self.run(
+                ctx,
+                tf("Checkout de {branch}", &[("branch", branch)]),
+                move |r| git_ops::checkout(r, &b),
+            );
         }
     }
 
@@ -1264,56 +1360,72 @@ impl Actions {
                 let current = self.current.as_deref() == Some(name.as_str());
                 let other = idle && !current && self.current.is_some();
                 let into = self.current.clone().unwrap_or_default();
-                if item(ui, Icon::Check, "Checkout", idle && !current) {
+                if item(ui, Icon::Check, t("Checkout"), idle && !current) {
                     self.checkout(&ctx, name);
                 }
-                if item(ui, Icon::GitMerge, &format!("Fusionar en {into}"), other) {
+                if item(
+                    ui,
+                    Icon::GitMerge,
+                    &tf("Fusionar en {into}", &[("into", into.as_str())]),
+                    other,
+                ) {
                     let n = name.clone();
-                    self.run(&ctx, format!("Merge de {name}"), move |r| {
-                        git_ops::merge(r, &n)
-                    });
+                    self.run(
+                        &ctx,
+                        tf("Merge de {name}", &[("name", name.as_str())]),
+                        move |r| git_ops::merge(r, &n),
+                    );
                 }
                 if item(
                     ui,
                     Icon::GitBranch,
-                    &format!("Rebase de {into} sobre {name}"),
+                    &tf(
+                        "Rebase de {into} sobre {name}",
+                        &[("into", into.as_str()), ("name", name.as_str())],
+                    ),
                     other,
                 ) {
                     let n = name.clone();
-                    self.run(&ctx, format!("Rebase sobre {name}"), move |r| {
-                        git_ops::rebase(r, &n)
-                    });
+                    self.run(
+                        &ctx,
+                        tf("Rebase sobre {name}", &[("name", name.as_str())]),
+                        move |r| git_ops::rebase(r, &n),
+                    );
                 }
                 ui.separator();
-                if item(ui, Icon::ArrowBarUp, "Push", idle) {
+                if item(ui, Icon::ArrowBarUp, t("Push"), idle) {
                     let n = name.clone();
-                    self.run(&ctx, format!("Push de {name}"), move |r| {
-                        git_ops::push(r, &n, false)
-                    });
+                    self.run(
+                        &ctx,
+                        tf("Push de {name}", &[("name", name.as_str())]),
+                        move |r| git_ops::push(r, &n, false),
+                    );
                 }
                 let pr = if current {
-                    "Crear PR…"
+                    t("Crear PR…")
                 } else {
-                    "Crear PR (solo de la rama actual)"
+                    t("Crear PR (solo de la rama actual)")
                 };
                 if item(ui, Icon::GitPullRequest, pr, current) {
                     self.open_pr();
                 }
                 ui.separator();
-                if item(ui, Icon::Font, "Renombrar…", idle) {
+                if item(ui, Icon::Font, t("Renombrar…"), idle) {
                     self.dialog = Some(Dialog::Name {
                         kind: NameKind::Rename(name.clone()),
                         value: name.clone(),
                         checkout: false,
                     });
                 }
-                if item(ui, Icon::Trash, "Borrar…", idle && !current) {
+                if item(ui, Icon::Trash, t("Borrar…"), idle && !current) {
                     let n = name.clone();
                     self.dialog = Some(confirm(
-                        format!("Borrar la rama {name}"),
-                        "Se borra la rama local (la del remoto queda). Si está abierta en un \
+                        tf("Borrar la rama {name}", &[("name", name)]),
+                        t(
+                            "Se borra la rama local (la del remoto queda). Si está abierta en un \
                          worktree de un agente sin cambios sin guardar, también se quita.",
-                        "Borrar",
+                        ),
+                        t("Borrar"),
                         Box::new(move |r: &Path| {
                             // ponytail: si después `-d` falla por no fusionada, el worktree ya se fue; la rama queda.
                             let result = crate::agents::free_branch(r, &n)
@@ -1327,30 +1439,34 @@ impl Actions {
                 if item(
                     ui,
                     Icon::GitBranch,
-                    "Crear la rama local que la sigue",
+                    t("Crear la rama local que la sigue"),
                     idle,
                 ) {
                     let n = name.clone();
-                    self.run(&ctx, format!("Seguir {name}"), move |r| {
-                        git_ops::track(r, &n)
-                    });
+                    self.run(
+                        &ctx,
+                        tf("Seguir {name}", &[("name", name.as_str())]),
+                        move |r| git_ops::track(r, &n),
+                    );
                 }
-                if item(ui, Icon::Trash, "Borrar la rama remota…", idle) {
+                if item(ui, Icon::Trash, t("Borrar la rama remota…"), idle) {
                     let n = name.clone();
                     self.dialog = Some(confirm(
-                        format!("Borrar {name} del remoto"),
-                        "Se borra la rama en el servidor, para todos.",
-                        "Borrar",
+                        tf("Borrar {name} del remoto", &[("name", name)]),
+                        t("Se borra la rama en el servidor, para todos."),
+                        t("Borrar"),
                         text(move |r| git_ops::delete_remote_branch(r, &n)),
                     ));
                 }
             }
             Target::Tag(name) => {
-                if item(ui, Icon::Trash, "Borrar tag", idle) {
+                if item(ui, Icon::Trash, t("Borrar tag"), idle) {
                     let n = name.clone();
-                    self.run(&ctx, format!("Borrar el tag {name}"), move |r| {
-                        git_ops::delete_tag(r, &n)
-                    });
+                    self.run(
+                        &ctx,
+                        tf("Borrar el tag {name}", &[("name", name.as_str())]),
+                        move |r| git_ops::delete_tag(r, &n),
+                    );
                 }
             }
             Target::Stash(stash, hash) => {
@@ -1362,26 +1478,26 @@ impl Actions {
                     let hash = hash.clone();
                     move |r: &Path| git_ops::stash_check(r, i, &hash).and_then(|()| op(r, i))
                 };
-                if item(ui, Icon::PackageExport, "Aplicar", idle) {
-                    self.run(&ctx, "Aplicar el stash", on(git_ops::stash_apply));
+                if item(ui, Icon::PackageExport, t("Aplicar"), idle) {
+                    self.run(&ctx, t("Aplicar el stash"), on(git_ops::stash_apply));
                 }
-                if item(ui, Icon::Archive, "Pop", idle) {
-                    self.run(&ctx, "Pop del stash", on(git_ops::stash_pop));
+                if item(ui, Icon::Archive, t("Pop"), idle) {
+                    self.run(&ctx, t("Pop del stash"), on(git_ops::stash_pop));
                 }
-                if item(ui, Icon::Trash, "Borrar…", idle) {
+                if item(ui, Icon::Trash, t("Borrar…"), idle) {
                     self.dialog = Some(confirm(
-                        format!("Borrar stash@{{{i}}}"),
-                        format!(
-                            "Se pierden los cambios guardados en este stash:
-{stash}"
+                        tf("Borrar {stash}", &[("stash", &format!("stash@{{{i}}}"))]),
+                        tf(
+                            "Se pierden los cambios guardados en este stash:\n{stash}",
+                            &[("stash", stash.as_str())],
                         ),
-                        "Borrar",
+                        t("Borrar"),
                         text(on(git_ops::stash_drop)),
                     ));
                 }
             }
             Target::Worktree(path) => {
-                if item(ui, Icon::Terminal, "Abrir una terminal aquí", true) {
+                if item(ui, Icon::Terminal, t("Abrir una terminal aquí"), true) {
                     self.terminal = Some(path.clone());
                 }
             }
@@ -1402,12 +1518,15 @@ impl Actions {
         let (title, subtitle) = match &*dialog {
             Dialog::Confirm { title, .. } => (title.clone(), String::new()),
             Dialog::Name { kind, .. } => match kind {
-                NameKind::Branch(at) => ("Rama nueva".into(), at_text(at)),
-                NameKind::Tag(at) => ("Tag nuevo".into(), at_text(at)),
-                NameKind::Rename(old) => (format!("Renombrar {old}"), String::new()),
+                NameKind::Branch(at) => (t("Rama nueva").into(), at_text(at)),
+                NameKind::Tag(at) => (t("Tag nuevo").into(), at_text(at)),
+                NameKind::Rename(old) => (
+                    tf("Renombrar {old}", &[("old", old.as_str())]),
+                    String::new(),
+                ),
             },
             Dialog::Pr(form) => (
-                format!("Pull request de {}", form.head),
+                tf("Pull request de {head}", &[("head", form.head.as_str())]),
                 format!("{} → {}", form.head, form.base.trim()),
             ),
         };
@@ -1424,7 +1543,7 @@ impl Actions {
             WIDTH,
             overlay::SHEET_TOP,
             |ui| {
-                let top = overlay::header(ui, &title, &subtitle, "Cancelar (Esc)");
+                let top = overlay::header(ui, &title, &subtitle, t("Cancelar (Esc)"));
                 state.close |= top.close;
                 overlay::divider(ui);
                 let id = egui::Id::unique("grafo-dialogo: cuerpo");
@@ -1465,7 +1584,10 @@ struct DialogState<'a> {
 
 /// "En main" (o el commit corto) debajo del título de una rama o un tag nuevos.
 fn at_text(at: &str) -> String {
-    format!("En {}", if at == "HEAD" { "HEAD" } else { short(at) })
+    tf(
+        "En {at}",
+        &[("at", if at == "HEAD" { "HEAD" } else { short(at) })],
+    )
 }
 
 fn dialog_body(ui: &mut egui::Ui, state: &mut DialogState) {
@@ -1477,30 +1599,35 @@ fn dialog_body(ui: &mut egui::Ui, state: &mut DialogState) {
             checkout,
         } => {
             let id = egui::Id::unique("grafo-dialogo: nombre");
-            let edit = egui::TextEdit::singleline(value).hint_text("Nombre");
+            let edit = egui::TextEdit::singleline(value).hint_text(t("Nombre"));
             overlay::field(ui, id, edit).request_focus();
             if let NameKind::Branch(_) = kind {
-                toggle(ui, "Cambiarse a la rama", checkout);
+                toggle(ui, t("Cambiarse a la rama"), checkout);
             }
         }
         Dialog::Pr(form) => {
-            overlay::field_label(ui, "Título");
+            overlay::field_label(ui, t("Título"));
             let id = egui::Id::unique("pr: título");
             overlay::field(ui, id, egui::TextEdit::singleline(&mut form.title));
-            overlay::field_label(ui, "Descripción");
+            overlay::field_label(ui, t("Descripción"));
             let id = egui::Id::unique("pr: descripción");
             let body = egui::TextEdit::multiline(&mut form.body).desired_rows(5);
             overlay::field(ui, id, body);
-            overlay::field_label(ui, "Rama base");
+            overlay::field_label(ui, t("Rama base"));
             let id = egui::Id::unique("pr: base");
             overlay::field(ui, id, egui::TextEdit::singleline(&mut form.base));
-            let push = format!("Subir {} antes de crear el PR", form.head);
-            toggle(ui, &push, &mut form.push)
-                .on_hover_text("GitHub solo puede abrir el PR si la rama está en el remoto");
+            let push = tf(
+                "Subir {head} antes de crear el PR",
+                &[("head", form.head.as_str())],
+            );
+            toggle(ui, &push, &mut form.push).on_hover_text(t(
+                "GitHub solo puede abrir el PR si la rama está en el remoto",
+            ));
             if let Some(link) = &form.link {
-                overlay::field_label(ui, "PR creado");
+                overlay::field_label(ui, t("PR creado"));
                 ui.add(egui::Label::new(RichText::new(link).monospace()).selectable(true));
-                if icon_text_button(ui, Icon::ExternalLink, "Abrir en el navegador", true).clicked()
+                if icon_text_button(ui, Icon::ExternalLink, t("Abrir en el navegador"), true)
+                    .clicked()
                 {
                     links::open(Link::Url(link.clone()));
                 }
@@ -1512,10 +1639,10 @@ fn dialog_body(ui: &mut egui::Ui, state: &mut DialogState) {
                     Some(url) => {
                         overlay::paragraph(
                             ui,
-                            "Puedes abrirlo a mano en GitHub:",
+                            t("Puedes abrirlo a mano en GitHub:"),
                             overlay::dim_text(),
                         );
-                        if icon_text_button(ui, Icon::ExternalLink, "Abrir la comparación", true)
+                        if icon_text_button(ui, Icon::ExternalLink, t("Abrir la comparación"), true)
                             .clicked()
                         {
                             links::open(Link::Url(url.clone()));
@@ -1523,7 +1650,7 @@ fn dialog_body(ui: &mut egui::Ui, state: &mut DialogState) {
                     }
                     None if error.contains("GitHub") => overlay::paragraph(
                         ui,
-                        "origin no es un repo de GitHub: no hay página para abrirlo a mano.",
+                        t("origin no es un repo de GitHub: no hay página para abrirlo a mano."),
                         overlay::dim_text(),
                     ),
                     None => {}
@@ -1543,8 +1670,8 @@ fn dialog_footer(ui: &mut egui::Ui, state: &mut DialogState) {
             ui.horizontal(|ui| {
                 ui.set_height(34.0);
                 let cancel = match &*state.dialog {
-                    Dialog::Pr(form) if form.link.is_some() => "Cerrar",
-                    _ => "Cancelar",
+                    Dialog::Pr(form) if form.link.is_some() => t("Cerrar"),
+                    _ => t("Cancelar"),
                 };
                 if Button::new(cancel, Kind::Ghost).show(ui).clicked() {
                     state.close = true;
@@ -1576,9 +1703,9 @@ fn dialog_action(ui: &mut egui::Ui, state: &mut DialogState, idle: bool) {
             let name = value.trim().to_string();
             let ready = idle && !name.is_empty();
             let ok = if let NameKind::Rename(_) = kind {
-                "Renombrar"
+                t("Renombrar")
             } else {
-                "Crear"
+                t("Crear")
             };
             let enter = ui.input(|i| i.key_pressed(Key::Enter));
             let button = Button::new(ok, Kind::Primary)
@@ -1589,15 +1716,15 @@ fn dialog_action(ui: &mut egui::Ui, state: &mut DialogState, idle: bool) {
                 let checkout = *checkout;
                 state.run = Some(match kind.clone() {
                     NameKind::Branch(at) => (
-                        format!("Crear la rama {name}"),
+                        tf("Crear la rama {name}", &[("name", &name)]),
                         text(move |r| git_ops::create_branch(r, &name, &at, checkout)),
                     ),
                     NameKind::Tag(at) => (
-                        format!("Crear el tag {name}"),
+                        tf("Crear el tag {name}", &[("name", &name)]),
                         text(move |r| git_ops::create_tag(r, &name, &at)),
                     ),
                     NameKind::Rename(old) => (
-                        format!("Renombrar {old}"),
+                        tf("Renombrar {old}", &[("old", old.as_str())]),
                         text(move |r| git_ops::rename_branch(r, &old, &name)),
                     ),
                 });
@@ -1609,7 +1736,7 @@ fn dialog_action(ui: &mut egui::Ui, state: &mut DialogState, idle: bool) {
                 && form.link.is_none()
                 && !form.title.trim().is_empty()
                 && !form.base.trim().is_empty();
-            let create = Button::new("Crear PR", Kind::Primary)
+            let create = Button::new(t("Crear PR"), Kind::Primary)
                 .icon(Icon::GitPullRequest)
                 .enabled(ready)
                 .show(ui);
@@ -1619,10 +1746,16 @@ fn dialog_action(ui: &mut egui::Ui, state: &mut DialogState, idle: bool) {
                 let (base, head) = (form.base.trim().to_string(), form.head.clone());
                 let push = form.push;
                 state.run = Some((
-                    "Crear PR".into(),
+                    t("Crear PR").into(),
                     Box::new(move |r: &Path| {
                         if push && let Err(e) = git_ops::push(r, &head, false) {
-                            return Done::Pr(Err((format!("El push de {head} falló:\n{e}"), None)));
+                            return Done::Pr(Err((
+                                tf(
+                                    "El push de {head} falló:\n{e}",
+                                    &[("head", head.as_str()), ("e", e.as_str())],
+                                ),
+                                None,
+                            )));
                         }
                         Done::Pr(
                             git_ops::create_pr(r, &title, &body, &base)

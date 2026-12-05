@@ -15,6 +15,7 @@ use super::graph_actions::{self, Actions, Target};
 use super::graph_panels::Panels;
 use crate::colors::{mix, readable, theme};
 use crate::git_graph::{self, Branch, Commit, Graph, Refs, Row};
+use crate::i18n::{t, tf};
 use eframe::egui::epaint::PathShape;
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
@@ -337,15 +338,15 @@ fn ago(now: i64, time: i64) -> String {
     const HOUR: i64 = 60 * MIN;
     const DAY: i64 = 24 * HOUR;
     match now.saturating_sub(time) {
-        ..MIN => "ahora".into(), // incluye relojes adelantados
-        s @ ..HOUR => format!("hace {} min", s / MIN),
-        s @ ..DAY => format!("hace {} h", s / HOUR),
-        s if s < 30 * DAY => format!("hace {} d", s / DAY),
+        ..MIN => t("ahora").into(), // incluye relojes adelantados
+        s @ ..HOUR => tf("hace {n} min", &[("n", &(s / MIN).to_string())]),
+        s @ ..DAY => tf("hace {n} h", &[("n", &(s / HOUR).to_string())]),
+        s if s < 30 * DAY => tf("hace {n} d", &[("n", &(s / DAY).to_string())]),
         s if s < 365 * DAY => match s / (30 * DAY) {
-            1 => "hace 1 mes".into(),
-            n => format!("hace {n} meses"),
+            1 => t("hace 1 mes").into(),
+            n => tf("hace {n} meses", &[("n", &n.to_string())]),
         },
-        s => format!("hace {} a", s / (365 * DAY)),
+        s => tf("hace {n} a", &[("n", &(s / (365 * DAY)).to_string())]),
     }
 }
 
@@ -784,7 +785,7 @@ impl GraphView {
             let search = search_field(
                 ui,
                 &mut self.filter,
-                "Buscar por asunto, autor, hash o ref…",
+                t("Buscar por asunto, autor, hash o ref…"),
                 width,
             );
             // Enter salta a la siguiente coincidencia; con Shift, a la anterior.
@@ -794,11 +795,11 @@ impl GraphView {
                 self.jump(back);
             }
             ui.add_space(8.0);
-            toggle(ui, "Remotas", &mut self.show_remotes);
-            toggle(ui, "Tags", &mut self.show_tags);
+            toggle(ui, t("Remotas"), &mut self.show_remotes);
+            toggle(ui, t("Tags"), &mut self.show_tags);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let refresh =
-                    icon_text_button(ui, Icon::Refresh, "Refrescar", !busy).clicked() && !busy;
+                    icon_text_button(ui, Icon::Refresh, t("Refrescar"), !busy).clicked() && !busy;
                 if busy {
                     ui.spinner();
                 }
@@ -813,43 +814,46 @@ impl GraphView {
     /// y del grafo (doble clic en el del grafo: el ancho justo para todos los carriles).
     fn header(&mut self, ui: &mut egui::Ui, cols: &Columns) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER), Sense::hover());
-        let t = theme();
+        let th = theme();
         let font = medium(10.5);
         let column = |x: Rangef| Rect::from_x_y_ranges(x, rect.y_range());
         let refs = Rangef::new(cols.refs.min + 8.0, cols.refs.max - 6.0);
         label(
             ui.painter(),
             column(refs),
-            "RAMA / TAG",
+            t("RAMA / TAG"),
             font.clone(),
-            t.muted(),
+            th.muted(),
         );
         let graph = Rangef::new(cols.graph.min + PAD, cols.graph.max);
         label(
             ui.painter(),
             column(graph),
-            "GRAFO",
+            t("GRAFO"),
             font.clone(),
-            t.muted(),
+            th.muted(),
         );
         label(
             ui.painter(),
             column(cols.message),
-            "MENSAJE",
+            t("MENSAJE"),
             font.clone(),
-            t.muted(),
+            th.muted(),
         );
         if let Some(date) = cols.date {
             ui.painter().text(
                 pos2(date.max, rect.center().y),
                 Align2::RIGHT_CENTER,
-                "FECHA",
+                t("FECHA"),
                 font,
-                t.muted(),
+                th.muted(),
             );
         }
-        ui.painter()
-            .hline(rect.x_range(), rect.max.y - 0.5, Stroke::new(1.0, t.line()));
+        ui.painter().hline(
+            rect.x_range(),
+            rect.max.y - 0.5,
+            Stroke::new(1.0, th.line()),
+        );
 
         let need = graph_need(self.graph.lanes);
         for (k, x) in [cols.refs.max, cols.graph.max].into_iter().enumerate() {
@@ -869,9 +873,9 @@ impl GraphView {
                 self.graph_w = (cols.graph.span() + delta).clamp(GRAPH_MIN, GRAPH_MAX);
             }
             let (color, inset) = if active {
-                (t.accent(), 3.0)
+                (th.accent(), 3.0)
             } else {
-                (t.line(), 6.0)
+                (th.line(), 6.0)
             };
             let y = Rangef::new(rect.min.y + inset, rect.max.y - inset);
             ui.painter().vline(x, y, Stroke::new(1.0, color));
@@ -925,7 +929,7 @@ impl GraphView {
     fn list(&mut self, ui: &mut egui::Ui, more: bool, actions: &mut Actions) -> ListClicks {
         let mut clicks = ListClicks::default();
         if self.graph.commits.is_empty() {
-            ui.weak("No hay commits que mostrar.");
+            ui.weak(t("No hay commits que mostrar."));
             return clicks;
         }
         // Filtrar atenúa las filas que no coinciden en vez de ocultarlas: el grafo sigue
@@ -966,7 +970,8 @@ impl GraphView {
                             let layout = egui::Layout::top_down(egui::Align::Center);
                             ui.allocate_ui_with_layout(size, layout, |ui| {
                                 clicks.more =
-                                    icon_text_button(ui, Icon::Plus, "Cargar más", true).clicked();
+                                    icon_text_button(ui, Icon::Plus, t("Cargar más"), true)
+                                        .clicked();
                             });
                         }
                         Some(i) => {
@@ -1001,10 +1006,11 @@ impl GraphView {
         painter.circle_filled(pos2(x, y), NODE - 1.0, fill);
         dashed_circle(&painter, pos2(x, y), NODE - 1.0, Stroke::new(1.5, color));
         let n = self.wip;
-        let text = format!(
-            "// WIP · {n} {}",
-            if n == 1 { "archivo" } else { "archivos" }
-        );
+        let text = if n == 1 {
+            tf("// WIP · {n} archivo", &[("n", &n.to_string())])
+        } else {
+            tf("// WIP · {n} archivos", &[("n", &n.to_string())])
+        };
         let message = Rect::from_x_y_ranges(cols.message, rect.y_range());
         label(
             ui.painter(),
@@ -1014,7 +1020,9 @@ impl GraphView {
             theme().secondary(),
         );
         response
-            .on_hover_text("Cambios sin commitear: clic para prepararlos y commitear")
+            .on_hover_text(t(
+                "Cambios sin commitear: clic para prepararlos y commitear",
+            ))
             .clicked()
     }
 
@@ -1054,8 +1062,8 @@ impl GraphView {
         response.context_menu(|ui| {
             for (tip, name) in self.foldable(i) {
                 let text = match name {
-                    Some(name) => format!("Plegar {name}"),
-                    None => "Plegar la rama fusionada".into(),
+                    Some(name) => tf("Plegar {name}", &[("name", &name)]),
+                    None => t("Plegar la rama fusionada").into(),
                 };
                 if graph_actions::item(ui, Icon::ChevronRight, &text, true) {
                     toggled = Some(tip);
@@ -1220,11 +1228,11 @@ impl GraphView {
         node(&graph, center, commit, color, selected, with_initials);
 
         // El mensaje (el de un merge, más apagado: dice poco) y la fecha.
-        let t = theme();
+        let th = theme();
         let subject = if commit.parents.len() > 1 {
-            t.secondary()
+            th.secondary()
         } else {
-            t.fg
+            th.fg
         };
         let font = FontId::proportional(13.0);
         let message = column(cols.message);
@@ -1242,7 +1250,7 @@ impl GraphView {
             let badge_font = FontId::proportional(11.5);
             let badge_text = format!("#{n}");
             let badge_w = painter
-                .layout_no_wrap(badge_text.clone(), badge_font.clone(), t.accent())
+                .layout_no_wrap(badge_text.clone(), badge_font.clone(), th.accent())
                 .size()
                 .x
                 + 10.0;
@@ -1257,9 +1265,9 @@ impl GraphView {
                 let id = ui.make_persistent_id(("pr", i));
                 let response = ui.interact(badge.intersect(clip), id, Sense::click());
                 let fill = if response.hovered() {
-                    t.accent().gamma_multiply(0.30)
+                    th.accent().gamma_multiply(0.30)
                 } else {
-                    t.accent().gamma_multiply(0.16)
+                    th.accent().gamma_multiply(0.16)
                 };
                 painter.rect_filled(badge, 9.0, fill);
                 painter.text(
@@ -1267,14 +1275,17 @@ impl GraphView {
                     Align2::CENTER_CENTER,
                     badge_text,
                     badge_font,
-                    t.accent(),
+                    th.accent(),
                 );
                 if response.clicked() {
                     crate::links::open(crate::links::Link::Url(url.clone()));
                 }
                 let _ = response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!("Abrir el PR #{n}\n{url}"));
+                    .on_hover_text(tf(
+                        "Abrir el PR #{n}\n{url}",
+                        &[("n", &n.to_string()), ("url", url.as_str())],
+                    ));
             }
         }
         label(&painter, text_rect, text, font, subject);
@@ -1284,7 +1295,7 @@ impl GraphView {
                 Align2::RIGHT_CENTER,
                 ago(now, commit.time),
                 FontId::proportional(12.0),
-                t.muted(),
+                th.muted(),
             );
         }
 
@@ -1459,7 +1470,7 @@ impl GraphTab {
         let result = self.loading.as_ref().and_then(|rx| match rx.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err("la carga se interrumpió".into())),
+            Err(TryRecvError::Disconnected) => Some(Err(t("la carga se interrumpió").into())),
         });
         if let Some(result) = result {
             self.loading = None;
@@ -1549,9 +1560,9 @@ impl GraphTab {
     /// La segunda línea de su fila en la barra lateral.
     pub(super) fn detail(&self) -> String {
         match (&self.view, &self.error) {
-            (_, Some(_)) => "No se pudo leer".into(),
-            (None, None) => "Cargando…".into(),
-            (Some(view), None) => format!("{} commits", view.all.len()),
+            (_, Some(_)) => t("No se pudo leer").into(),
+            (None, None) => t("Cargando…").into(),
+            (Some(view), None) => tf("{n} commits", &[("n", &view.all.len().to_string())]),
         }
     }
 
@@ -1561,7 +1572,7 @@ impl GraphTab {
         if let Some(e) = &self.error {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                format!("No pude leer el grafo: {e}"),
+                tf("No pude leer el grafo: {e}", &[("e", e.as_str())]),
             );
         }
         let Some(view) = &mut self.view else {
