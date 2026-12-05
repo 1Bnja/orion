@@ -1202,15 +1202,19 @@ impl Orion {
         if self.cleaning.is_some() {
             return;
         }
+        // Un worktree a medio crear todavía no está en ninguna pestaña (lo pone `finish_worktrees`)
+        // y, recién creado, parece vacío e integrado: se borraría con el agente por entrar.
+        if self.creating_worktrees() {
+            return self.show_toast(t(
+                "Hay worktrees creándose: limpia cuando terminen de arrancar los agentes",
+            ));
+        }
         let mut repos: Vec<PathBuf> = self.saved.iter().map(|s| s.dir.clone()).collect();
         repos.extend(self.tabs.iter().filter_map(|t| t.repo.clone()));
         repos.sort();
         repos.dedup();
-        let in_use: Vec<String> = self
-            .tabs
-            .iter()
-            .filter_map(|t| t.worktree.as_deref())
-            .map(same_path_key)
+        let in_use: Vec<String> = (self.worktrees_in_use().iter())
+            .map(|p| same_path_key(p))
             .collect();
         // En su hilo: son varios git por worktree y borrar carpetas; con muchos, la ventana se congelaba.
         let (tx, rx) = mpsc::channel();
@@ -1244,6 +1248,20 @@ impl Orion {
         });
         self.cleaning = Some(rx);
         self.show_toast(t("Limpiando worktrees…"));
+    }
+
+    /// Los worktrees donde una pestaña tiene una shell: ni «Limpiar worktrees» ni el Grafo los borran.
+    fn worktrees_in_use(&self) -> Vec<PathBuf> {
+        self.tabs
+            .iter()
+            .filter_map(|t| t.worktree.clone())
+            .collect()
+    }
+
+    /// Si hay un worktree creándose en un hilo, que todavía no es de ninguna pestaña: el de un
+    /// agente que se abrió con worktree, o el de una subtarea del orquestador que arranca.
+    fn creating_worktrees(&self) -> bool {
+        !self.worktree_jobs.is_empty() || self.orchestrate.starting()
     }
 
     /// Pone al día `AGENTS.md` en el repo de la pestaña `i`: la estructura entre los marcadores y
@@ -2601,6 +2619,7 @@ impl eframe::App for Orion {
         let mut terminals = Vec::new();
         let mut open_plan = None;
         let plans = self.plan_branches();
+        let in_use = self.worktrees_in_use();
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             match &mut tab.content {
                 Content::Graph(graph) => {
@@ -2610,6 +2629,7 @@ impl eframe::App for Orion {
                     let key = same_path_key(graph.repo());
                     let mine = plans.iter().find(|(repo, _)| *repo == key);
                     graph.set_plan_branches(mine.map(|(_, b)| b.clone()).unwrap_or_default());
+                    graph.set_in_use(in_use.clone());
                 }
                 Content::FileGraph(fg) => {
                     fg.poll(ctx, i == self.active);

@@ -1568,6 +1568,15 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "Hay worktrees creándose: limpia cuando terminen de arrancar los agentes",
+        [
+            "Worktrees are being created: clean up once the agents have started",
+            "Há worktrees sendo criados: limpe quando os agentes terminarem de iniciar",
+            "Des worktrees sont en cours de création : nettoyez quand les agents auront démarré",
+            "Worktrees werden gerade erstellt: räume auf, wenn die Agenten gestartet sind",
+        ],
+    ),
+    (
         "Limpiando worktrees…",
         [
             "Cleaning up worktrees…",

@@ -433,6 +433,11 @@ pub(super) struct Orchestrators {
 }
 
 impl Orchestrators {
+    /// Si algún plan está armando el worktree de una subtarea (todavía sin pestaña).
+    pub(super) fn starting(&self) -> bool {
+        self.list.iter().any(|o| o.starting.is_some())
+    }
+
     /// Las preferencias de cada repo y los planes que quedaron sin terminar la última vez, cada
     /// uno en pausa.
     pub(super) fn restore() -> Self {

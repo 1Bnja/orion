@@ -153,10 +153,20 @@ pub(crate) fn orion_worktrees(repo: &Path) -> Vec<(PathBuf, String)> {
 
 /// Si `branch` está abierta en un worktree de Orion, lo quita para que git deje borrar la rama.
 /// Sin `--force`: con cambios sin guardar falla y no toca nada. Los worktrees ajenos no se tocan.
-pub(crate) fn free_branch(repo: &Path, branch: &str) -> Result<(), String> {
+/// Tampoco los que están en `in_use` (una pestaña tiene una shell adentro): da error. Y si
+/// `branch -d` no va a pasar (la rama no está fusionada), no lo quita: git falla igual al borrar
+/// la rama y el worktree sigue ahí.
+pub(crate) fn free_branch(repo: &Path, branch: &str, in_use: &[PathBuf]) -> Result<(), String> {
     let Some((path, _)) = orion_worktrees(repo).into_iter().find(|(_, b)| b == branch) else {
         return Ok(());
     };
+    let key = crate::paths::key(&path);
+    if in_use.iter().any(|p| crate::paths::key(p) == key) {
+        return Err(t("una pestaña de Orion tiene abierto su worktree").into());
+    }
+    if !crate::git_ops::deletable(repo, branch) {
+        return Ok(());
+    }
     // Con `status.showUntrackedFiles=no`, git borraría los archivos sin seguimiento sin avisar.
     let target = path.to_string_lossy();
     let args = [
@@ -387,8 +397,8 @@ pub(crate) struct Merged {
 /// la principal (vista desde otra rama, `main` también figura como integrada) y las que están en un
 /// worktree con cambios, en el checkout principal o en un worktree que no es de Orion. Tampoco las
 /// de un worktree donde nunca se commiteó: es un agente recién lanzado.
-/// ponytail: no sabe qué worktrees tienen una pestaña abierta; con las rutas en uso (que tiene
-/// `app`) se podría excluir también al agente que ya commiteó, se fusionó y sigue ahí.
+/// No sabe qué worktrees tienen una pestaña abierta: esos los saca el Grafo (`Actions::deletable`),
+/// que recibe las rutas en uso de `app`.
 /// Lo común (rama actual, principal, ramas, las ya fusionadas por ancestro y el árbol de HEAD) se
 /// pide una vez y a la vez; después cada rama se mira en su hilo, de a 8: un `git` cuesta mucho
 /// más en arrancar que en responder.
@@ -768,10 +778,13 @@ no-existe
     fn free_branch_removes_a_clean_worktree_but_not_a_dirty_one() {
         let (base, repo, wt) = repo_with_agent("free-branch");
         std::fs::write(wt.join("nuevo.txt"), "sin guardar\n").unwrap();
-        assert!(free_branch(&repo, "orion/a-1").is_err());
+        assert!(free_branch(&repo, "orion/a-1", &[]).is_err());
         assert!(wt.join("nuevo.txt").exists());
         std::fs::remove_file(wt.join("nuevo.txt")).unwrap();
-        free_branch(&repo, "orion/a-1").unwrap();
+        // Con una pestaña adentro no se toca, aunque esté limpio.
+        assert!(free_branch(&repo, "orion/a-1", std::slice::from_ref(&wt)).is_err());
+        assert!(wt.exists());
+        free_branch(&repo, "orion/a-1", &[]).unwrap();
         assert!(!wt.exists());
         git(&repo, &["branch", "-d", "orion/a-1"]).unwrap();
         let _ = std::fs::remove_dir_all(&base);
@@ -859,6 +872,17 @@ no-existe
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[test]
+    fn free_branch_keeps_the_worktree_of_an_unmerged_branch() {
+        let (base, repo, wt) = repo_with_agent("free-sin-fusionar");
+        commit_file(
+            &wt, "b.txt", "hola
+",
+        );
+        free_branch(&repo, "orion/a-1", &[]).unwrap();
+        assert!(wt.join("b.txt").exists());
+        assert!(git(&repo, &["branch", "-d", "orion/a-1"]).is_err());
+        assert!(wt.exists());
     #[test]
     fn discard_removes_worktree_and_branch() {
         let (base, repo, wt) = repo_with_agent("discard");
