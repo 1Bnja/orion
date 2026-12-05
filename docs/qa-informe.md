@@ -64,6 +64,7 @@ visible o comportamiento engañoso en un flujo normal; **baja** = borde, cosmét
   no tocar el worktree; excluir los worktrees con pestaña abierta (como en H1).
 
 #### H4. «Fusionar en …» no avisa que los cambios sin commitear del worktree se quedan afuera — media
+- **Ya estaba arreglado**: `merge_branch` (`worktree.rs`) se niega con cambios sin commitear o sin commits propios, y `merge_tab` lo muestra en el aviso.
 - `src/app.rs:1380-1398` (`merge_tab`), `src/agents.rs:688` (`merge_branch`).
 - `merge_branch` solo exige limpio el checkout principal. Si el agente dejó cambios sin commit,
   se fusionan solo los commits y el aviso dice «orion/x-1 fusionada en main». Con cero commits, el
