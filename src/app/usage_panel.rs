@@ -3,6 +3,7 @@
 use super::chrome::{Icon, RADIUS, icon_image, inset_scrollbar, medium};
 use crate::colors::theme;
 use crate::config::{LimitTool, Price};
+use crate::i18n::{t, tf};
 use crate::usage::{
     self, LimitLevel, LimitProgress, Tally, Tokens, Totals, count, dollars, token_amount,
 };
@@ -164,7 +165,7 @@ fn overview(
             let models = tool_models(Some(today), tool);
             if models.clone().next().is_some() {
                 let amounts = amounts(&usage::totals(models, prices));
-                if detail_row(ui, tool.title(), &amounts, "Ver modelos") {
+                if detail_row(ui, tool.title(), &amounts, t("Ver modelos")) {
                     selected = Some(tool);
                 }
             }
@@ -220,7 +221,7 @@ fn tool_page(
     prices: &[Price],
     tool: LimitTool,
 ) -> Option<Page> {
-    let back = back_button(ui, "Consumo de hoy").then_some(Page::Summary);
+    let back = back_button(ui, t("Consumo de hoy")).then_some(Page::Summary);
     ui.add_space(6.0);
     ui.label(RichText::new(tool.title()).font(medium(17.0)));
 
@@ -228,7 +229,7 @@ fn tool_page(
     if models.clone().next().is_none() {
         ui.colored_label(
             theme().secondary(),
-            "Todavía no hay consumo registrado hoy.",
+            t("Todavía no hay consumo registrado hoy."),
         );
         return back;
     }
@@ -241,15 +242,15 @@ fn tool_page(
         section_heading(ui, "Modelos");
         ui.colored_label(
             theme().secondary(),
-            "Selecciona un modelo para ver su consumo.",
+            t("Selecciona un modelo para ver su consumo."),
         );
         let mut rows: Vec<_> = models
             .map(|(name, tokens)| (name, usage::totals(std::iter::once((name, tokens)), prices)))
             .collect();
         rows.sort_by(|a, b| b.1.tokens.cmp(&a.1.tokens).then_with(|| a.0.cmp(b.0)));
         let has_prices = rows.iter().any(|(_, totals)| totals.usd.is_some());
-        let cost_heading = if has_prices { "Costo (USD)" } else { "" };
-        table_header(ui, ["Modelo", "Tokens", cost_heading]);
+        let cost_heading = if has_prices { t("Costo (USD)") } else { "" };
+        table_header(ui, [t("Modelo"), t("Tokens"), cost_heading]);
         let mut next = None;
         for (name, totals) in &rows {
             let quantity = token_amount(totals.tokens);
@@ -257,12 +258,19 @@ fn tool_page(
             let spoken_cost = if totals.usd.is_some() {
                 cost.as_str()
             } else {
-                "Sin precio"
+                t("Sin precio")
             };
             if data_row(
                 ui,
                 [name, &quantity, if has_prices { &cost } else { "" }],
-                &format!("Ver consumo de {name}. {quantity} tokens. {spoken_cost}"),
+                &tf(
+                    "Ver consumo de {nombre}. {cantidad} tokens. {costo}",
+                    &[
+                        ("nombre", *name),
+                        ("cantidad", &quantity),
+                        ("costo", spoken_cost),
+                    ],
+                ),
                 RowKind::Model,
             ) {
                 next = Some(Page::Model(tool, (*name).to_owned()));
@@ -273,9 +281,9 @@ fn tool_page(
             ui.colored_label(
                 theme().secondary(),
                 if has_prices {
-                    "— indica que el modelo no tiene un precio disponible."
+                    t("— indica que el modelo no tiene un precio disponible.")
                 } else {
-                    "El costo de estos modelos no está disponible."
+                    t("El costo de estos modelos no está disponible.")
                 },
             );
         }
@@ -311,21 +319,28 @@ fn model_page(
                 metric(ui, "Costo estimado", &cost);
             }
             section_heading(ui, "Desglose de tokens");
-            table_header(ui, ["Categoría", "Tokens", "% del total"]);
+            table_header(ui, [t("Categoría"), t("Tokens"), t("% del total")]);
             for (caption, value) in usage::token_details(tokens) {
                 let quantity = token_amount(value);
                 let share = token_share(value, totals.tokens);
                 data_row(
                     ui,
                     [caption, &quantity, &share],
-                    &format!("{caption}. {quantity} tokens. {share} del total."),
+                    &tf(
+                        "{parte}. {cantidad} tokens. {porcion} del total.",
+                        &[
+                            ("parte", caption),
+                            ("cantidad", &quantity),
+                            ("porcion", &share),
+                        ],
+                    ),
                     RowKind::Metric,
                 );
             }
         } else {
             ui.colored_label(
                 theme().secondary(),
-                "Este modelo no tiene consumo registrado hoy.",
+                t("Este modelo no tiene consumo registrado hoy."),
             );
         }
     });
@@ -481,12 +496,12 @@ fn data_row(
 }
 
 fn panel_title(ui: &mut egui::Ui) {
-    ui.label(RichText::new("Consumo de hoy").font(medium(17.0)));
+    ui.label(RichText::new(t("Consumo de hoy")).font(medium(17.0)));
 }
 
 fn configure_button(ui: &mut egui::Ui) -> bool {
     ui.add(
-        egui::Button::image_and_text(icon_image(ui, Icon::Gear), "Configurar topes")
+        egui::Button::image_and_text(icon_image(ui, Icon::Gear), t("Configurar topes"))
             .min_size(vec2(0.0, 27.0))
             .stroke(egui::Stroke::new(1.0, theme().frame_line())),
     )
@@ -498,9 +513,9 @@ fn summary(ui: &mut egui::Ui, today: Option<&Tally>, prices: &[Price]) {
         ui.colored_label(
             theme().secondary(),
             if today.is_some() {
-                "Todavía no hay consumo registrado hoy."
+                t("Todavía no hay consumo registrado hoy.")
             } else {
-                "Leyendo el consumo de hoy…"
+                t("Leyendo el consumo de hoy…")
             },
         );
         return;
@@ -533,27 +548,27 @@ fn summary(ui: &mut egui::Ui, today: Option<&Tally>, prices: &[Price]) {
         ui.add_space(2.0);
         ui.colored_label(
             theme().secondary(),
-            "El costo solo incluye los modelos con precio.",
+            t("El costo solo incluye los modelos con precio."),
         );
     }
 }
 
-fn metric(ui: &mut egui::Ui, caption: &str, value: &str) {
-    ui.colored_label(theme().secondary(), caption);
+fn metric(ui: &mut egui::Ui, caption: &'static str, value: &str) {
+    ui.colored_label(theme().secondary(), t(caption));
     ui.label(RichText::new(value).font(medium(21.0)));
 }
 
-fn section_heading(ui: &mut egui::Ui, title: &str) {
+fn section_heading(ui: &mut egui::Ui, title: &'static str) {
     ui.add_space(5.0);
     ui.separator();
     ui.add_space(4.0);
-    ui.label(RichText::new(title).font(medium(13.0)));
+    ui.label(RichText::new(t(title)).font(medium(13.0)));
     ui.add_space(2.0);
 }
 
 fn cost_text(totals: &Totals) -> String {
     totals.usd.map_or_else(
-        || "Sin precio".into(),
+        || t("Sin precio").into(),
         |cost| {
             let prefix = if totals.missing_prices { "≥ " } else { "" };
             format!("{prefix}{}", dollars(cost))
@@ -564,8 +579,8 @@ fn cost_text(totals: &Totals) -> String {
 fn budget(ui: &mut egui::Ui, limit: &LimitProgress) {
     let (color, status) = match limit.level() {
         LimitLevel::Below => (theme().accent(), ""),
-        LimitLevel::Warning => (theme().ansi[3], "Cerca del tope"),
-        LimitLevel::Reached => (theme().ansi[1], "Tope alcanzado"),
+        LimitLevel::Warning => (theme().ansi[3], t("Cerca del tope")),
+        LimitLevel::Reached => (theme().ansi[1], t("Tope alcanzado")),
     };
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(limit.label()).font(medium(12.0)));
@@ -651,7 +666,14 @@ fn detail_row(ui: &mut egui::Ui, title: &str, subtitle: &str, action: &str) -> b
         egui::WidgetInfo::labeled(
             egui::Role::Button,
             true,
-            format!("{} de {}. {subtitle}", action.text(), title.text()),
+            tf(
+                "{accion} de {titulo}. {subtitulo}",
+                &[
+                    ("accion", action.text()),
+                    ("titulo", title.text()),
+                    ("subtitulo", subtitle),
+                ],
+            ),
         )
     });
     let painter = ui.painter();

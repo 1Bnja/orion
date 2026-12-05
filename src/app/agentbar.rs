@@ -15,6 +15,7 @@
 use super::chrome::{self, Icon, LOGO_SPACE, draw_icon_size, draw_logo, elapsed, label, medium};
 use super::session::AgentStatus;
 use crate::colors::{surface, theme};
+use crate::i18n::{t, tf};
 use crate::logo::Logo;
 use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, pos2, vec2};
 use std::time::Duration;
@@ -70,9 +71,9 @@ impl Place {
     fn hint(&self) -> &'static str {
         match self {
             Place::Parent(_) => {
-                "La carpeta de siempre, no un worktree: lo que pase acá toca tu copia de trabajo"
+                t("La carpeta de siempre, no un worktree: lo que pase acá toca tu copia de trabajo")
             }
-            Place::Worktree(_) => "Un worktree aparte, en su propia rama: el repo no se toca",
+            Place::Worktree(_) => t("Un worktree aparte, en su propia rama: el repo no se toca"),
         }
     }
 }
@@ -139,16 +140,17 @@ pub(super) fn first_line_y(rect: Rect) -> f32 {
 /// que cuando se cierra.
 pub(super) fn status_label(status: AgentStatus, activity: Option<Activity>) -> (String, Color32) {
     match (status, activity) {
-        (_, Some(Activity::Working)) => ("Trabajando".into(), theme().accent()),
-        (_, Some(Activity::Asking)) => ("Te espera".into(), theme().ansi[3]),
-        (_, Some(Activity::Answered)) => ("Terminó".into(), theme().ansi[2]),
-        (AgentStatus::Done(Some(code)), None) if code != 0 => {
-            (format!("Falló (código {code})"), theme().ansi[1])
-        }
-        (AgentStatus::Done(_), None) => ("Terminó".into(), theme().ansi[2]),
+        (_, Some(Activity::Working)) => (t("Trabajando").into(), theme().accent()),
+        (_, Some(Activity::Asking)) => (t("Te espera").into(), theme().ansi[3]),
+        (_, Some(Activity::Answered)) => (t("Terminó").into(), theme().ansi[2]),
+        (AgentStatus::Done(Some(code)), None) if code != 0 => (
+            tf("Falló (código {codigo})", &[("codigo", &code.to_string())]),
+            theme().ansi[1],
+        ),
+        (AgentStatus::Done(_), None) => (t("Terminó").into(), theme().ansi[2]),
         // Abierto pero sin su panel a mano (no debería pasar): no se inventa más.
         (AgentStatus::Starting | AgentStatus::Running, None) => {
-            ("En marcha".into(), theme().muted())
+            (t("En marcha").into(), theme().muted())
         }
     }
 }
@@ -216,7 +218,7 @@ pub(super) fn draw(ui: &egui::Ui, rect: Rect, band: &Band, radius: f32, pane: u6
         draw_logo(ui, logo, pos2(x, mid), edge);
         x += LOGO_SPACE;
     }
-    let name = band.agent.as_deref().unwrap_or("Terminal");
+    let name = band.agent.as_deref().unwrap_or(t("Terminal"));
     let line = Rect::from_x_y_ranges(x..=end, mid - 10.0..=mid + 10.0);
     x += label(painter, line, name, medium(13.0), theme().fg) + GAP;
 
