@@ -1377,6 +1377,10 @@ pub(super) struct GraphTab {
     view: Option<GraphView>,
     /// Una carga en camino.
     loading: Option<Receiver<Result<Loaded, String>>>,
+    /// Las ramas fusionadas en camino: van aparte para no demorar el grafo.
+    merging: Option<Receiver<Vec<crate::agents::Merged>>>,
+    /// Hubo una carga mientras se calculaban: al terminar, se vuelven a calcular.
+    merging_stale: bool,
     /// La última carga falló (se sigue mostrando el grafo anterior, si había).
     error: Option<String>,
     /// Era la pestaña activa en el frame anterior (para recargar cuando vuelve a serlo).
@@ -1412,6 +1416,8 @@ impl GraphTab {
             repo,
             view: None,
             loading: None,
+            merging: None,
+            merging_stale: false,
             error: None,
             shown: false,
             limit: LIMIT,
@@ -1435,6 +1441,18 @@ impl GraphTab {
             ctx.request_repaint(); // para que `poll` lo vea aunque nada más pase
         });
         self.loading = Some(rx);
+    }
+
+    /// Calcula en un hilo las ramas ya fusionadas. Va aparte de `reload` porque cuesta segundos
+    /// con muchos worktrees y el grafo no lo necesita.
+    fn merge(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        let (repo, ctx) = (self.repo.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::agents::merged_branches(&repo));
+            ctx.request_repaint();
+        });
+        self.merging = Some(rx);
     }
 
     /// Como `reload`, pero descarta la carga en camino (leía otra rama u otro límite).
@@ -1494,6 +1512,22 @@ impl GraphTab {
                     }
                 }
                 Err(e) => self.error = Some(e),
+            }
+            // Tras cada carga; si ya hay un cálculo en camino, se repite cuando termine.
+            self.merging_stale = self.merging.is_some();
+            if self.merging.is_none() {
+                self.merge(ctx);
+            }
+        }
+        match self.merging.as_ref().map(|rx| rx.try_recv()) {
+            None | Some(Err(TryRecvError::Empty)) => {}
+            Some(Err(TryRecvError::Disconnected)) => self.merging = None,
+            Some(Ok(merged)) => {
+                self.merging = None;
+                self.actions.set_merged(merged);
+                if std::mem::take(&mut self.merging_stale) {
+                    self.merge(ctx);
+                }
             }
         }
 
