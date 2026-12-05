@@ -10,6 +10,7 @@ use crate::fonts::FontChoice;
 use crate::fonts::add_font;
 use crate::fonts::apply_font;
 use crate::fonts::font_choices;
+use crate::i18n::{t as tr, tf};
 use eframe::egui;
 use std::path::Path;
 
@@ -119,16 +120,16 @@ pub(crate) fn theme_preview(ui: &mut egui::Ui, settings: &Settings) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (color, tip) in [
-                (t.bg, "Fondo"),
-                (t.fg, "Texto"),
-                (t.selection, "Selección"),
-                (t.accent(), "Acento"),
+                (t.bg, tr("Fondo")),
+                (t.fg, tr("Texto")),
+                (t.selection, tr("Selección")),
+                (t.accent(), tr("Acento")),
             ] {
                 swatch(ui, color, tip);
             }
             ui.add_space(2.0);
             for (i, &color) in t.ansi.iter().enumerate().take(8) {
-                swatch(ui, color, &format!("ANSI {i}"));
+                swatch(ui, color, &tf("ANSI {n}", &[("n", &i.to_string())]));
             }
         });
     });
@@ -138,10 +139,10 @@ pub(crate) fn theme_preview(ui: &mut egui::Ui, settings: &Settings) {
 pub(crate) fn save_as_theme(settings: &mut Settings, name: &str) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Ponle un nombre al tema".into());
+        return Err(tr("Ponle un nombre al tema").into());
     }
     if THEMES.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
-        return Err("Ese nombre ya es un tema incluido".into());
+        return Err(tr("Ese nombre ya es un tema incluido").into());
     }
     let resolved = preview_theme(settings);
     let saved = SavedTheme::from_resolved(name.into(), &resolved);
@@ -184,7 +185,10 @@ impl Orion {
     pub(crate) fn change_settings(&mut self, ctx: &egui::Context, new: Settings) {
         self.apply_settings(ctx, new);
         if let Err(e) = self.save_config(&self.settings.clone()) {
-            self.show_toast(format!("No guardé la configuración: {e}"));
+            self.show_toast(tf(
+                "No guardé la configuración: {error}",
+                &[("error", &e.to_string())],
+            ));
         }
     }
 
@@ -192,8 +196,9 @@ impl Orion {
     /// (agentes, ejecutores, precios) y quedarían los valores por defecto.
     pub(crate) fn save_config(&self, settings: &Settings) -> Result<(), String> {
         if let Some(e) = &self.config_error {
-            return Err(format!(
-                "config.toml tiene un error ({e}); arréglalo y se vuelve a leer solo"
+            return Err(tf(
+                "config.toml tiene un error ({error}); arréglalo y se vuelve a leer solo",
+                &[("error", &e.to_string())],
             ));
         }
         save_settings(settings).map_err(|e| e.to_string())
@@ -216,13 +221,13 @@ impl Orion {
         crate::i18n::apply_language(new.language.as_deref());
         let backdrop_changed = new.backdrop != self.settings.backdrop;
         if new.renderer != self.settings.renderer {
-            self.show_toast("Reinicia Orion para usar el motor gráfico nuevo");
+            self.show_toast(tr("Reinicia Orion para usar el motor gráfico nuevo"));
         }
         let look_changed = theme_changed || backdrop_changed;
         self.settings = new;
         let wanted = find_backdrop(&self.settings.backdrop).unwrap_or(Backdrop::None);
         if backdrop_changed && crate::renderer::shown_backdrop(wanted) != wanted {
-            self.show_toast("Reinicia Orion para ver ese fondo");
+            self.show_toast(tr("Reinicia Orion para ver ese fondo"));
         }
         if look_changed {
             self.apply_window_look();
@@ -292,10 +297,10 @@ pub(crate) fn color_row(ui: &mut egui::Ui, key: &str, value: &mut Option<String>
 
     if ui
         .add_enabled_ui(value.is_some(), |ui| {
-            ui.add_sized(egui::vec2(56.0, 22.0), egui::Button::new("Tema"))
+            ui.add_sized(egui::vec2(56.0, 22.0), egui::Button::new(tr("Tema")))
         })
         .inner
-        .on_hover_text("Volver al color del tema")
+        .on_hover_text(tr("Volver al color del tema"))
         .clicked()
     {
         *value = None;
@@ -323,14 +328,14 @@ pub(crate) fn color_table<'a>(
 /// Nombre visible de una clave de [colors].
 fn color_label(key: &str) -> String {
     match key {
-        "fg" => "Texto".into(),
-        "bg" => "Fondo".into(),
-        "selection" => "Selección".into(),
-        "sidebar" => "Barra lateral".into(),
-        "accent" => "Acento".into(),
-        "line" => "Separadores".into(),
-        "hover" => "Resaltado".into(),
-        _ => format!("ANSI {}", key.trim_start_matches("ansi")),
+        "fg" => tr("Texto").into(),
+        "bg" => tr("Fondo").into(),
+        "selection" => tr("Selección").into(),
+        "sidebar" => tr("Barra lateral").into(),
+        "accent" => tr("Acento").into(),
+        "line" => tr("Separadores").into(),
+        "hover" => tr("Resaltado").into(),
+        _ => tf("ANSI {n}", &[("n", key.trim_start_matches("ansi"))]),
     }
 }
 

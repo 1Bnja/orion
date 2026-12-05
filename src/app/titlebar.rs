@@ -9,6 +9,7 @@
 use super::chrome::{Icon, icon_button, medium, paint_icon};
 use super::{Action, Content, MAC, Orion};
 use crate::colors::{surface, theme};
+use crate::i18n::t;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, ViewportCommand, vec2};
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
@@ -142,9 +143,17 @@ impl Orion {
                 let left = bar.min.x + if MAC { LIGHTS_WIDTH + 4.0 } else { 8.0 };
                 let toggle = Rect::from_min_size(Pos2::new(left, mid - BUTTON.y / 2.0), BUTTON);
                 let tip = if self.sidebar_hidden {
-                    keys!("Mostrar la barra lateral   ", "+B", "")
+                    format!(
+                        "{}{}",
+                        t("Mostrar la barra lateral"),
+                        keys!("   ", "+B", "")
+                    )
                 } else {
-                    keys!("Ocultar la barra lateral   ", "+B", "")
+                    format!(
+                        "{}{}",
+                        t("Ocultar la barra lateral"),
+                        keys!("   ", "+B", "")
+                    )
                 };
                 let button = icon_button(ui, toggle, ui.scope_id().with("lateral"), Icon::Sidebar);
                 if button.on_hover_text(tip).clicked() {
@@ -155,7 +164,7 @@ impl Orion {
                 // La paleta no va: es un atajo, y lo que no está acá se busca ahí.
                 let mut buttons = vec![(
                     Icon::Plus,
-                    keys!("Nueva pestaña   ", "+Shift+T", ""),
+                    format!("{}{}", t("Nueva pestaña"), keys!("   ", "+Shift+T", "")),
                     Action::NewTab(None),
                 )];
                 // Dividir solo tiene sentido con una terminal enfocada y lugar en la vista.
@@ -168,14 +177,15 @@ impl Orion {
                 {
                     buttons.push((
                         Icon::Split,
-                        "Dividir: a la derecha o hacia abajo, según el espacio\n\
-                         Clic derecho para elegir el lado",
+                        t("Dividir: a la derecha o hacia abajo, según el espacio\n\
+                           Clic derecho para elegir el lado")
+                        .to_string(),
                         Action::SplitAuto,
                     ));
                 }
                 buttons.push((
                     Icon::Gear,
-                    keys!("Configuración   ", "+,", ""),
+                    format!("{}{}", t("Configuración"), keys!("   ", "+,", "")),
                     Action::OpenSettings,
                 ));
                 let right = bar.max.x - if MAC { 8.0 } else { 3.0 * WINDOW_BUTTON + 6.0 };
@@ -183,13 +193,27 @@ impl Orion {
                 let mut x = buttons_left;
                 for (icon, tip, act) in buttons {
                     let rect = Rect::from_min_size(Pos2::new(x, mid - BUTTON.y / 2.0), BUTTON);
-                    let button = icon_button(ui, rect, ui.scope_id().with(tip), icon);
+                    let button = icon_button(ui, rect, ui.scope_id().with(&tip), icon);
                     // Clic derecho en Dividir: elegir el lado.
                     if matches!(act, Action::SplitAuto) {
                         button.context_menu(|ui| {
                             for (text, right) in [
-                                (keys!("Dividir a la derecha   ", "+Shift+D", ""), true),
-                                (keys!("Dividir hacia abajo   ", "+Shift+E", ""), false),
+                                (
+                                    format!(
+                                        "{}{}",
+                                        t("Dividir a la derecha"),
+                                        keys!("   ", "+Shift+D", "")
+                                    ),
+                                    true,
+                                ),
+                                (
+                                    format!(
+                                        "{}{}",
+                                        t("Dividir hacia abajo"),
+                                        keys!("   ", "+Shift+E", "")
+                                    ),
+                                    false,
+                                ),
                             ] {
                                 if ui.button(text).clicked() {
                                     action = Some(Action::Split(right));
@@ -371,7 +395,11 @@ fn windows_buttons(ui: &egui::Ui, bar: Rect, maximized: bool) {
             egui::StrokeKind::Inside,
         );
     }
-    let tip = if maximized { "Restaurar" } else { "Maximizar" };
+    let tip = if maximized {
+        t("Restaurar")
+    } else {
+        t("Maximizar")
+    };
     if maximize.on_hover_text(tip).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }

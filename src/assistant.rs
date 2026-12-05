@@ -16,6 +16,7 @@
 //!
 //! Todo corre en un hilo aparte que avisa por un canal; la sesión lo mira en cada frame.
 
+use crate::i18n::{t, tf};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::process::Stdio;
@@ -115,10 +116,10 @@ impl AssistantSettings {
     /// Lo que falta para poder preguntar, o None si está listo.
     pub(crate) fn missing(&self) -> Option<&'static str> {
         if self.model.trim().is_empty() {
-            return Some("Elige un modelo");
+            return Some(t("Elige un modelo"));
         }
         if self.provider == Protocol::OpenAi && self.base_url.trim().is_empty() {
-            return Some("Falta la URL de la API");
+            return Some(t("Falta la URL de la API"));
         }
         None
     }
@@ -283,7 +284,10 @@ fn api_key(settings: &AssistantSettings) -> Result<Option<String>, String> {
         .or_else(|| login_shell_var(name));
     match found {
         Some(key) => Ok(Some(key.trim().to_string())),
-        None => Err(format!("Falta la variable de entorno {name}")),
+        None => Err(tf(
+            "Falta la variable de entorno {variable}",
+            &[("variable", name)],
+        )),
     }
 }
 
@@ -358,20 +362,28 @@ fn chat(settings: &AssistantSettings, messages: Value) -> Result<String, String>
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("No pude ejecutar curl: {e}"))?;
+        .map_err(|e| {
+            tf(
+                "No pude ejecutar curl: {error}",
+                &[("error", &e.to_string())],
+            )
+        })?;
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(config.as_bytes())
-            .map_err(|e| format!("No pude hablar con curl: {e}"))?;
+        stdin.write_all(config.as_bytes()).map_err(|e| {
+            tf(
+                "No pude hablar con curl: {error}",
+                &[("error", &e.to_string())],
+            )
+        })?;
     }
     let out = child
         .wait_with_output()
-        .map_err(|e| format!("curl falló: {e}"))?;
+        .map_err(|e| tf("curl falló: {error}", &[("error", &e.to_string())]))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let Some((body, status)) = stdout.rsplit_once(STATUS_MARK) else {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(match err.trim() {
-            "" => "No hubo respuesta".into(),
+            "" => t("No hubo respuesta").into(),
             e => connection_error(settings, e),
         });
     };
@@ -380,22 +392,27 @@ fn chat(settings: &AssistantSettings, messages: Value) -> Result<String, String>
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(connection_error(settings, err.trim()));
     }
-    let json: Value =
-        serde_json::from_str(body).map_err(|_| format!("Respuesta inesperada (HTTP {status})"))?;
+    let json: Value = serde_json::from_str(body).map_err(|_| {
+        tf(
+            "Respuesta inesperada (HTTP {estado})",
+            &[("estado", &status.to_string())],
+        )
+    })?;
     if !(200..300).contains(&status) {
-        return Err(api_error(&json).unwrap_or_else(|| format!("Error HTTP {status}")));
+        return Err(api_error(&json)
+            .unwrap_or_else(|| tf("Error HTTP {estado}", &[("estado", &status.to_string())])));
     }
-    reply_text(settings.provider, &json).ok_or_else(|| "La respuesta no trae texto".into())
+    reply_text(settings.provider, &json).ok_or_else(|| t("La respuesta no trae texto").into())
 }
 
 /// Un error de conexión, dicho de forma útil (sin Ollama en marcha es lo más común).
 fn connection_error(settings: &AssistantSettings, curl_error: &str) -> String {
     if settings.provider == Protocol::Ollama && !settings.is_remote() {
-        "Ollama no responde: ¿está en marcha? (ollama serve)".into()
+        t("Ollama no responde: ¿está en marcha? (ollama serve)").into()
     } else {
         // curl: (6) Could not resolve host: … → sin el prefijo.
         let text = curl_error.split_once(") ").map_or(curl_error, |(_, t)| t);
-        format!("Sin conexión: {text}")
+        tf("Sin conexión: {detalle}", &[("detalle", text)])
     }
 }
 
@@ -549,7 +566,7 @@ pub(crate) fn suggest(
     std::thread::spawn(move || {
         let messages = messages(&failure, settings.max_output_lines);
         let result = chat(&settings, messages).and_then(|text| {
-            parse_suggestion(&text).ok_or_else(|| "El modelo no devolvió una sugerencia".into())
+            parse_suggestion(&text).ok_or_else(|| t("El modelo no devolvió una sugerencia").into())
         });
         // Si la sesión ya no espera esta respuesta (otro comando, se cerró), nadie la recibe.
         let _ = tx.send(result);
@@ -566,7 +583,7 @@ pub(crate) fn test(
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let messages = json!([{"role": "user", "content": "Responde solo con: {\"ok\": true}"}]);
-        let result = chat(&settings, messages).map(|_| "Responde bien".to_string());
+        let result = chat(&settings, messages).map(|_| t("Responde bien").to_string());
         let _ = tx.send(result);
         done();
     });

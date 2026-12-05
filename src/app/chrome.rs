@@ -3,6 +3,7 @@
 
 use crate::colors::theme;
 use crate::fonts::medium_family;
+use crate::i18n::tf;
 use crate::logo::Logo;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{self, Color32, FontId, Painter, Pos2, Rect, Sense, TextureHandle, pos2, vec2};
@@ -565,10 +566,13 @@ pub(super) fn shimmer_job(
 pub(super) fn elapsed(d: std::time::Duration) -> String {
     let secs = d.as_secs();
     match (secs / 3600, secs / 60 % 60) {
-        (0, 0) => format!("{secs} s"),
-        (0, m) => format!("{m} min"),
-        (h, 0) => format!("{h} h"),
-        (h, m) => format!("{h} h {m} min"),
+        (0, 0) => tf("{n} s", &[("n", &secs.to_string())]),
+        (0, m) => tf("{n} min", &[("n", &m.to_string())]),
+        (h, 0) => tf("{n} h", &[("n", &h.to_string())]),
+        (h, m) => tf(
+            "{h} h {m} min",
+            &[("h", &h.to_string()), ("m", &m.to_string())],
+        ),
     }
 }
 

@@ -6,6 +6,7 @@ use super::chrome::{Icon, draw_icon_size, draw_logo, medium};
 use super::overlay::{self, dim_text, faint_text, mix, tint};
 use super::{Action, Content, Orion};
 use crate::colors::theme;
+use crate::i18n::{t, tf};
 use crate::logo::Logo;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{self, Color32, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
@@ -32,20 +33,20 @@ impl Page {
     fn name(self) -> &'static str {
         match self {
             Page::Root => "",
-            Page::Themes => "Tema",
-            Page::Backdrops => "Fondo",
-            Page::Shells => "Shell",
-            Page::Project => "En el proyecto",
+            Page::Themes => t("Tema"),
+            Page::Backdrops => t("Fondo"),
+            Page::Shells => t("Shell"),
+            Page::Project => t("En el proyecto"),
         }
     }
 
     fn hint(self) -> &'static str {
         match self {
-            Page::Root => "Busca una acción, pestaña, agente o tema…",
-            Page::Themes => "Busca un tema…",
-            Page::Backdrops => "Busca un fondo…",
-            Page::Shells => "Abrir una pestaña con…",
-            Page::Project => "Qué abrir en este proyecto…",
+            Page::Root => t("Busca una acción, pestaña, agente o tema…"),
+            Page::Themes => t("Busca un tema…"),
+            Page::Backdrops => t("Busca un fondo…"),
+            Page::Shells => t("Abrir una pestaña con…"),
+            Page::Project => t("Qué abrir en este proyecto…"),
         }
     }
 }
@@ -65,13 +66,13 @@ enum Group {
 impl Group {
     fn name(self) -> &'static str {
         match self {
-            Group::Start => "Empezar",
-            Group::Tabs => "Pestañas",
-            Group::Agents => "Agentes",
-            Group::Projects => "Proyectos",
-            Group::View => "Paneles y vista",
-            Group::Appearance => "Apariencia",
-            Group::System => "Sistema",
+            Group::Start => t("Empezar"),
+            Group::Tabs => t("Pestañas"),
+            Group::Agents => t("Agentes"),
+            Group::Projects => t("Proyectos"),
+            Group::View => t("Paneles y vista"),
+            Group::Appearance => t("Apariencia"),
+            Group::System => t("Sistema"),
         }
     }
 }
@@ -291,7 +292,7 @@ fn visible(commands: &[Command], p: &Palette) -> Vec<Item> {
         let hits = ranked(&names, &p.query);
         let mut items = Vec::with_capacity(hits.len() + 1);
         if !hits.is_empty() {
-            items.push(Item::Header("Resultados"));
+            items.push(Item::Header(t("Resultados")));
         }
         items.extend(hits.into_iter().map(|j| Item::Row(pool[j])));
         return items;
@@ -303,7 +304,7 @@ fn visible(commands: &[Command], p: &Palette) -> Vec<Item> {
             .filter_map(|name| commands.iter().position(|c| &c.name == name))
             .collect();
         if !recent.is_empty() {
-            items.push(Item::Header("Recientes"));
+            items.push(Item::Header(t("Recientes")));
             items.extend(recent.into_iter().map(Item::Row));
         }
     }
@@ -452,31 +453,31 @@ impl Orion {
             Command::run(
                 Start,
                 Icon::Plus,
-                "Nueva pestaña",
-                "Una terminal nueva",
+                t("Nueva pestaña"),
+                t("Una terminal nueva"),
                 Action::NewTab(None),
             )
             .keys(keys!("+Shift+T")),
             Command::run(
                 Start,
                 Icon::Folder,
-                "Nuevo proyecto…",
-                "Elige un repo y los agentes que lo trabajan",
+                t("Nuevo proyecto…"),
+                t("Elige un repo y los agentes que lo trabajan"),
                 Action::NewProject,
             )
             .keys(keys!("+Shift+O")),
             Command::run(
                 Start,
                 Icon::Sitemap,
-                "Orquestar tarea con agentes…",
-                "Divide una tarea y reparte cada parte a un agente",
+                t("Orquestar tarea con agentes…"),
+                t("Divide una tarea y reparte cada parte a un agente"),
                 Action::Orchestrate,
             ),
             Command::new(
                 Start,
                 Icon::Terminal,
-                "Nueva pestaña con otra shell…",
-                "PowerShell, cmd, WSL…",
+                t("Nueva pestaña con otra shell…"),
+                t("PowerShell, cmd, WSL…"),
                 Kind::Open(Page::Shells),
             ),
         ];
@@ -487,7 +488,7 @@ impl Orion {
                 Command::run(
                     Start,
                     Icon::Terminal,
-                    format!("Nueva pestaña: {shell}"),
+                    tf("Nueva pestaña: {nombre}", &[("nombre", shell)]),
                     "",
                     Action::NewTab(Some(i)),
                 )
@@ -525,30 +526,36 @@ impl Orion {
             Command::run(
                 Tabs,
                 Icon::ChevronRight,
-                "Siguiente pestaña",
+                t("Siguiente pestaña"),
                 "",
                 Action::SelectTab(if no_tab { 0 } else { self.tab_step(1) }),
             )
             .keys("Ctrl+Tab")
-            .disabled_if(one_tab, if no_tab { NO_TAB } else { ONE_TAB }),
+            .disabled_if(one_tab, t(if no_tab { NO_TAB } else { ONE_TAB })),
             Command::run(
                 Tabs,
                 Icon::ArrowBackUp,
-                "Pestaña anterior",
+                t("Pestaña anterior"),
                 "",
                 Action::SelectTab(if no_tab { 0 } else { self.tab_step(-1) }),
             )
             .keys("Ctrl+Shift+Tab")
-            .disabled_if(one_tab, if no_tab { NO_TAB } else { ONE_TAB }),
-            Command::run(Tabs, Icon::Close, "Cerrar pestaña", "", Action::CloseTab(a))
-                .disabled_if(no_tab, NO_TAB),
+            .disabled_if(one_tab, t(if no_tab { NO_TAB } else { ONE_TAB })),
+            Command::run(
+                Tabs,
+                Icon::Close,
+                t("Cerrar pestaña"),
+                "",
+                Action::CloseTab(a),
+            )
+            .disabled_if(no_tab, t(NO_TAB)),
         ]);
 
         list.push(Command::run(
             Agents,
             Icon::Plus,
-            "Agregar agente…",
-            "Configura agentes y modelos locales",
+            t("Agregar agente…"),
+            t("Configura agentes y modelos locales"),
             Action::AddAgent,
         ));
         for i in self.providers() {
@@ -556,7 +563,7 @@ impl Orion {
             list.push(Command::run(
                 Agents,
                 Icon::Palette,
-                format!("Agente: {}", provider.name),
+                tf("Agente: {nombre}", &[("nombre", provider.name)]),
                 provider.about,
                 Action::Provider(i),
             ));
@@ -565,7 +572,7 @@ impl Orion {
             list.push(Command::run(
                 Agents,
                 Icon::Palette,
-                format!("Agente: {}", agent.name),
+                tf("Agente: {nombre}", &[("nombre", &agent.name)]),
                 &agent.command,
                 Action::Agent(i),
             ));
@@ -584,30 +591,33 @@ impl Orion {
             list.push(Command::new(
                 Projects,
                 Icon::Plus,
-                format!("Abrir en {project}…"),
-                "Un agente o una terminal en este repo",
+                tf("Abrir en {proyecto}…", &[("proyecto", &project)]),
+                t("Un agente o una terminal en este repo"),
                 Kind::Open(Page::Project),
             ));
             list.push(Command::run(
                 Projects,
                 Icon::GitBranch,
-                "Ver grafo de ramas",
-                "Ramas y commits del repo",
+                t("Ver grafo de ramas"),
+                t("Ramas y commits del repo"),
                 Action::Graph(a),
             ));
             list.push(Command::run(
                 Projects,
                 Icon::Folder,
-                "Ver mapa de archivos",
-                "Nodos y vínculos entre archivos de la carpeta",
+                t("Ver mapa de archivos"),
+                t("Nodos y vínculos entre archivos de la carpeta"),
                 Action::FileGraph(a),
             ));
             let map = crate::project_map::find(repo).unwrap_or(crate::project_map::NAMES[0]);
-            let detail = format!("{map}: la estructura al día para todos los agentes");
+            let detail = tf(
+                "{mapa}: la estructura al día para todos los agentes",
+                &[("mapa", map)],
+            );
             list.push(Command::run(
                 Projects,
                 Icon::FilePlus,
-                "Actualizar el mapa del proyecto",
+                t("Actualizar el mapa del proyecto"),
                 &detail,
                 Action::UpdateMap(a),
             ));
@@ -615,11 +625,11 @@ impl Orion {
                 Command::run(
                     Projects,
                     Icon::Terminal,
-                    format!("Terminal en {project}"),
-                    "Sin agente",
+                    tf("Terminal en {proyecto}", &[("proyecto", &project)]),
+                    t("Sin agente"),
                     Action::TerminalIn(a),
                 )
-                .inside(Page::Project, "Terminal sola"),
+                .inside(Page::Project, t("Terminal sola")),
             );
             for choice in self.agent_choices() {
                 let name = choice.name(&self.settings).to_string();
@@ -627,29 +637,41 @@ impl Orion {
                     Command::run(
                         Projects,
                         Icon::GitBranch,
-                        format!("{name} en {project} (rama nueva)"),
-                        "En su propio worktree",
+                        tf(
+                            "{agente} en {proyecto} (rama nueva)",
+                            &[("agente", &name), ("proyecto", &project)],
+                        ),
+                        t("En su propio worktree"),
                         Action::InProject(a, choice, true),
                     )
-                    .inside(Page::Project, format!("{name} · rama nueva")),
+                    .inside(
+                        Page::Project,
+                        tf("{agente} · rama nueva", &[("agente", &name)]),
+                    ),
                 );
                 list.push(
                     Command::run(
                         Projects,
                         Icon::Folder,
-                        format!("{name} en {project} (carpeta del repo)"),
-                        "Comparte la carpeta del repo",
+                        tf(
+                            "{agente} en {proyecto} (carpeta del repo)",
+                            &[("agente", &name), ("proyecto", &project)],
+                        ),
+                        t("Comparte la carpeta del repo"),
                         Action::InProject(a, choice, false),
                     )
-                    .inside(Page::Project, format!("{name} · carpeta del repo")),
+                    .inside(
+                        Page::Project,
+                        tf("{agente} · carpeta del repo", &[("agente", &name)]),
+                    ),
                 );
             }
         } else if has_folder {
             list.push(Command::run(
                 Projects,
                 Icon::Folder,
-                "Ver mapa de archivos",
-                "Nodos y vínculos entre archivos de la carpeta",
+                t("Ver mapa de archivos"),
+                t("Nodos y vínculos entre archivos de la carpeta"),
                 Action::FileGraph(a),
             ));
         }
@@ -659,7 +681,10 @@ impl Orion {
                 list.push(Command::run(
                     Projects,
                     Icon::Folder,
-                    format!("Abrir proyecto: {}", super::folder_name(&saved.dir)),
+                    tf(
+                        "Abrir proyecto: {proyecto}",
+                        &[("proyecto", &super::folder_name(&saved.dir))],
+                    ),
                     &saved.agent,
                     Action::OpenSaved(i),
                 ));
@@ -668,8 +693,8 @@ impl Orion {
         list.push(Command::run(
             Projects,
             Icon::Trash,
-            "Limpiar worktrees de Orion",
-            "Borra los que ninguna pestaña usa y no tienen cambios",
+            t("Limpiar worktrees de Orion"),
+            t("Borra los que ninguna pestaña usa y no tienen cambios"),
             Action::CleanWorktrees,
         ));
 
@@ -677,40 +702,40 @@ impl Orion {
             Command::run(
                 View,
                 Icon::Split,
-                "Dividir a la derecha",
+                t("Dividir a la derecha"),
                 "",
                 Action::Split(true),
             )
             .keys(keys!("+Shift+D"))
-            .disabled_if(no_tab, NO_TAB)
-            .disabled_if(self.view_full(), "Caben hasta 4 paneles"),
+            .disabled_if(no_tab, t(NO_TAB))
+            .disabled_if(self.view_full(), t("Caben hasta 4 paneles")),
             Command::run(
                 View,
                 Icon::ArrowBarToDown,
-                "Dividir hacia abajo",
+                t("Dividir hacia abajo"),
                 "",
                 Action::Split(false),
             )
             .keys(keys!("+Shift+E"))
-            .disabled_if(no_tab, NO_TAB)
-            .disabled_if(self.view_full(), "Caben hasta 4 paneles"),
+            .disabled_if(no_tab, t(NO_TAB))
+            .disabled_if(self.view_full(), t("Caben hasta 4 paneles")),
             Command::run(
                 View,
                 Icon::Close,
-                "Quitar de la vista",
-                "La terminal sigue abierta en la barra lateral",
+                t("Quitar de la vista"),
+                t("La terminal sigue abierta en la barra lateral"),
                 Action::ClosePane,
             )
             .keys(keys!("+Shift+W"))
-            .disabled_if(!split_view, "Solo se ve una pestaña"),
+            .disabled_if(!split_view, t("Solo se ve una pestaña")),
             Command::run(
                 View,
                 Icon::Sidebar,
-                "Barra lateral",
+                t("Barra lateral"),
                 if self.sidebar_hidden {
-                    "Mostrarla"
+                    t("Mostrarla")
                 } else {
-                    "Ocultarla"
+                    t("Ocultarla")
                 },
                 Action::ToggleSidebar,
             )
@@ -721,28 +746,28 @@ impl Orion {
             Command::new(
                 Appearance,
                 Icon::Theme,
-                "Cambiar tema…",
+                t("Cambiar tema…"),
                 theme().name,
                 Kind::Open(Page::Themes),
             ),
             Command::new(
                 Appearance,
                 Icon::Colors,
-                "Cambiar fondo…",
+                t("Cambiar fondo…"),
                 &self.settings.backdrop,
                 Kind::Open(Page::Backdrops),
             ),
             Command::run(
                 Appearance,
                 Icon::Font,
-                "Agrandar letra",
+                t("Agrandar letra"),
                 "",
                 Action::FontSize(1.0),
             ),
             Command::run(
                 Appearance,
                 Icon::Font,
-                "Achicar letra",
+                t("Achicar letra"),
                 "",
                 Action::FontSize(-1.0),
             ),
@@ -751,7 +776,7 @@ impl Orion {
             let mut command = Command::run(
                 Appearance,
                 Icon::Colors,
-                format!("Fondo: {name}"),
+                tf("Fondo: {nombre}", &[("nombre", name)]),
                 "",
                 Action::Backdrop(i),
             )
@@ -759,17 +784,21 @@ impl Orion {
             command.current = name.eq_ignore_ascii_case(&self.settings.backdrop);
             list.push(command);
         }
-        for (i, t) in crate::colors::THEMES.iter().enumerate() {
+        for (i, def) in crate::colors::THEMES.iter().enumerate() {
             let mut command = Command::run(
                 Appearance,
                 Icon::Theme,
-                format!("Tema: {}", t.name),
-                if t.is_light() { "Claro" } else { "Oscuro" },
+                tf("Tema: {nombre}", &[("nombre", def.name)]),
+                if def.is_light() {
+                    t("Claro")
+                } else {
+                    t("Oscuro")
+                },
                 Action::Theme(i),
             )
-            .inside(Page::Themes, t.name);
-            command.current = t.name.eq_ignore_ascii_case(&self.settings.theme);
-            command.swatches = Some([t.bg, t.ansi[1], t.ansi[2], t.ansi[4]]);
+            .inside(Page::Themes, def.name);
+            command.current = def.name.eq_ignore_ascii_case(&self.settings.theme);
+            command.swatches = Some([def.bg, def.ansi[1], def.ansi[2], def.ansi[4]]);
             list.push(command);
         }
 
@@ -777,23 +806,26 @@ impl Orion {
             Command::run(
                 System,
                 Icon::Gear,
-                "Configuración",
-                "Temas, fuentes, shell y más",
+                t("Configuración"),
+                t("Temas, fuentes, shell y más"),
                 Action::OpenSettings,
             )
             .keys(keys!("+,")),
             Command::run(
                 System,
                 Icon::Advanced,
-                "Mostrar rendimiento",
-                "Milisegundos por frame",
+                t("Mostrar rendimiento"),
+                t("Milisegundos por frame"),
                 Action::TogglePerf,
             ),
             Command::run(
                 System,
                 Icon::Refresh,
-                "Buscar actualizaciones",
-                &format!("Tienes la {}", crate::update::CURRENT),
+                t("Buscar actualizaciones"),
+                &tf(
+                    "Tienes la {version}",
+                    &[("version", crate::update::CURRENT)],
+                ),
                 Action::CheckUpdates,
             ),
         ]);
@@ -943,7 +975,7 @@ fn search_header(ui: &mut egui::Ui, p: &mut Palette, open: bool) {
         ui.painter().galley(pos, galley, theme().fg);
         let back = back
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Volver (Esc o Retroceso)");
+            .on_hover_text(t("Volver (Esc o Retroceso)"));
         if back.clicked() {
             p.go(Page::Root);
         }
@@ -1002,7 +1034,7 @@ fn filter_bar(ui: &mut egui::Ui, p: &mut Palette) {
     );
     bar.spacing_mut().item_spacing.x = 6.0;
     for (i, (name, _)) in FILTERS.iter().enumerate() {
-        if overlay::chip(&mut bar, name, p.filter == i, true, false).clicked() {
+        if overlay::chip(&mut bar, t(name), p.filter == i, true, false).clicked() {
             (p.filter, p.selected, p.jump) = (i, 0, true);
         }
     }
@@ -1042,14 +1074,17 @@ fn list(
         overlay::centered(
             child.painter(),
             center - vec2(0.0, 10.0),
-            &format!("Sin resultados para «{}»", p.query.trim()),
+            &tf(
+                "Sin resultados para «{busqueda}»",
+                &[("busqueda", p.query.trim())],
+            ),
             medium(14.0),
             theme().fg,
         );
         overlay::centered(
             child.painter(),
             center + vec2(0.0, 14.0),
-            "Prueba con otra palabra o cambia el filtro con Tab",
+            t("Prueba con otra palabra o cambia el filtro con Tab"),
             FontId::proportional(12.0),
             faint_text(),
         );
@@ -1161,16 +1196,16 @@ fn list(
 fn footer(ui: &mut egui::Ui, page: Page, selected: Option<&Command>) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
     let action = match selected {
-        Some(c) if c.disabled.is_some() => "No disponible",
-        Some(c) if matches!(c.kind, Kind::Open(_)) => "Entrar",
-        _ => "Ejecutar",
+        Some(c) if c.disabled.is_some() => t("No disponible"),
+        Some(c) if matches!(c.kind, Kind::Open(_)) => t("Entrar"),
+        _ => t("Ejecutar"),
     };
-    let mut hints = vec![("↑+↓", "Navegar"), ("Enter", action)];
+    let mut hints = vec![("↑+↓", t("Navegar")), ("Enter", action)];
     if page == Page::Root {
-        hints.push(("Tab", "Filtrar"));
-        hints.push(("Esc", "Cerrar"));
+        hints.push(("Tab", t("Filtrar")));
+        hints.push(("Esc", t("Cerrar")));
     } else {
-        hints.push(("Esc", "Volver"));
+        hints.push(("Esc", t("Volver")));
     }
     let mut x = rect.min.x + 14.0;
     for (keys, text) in hints {

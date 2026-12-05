@@ -14,6 +14,7 @@ use super::chrome::medium;
 use super::session::Session;
 use crate::assistant::{AssistantSettings, Failure, Suggestion};
 use crate::colors::theme;
+use crate::i18n::{t, tf};
 use crate::input::paste_bytes;
 use crate::pty::SHELLS;
 use alacritty_terminal::term::TermMode;
@@ -110,10 +111,10 @@ impl Session {
         match self.assist {
             Assist::Failed(index) => self.assist = Assist::Wanted(index),
             Assist::Idle if !self.assist_on => {
-                self.toast = Some("Activa el asistente en Configuración → Asistente".into())
+                self.toast = Some(t("Activa el asistente en Configuración → Asistente").into())
             }
             Assist::Idle => {
-                self.toast = Some("El último comando no falló: no hay error que revisar".into())
+                self.toast = Some(t("El último comando no falló: no hay error que revisar").into())
             }
             // Ya está preguntando o mostrando la respuesta.
             Assist::Wanted(_) | Assist::Asking { .. } | Assist::Ready { .. } => {}
@@ -286,7 +287,7 @@ impl Session {
 fn offer(ui: &egui::Ui, cursor: egui::Rect, pane: egui::Rect) {
     let font = egui::FontId::proportional(11.5);
     let color = theme().muted().gamma_multiply(0.8);
-    let text = format!("{SHORTCUT}  Preguntar al asistente");
+    let text = tf("{atajo}  Preguntar al asistente", &[("atajo", SHORTCUT)]);
     let galley = ui.painter().layout_no_wrap(text, font, color);
     let x = pane.max.x - galley.size().x;
     if x < cursor.max.x + 24.0 {
@@ -301,7 +302,7 @@ fn card_body(ui: &mut egui::Ui, view: &View) -> Option<CardAction> {
     let mut action = None;
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("Asistente")
+            egui::RichText::new(t("Asistente"))
                 .font(medium(12.5))
                 .color(theme().accent()),
         );
@@ -314,12 +315,18 @@ fn card_body(ui: &mut egui::Ui, view: &View) -> Option<CardAction> {
     let command = match view {
         View::Offer => "", // no lleva tarjeta: lo dibuja `offer`
         View::Thinking => {
-            ui.add(text("Mirando por qué falló el comando…", theme().muted()));
+            ui.add(text(
+                t("Mirando por qué falló el comando…"),
+                theme().muted(),
+            ));
             ""
         }
         View::Error(error) => {
             ui.add(text(
-                &format!("No pude preguntarle al modelo: {error}"),
+                &tf(
+                    "No pude preguntarle al modelo: {error}",
+                    &[("error", error)],
+                ),
                 theme().ansi[1],
             ));
             ""
@@ -350,15 +357,15 @@ fn card_body(ui: &mut egui::Ui, view: &View) -> Option<CardAction> {
     ui.horizontal(|ui| {
         if !command.is_empty()
             && ui
-                .button("Usar  →")
-                .on_hover_text("Lo escribe en la línea, sin ejecutarlo")
+                .button(t("Usar  →"))
+                .on_hover_text(t("Lo escribe en la línea, sin ejecutarlo"))
                 .clicked()
         {
             action = Some(CardAction::Use);
         }
         let close = match view {
-            View::Thinking => "Cancelar  Esc",
-            _ => "Descartar  Esc",
+            View::Thinking => t("Cancelar  Esc"),
+            _ => t("Descartar  Esc"),
         };
         if ui.button(close).clicked() {
             action = Some(CardAction::Dismiss);

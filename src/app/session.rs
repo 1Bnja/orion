@@ -9,6 +9,7 @@ use crate::blocks::{
     Blocks, Mark, MarkScanner, Piece, Status, grid_line_of, neighbor_block, scroll_to_show,
 };
 use crate::grid::term_size;
+use crate::i18n::{t, tf};
 use crate::input::{key_bytes, paste_bytes};
 use crate::pty::{Error, Replies, SHELLS, Shell, pty_size, spawn_reader};
 use alacritty_terminal::Term;
@@ -314,7 +315,10 @@ impl Session {
                         if let Some(block) = self.blocks.list.last().filter(|_| finished.is_some())
                             && block.duration.is_some_and(|d| d >= LONG_COMMAND)
                         {
-                            self.alert = Some(format!("Terminó: {}", block.command));
+                            self.alert = Some(tf(
+                                "Terminó: {comando}",
+                                &[("comando", block.command.as_str())],
+                            ));
                         }
                         if let Some(code) = finished {
                             self.note_finished(code);
@@ -323,7 +327,7 @@ impl Session {
                 }
             }
             if self.bell.take() {
-                self.alert.get_or_insert_with(|| "Pide atención".into());
+                self.alert.get_or_insert_with(|| t("Pide atención").into());
             }
             self.blocks.after_output(&self.term);
             // Un `cls` vacía la lista: la marca no puede quedar apuntando a un bloque que ya no existe.

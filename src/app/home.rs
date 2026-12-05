@@ -7,6 +7,7 @@ use super::chrome::{Icon, draw_icon_size, label, medium};
 use super::overlay::mix;
 use super::{Action, Orion};
 use crate::colors::{surface, theme};
+use crate::i18n::t;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, pos2,
@@ -26,13 +27,13 @@ struct Shortcut {
 fn shortcuts() -> [Shortcut; 2] {
     [
         Shortcut {
-            label: "Nueva pestaña",
+            label: t("Nueva pestaña"),
             icon: Icon::Plus,
             keys: keys!("+Shift+T"),
             action: Action::NewTab(None),
         },
         Shortcut {
-            label: "Nuevo proyecto",
+            label: t("Nuevo proyecto"),
             icon: Icon::Folder,
             keys: keys!("+Shift+O"),
             action: Action::NewProject,
@@ -254,7 +255,7 @@ fn paint_home(ui: &mut egui::Ui, rect: Rect) -> Option<Action> {
         format(medium(12.5), theme().secondary()),
     );
     job.append(
-        "  para buscar cualquier acción",
+        t("  para buscar cualquier acción"),
         0.0,
         format(FontId::proportional(12.5), theme().muted()),
     );
