@@ -1577,6 +1577,42 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "Hay agentes trabajando",
+        [
+            "Agents are still working",
+            "Há agentes trabalhando",
+            "Des agents sont en train de travailler",
+            "Agenten arbeiten noch",
+        ],
+    ),
+    (
+        "El agente de esta pestaña sigue trabajando. Si la cierras, se corta a mitad de lo que hace y no commitea lo que lleva.",
+        [
+            "This tab's agent is still working. If you close it, it stops halfway and doesn't commit what it has so far.",
+            "O agente desta aba ainda está trabalhando. Se você fechá-la, ele para no meio e não faz commit do que já fez.",
+            "L'agent de cet onglet travaille encore. Si vous le fermez, il s'arrête en plein milieu et ne committe pas ce qu'il a fait.",
+            "Der Agent dieses Tabs arbeitet noch. Wenn du ihn schließt, bricht er mittendrin ab und committet nicht, was er bisher hat.",
+        ],
+    ),
+    (
+        "{n} agente(s) siguen trabajando. Si cierras Orion, se cortan a mitad de lo que hacen y no commitean lo que llevan.",
+        [
+            "{n} agent(s) are still working. If you close Orion, they stop halfway and don't commit what they have so far.",
+            "{n} agente(s) ainda estão trabalhando. Se você fechar o Orion, eles param no meio e não fazem commit do que já fizeram.",
+            "{n} agent(s) travaillent encore. Si vous fermez Orion, ils s'arrêtent en plein milieu et ne committent pas ce qu'ils ont fait.",
+            "{n} Agent(en) arbeiten noch. Wenn du Orion schließt, brechen sie mittendrin ab und committen nicht, was sie bisher haben.",
+        ],
+    ),
+    (
+        "Cerrar igual",
+        [
+            "Close anyway",
+            "Fechar mesmo assim",
+            "Fermer quand même",
+            "Trotzdem schließen",
+        ],
+    ),
+    (
         "Limpiando worktrees…",
         [
             "Cleaning up worktrees…",

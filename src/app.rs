@@ -460,6 +460,10 @@ pub(crate) struct Orion {
     output_turn: usize,
     /// Pestañas de agente que esperan a que su worktree termine de crearse.
     worktree_jobs: Vec<WorktreeJob>,
+    /// Qué se quiere cerrar con un agente trabajando adentro: espera a que lo confirmes.
+    close_ask: Option<CloseAsk>,
+    /// Ya confirmaste cerrar Orion: el próximo pedido de cierre no vuelve a preguntar.
+    quit_confirmed: bool,
     /// Último título que le pusimos a la ventana (para cambiarlo solo cuando hace falta).
     window_title: String,
     /// El error de config.toml, si lo tiene: mientras tanto no se guarda encima (se perdería lo
@@ -781,6 +785,8 @@ impl Orion {
             closing: mpsc::channel(),
             output_turn: 0,
             worktree_jobs: Vec::new(),
+            close_ask: None,
+            quit_confirmed: false,
             window_title: String::new(),
             config_modified: config_modified(),
             config_checked: Instant::now(),
@@ -1730,7 +1736,10 @@ impl Orion {
                     project::save_saved(&self.saved);
                 }
             }
-            Action::CloseTab(i) => self.close_tab(ctx, i),
+            Action::CloseTab(i) => match self.tabs.get(i) {
+                Some(tab) if working(tab) => self.close_ask = Some(CloseAsk::Tab(tab.id)),
+                _ => self.close_tab(ctx, i),
+            },
             Action::SelectTab(i) => self.active = i,
             Action::Split(right) => self.split(ctx, right),
             Action::SplitAuto => self.split_auto(ctx),
@@ -1768,7 +1777,11 @@ impl Orion {
             }
             Action::InstallUpdate(version) => self.updater.install(ctx, version),
             Action::RestartForUpdate => match update::restart() {
-                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Ok(()) => {
+                    // La versión nueva ya arrancó: preguntar y quedarse dejaría dos Orion abiertos.
+                    self.quit_confirmed = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
                 Err(e) => self.show_toast(tf(
                     "No pude reiniciar: {error}",
                     &[("error", &e.to_string())],
@@ -2745,6 +2758,7 @@ impl eframe::App for Orion {
             && !self.palette.open
             && !self.orchestrate.open
             && !self.project.open
+            && self.close_ask.is_none()
             && !toggle
             && let Some(session) = self.session()
         {
@@ -2802,6 +2816,106 @@ impl eframe::App for Orion {
         // Al final: una acción de la paleta (ej. cerrar la última pestaña) puede cerrar la ventana.
         if let Some(action) = self.palette_window(&ctx) {
             self.apply_action(&ctx, action);
+        }
+        // La X, Alt+F4 o Cmd+Q con un agente trabajando: no se cierra hasta que lo confirmes.
+        let close = ctx.input(|i| i.viewport().close_requested());
+        if close && !self.quit_confirmed && self.tabs.iter().any(working) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_ask = Some(CloseAsk::App);
+        }
+        self.close_window(&ctx);
+    }
+}
+
+/// Lo que espera confirmación en `close_window`.
+#[derive(Clone, Copy)]
+enum CloseAsk {
+    App,
+    /// El `id` de la pestaña (su índice cambia si se cierran otras).
+    Tab(u64),
+}
+
+/// Si el agente de la pestaña sigue abierto: cerrarla lo corta a mitad de lo que hace.
+fn working(tab: &Tab) -> bool {
+    matches!(
+        tab.agent_status(),
+        Some(AgentStatus::Starting | AgentStatus::Running)
+    )
+}
+
+impl Orion {
+    /// «Hay agentes trabajando»: cancelar o cerrar igual. Hay que llamarla en cada frame (anima
+    /// la entrada y la salida).
+    fn close_window(&mut self, ctx: &egui::Context) {
+        let ask = self.close_ask;
+        if !overlay::visible(ctx, "cerrar-con-agentes", ask.is_some()) {
+            return;
+        }
+        let text = match ask {
+            Some(CloseAsk::Tab(_)) => t(
+                "El agente de esta pestaña sigue trabajando. Si la cierras, se corta a mitad de lo que hace y no commitea lo que lleva.",
+            )
+            .to_string(),
+            _ => tf(
+                "{n} agente(s) siguen trabajando. Si cierras Orion, se cortan a mitad de lo que hacen y no commitean lo que llevan.",
+                &[("n", &self.tabs.iter().filter(|t| working(t)).count().to_string())],
+            ),
+        };
+        let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let (mut cancel, mut confirm) = (escape, false);
+        let shown = overlay::show(
+            ctx,
+            "cerrar-con-agentes",
+            ask.is_some(),
+            460.0,
+            overlay::SHEET_TOP,
+            |ui| {
+                let top = overlay::header(ui, t("Hay agentes trabajando"), "", t("Cancelar (Esc)"));
+                cancel |= top.close;
+                overlay::divider(ui);
+                egui::Frame::new()
+                    .inner_margin(overlay::PAD)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        overlay::paragraph(ui, &text, overlay::dim_text());
+                    });
+                overlay::divider(ui);
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(overlay::PAD, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.set_height(34.0);
+                            let button = overlay::Button::new(t("Cancelar"), overlay::Kind::Ghost);
+                            cancel |= button.show(ui).clicked();
+                            let right = egui::Layout::right_to_left(egui::Align::Center);
+                            ui.with_layout(right, |ui| {
+                                let button =
+                                    overlay::Button::new(t("Cerrar igual"), overlay::Kind::Primary);
+                                confirm = button.show(ui).clicked();
+                            });
+                        });
+                    });
+            },
+        );
+        if cancel || shown.is_some_and(|s| s.clicked_outside) {
+            self.close_ask = None;
+        }
+        if !confirm {
+            return;
+        }
+        self.close_ask = None;
+        match ask {
+            Some(CloseAsk::App) => {
+                self.quit_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(CloseAsk::Tab(id)) => {
+                if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                    self.close_tab(ctx, i);
+                }
+            }
+            None => {}
         }
     }
 }

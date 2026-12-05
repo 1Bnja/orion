@@ -104,6 +104,7 @@ visible o comportamiento engañoso en un flujo normal; **baja** = borde, cosmét
   `stash_check(repo, 0, &hash)` antes del pop, como en el menú.
 
 #### H8. Cerrar Orion (o una pestaña) con agentes trabajando no pide confirmación — media
+- **Arreglado en v1.0.0**: con un agente en `Starting`/`Running`, cerrar Orion (`CancelClose`) o la pestaña abre «Hay agentes trabajando» con «Cerrar igual».
 - No hay manejo de `close_requested` en `src/app.rs` (solo `settings.rs:288` lo mira, para la
   ventana de configuración); `on_exit` (`app.rs:2365`) solo guarda el tamaño.
 - Cmd/Ctrl+Q o la X de la ventana matan todas las shells: los agentes cortan a mitad de un cambio,
