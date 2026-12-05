@@ -57,6 +57,11 @@ one-line entry below.
 - The orchestrator notices when an agent finishes, even after a full-screen app, and retries subtasks
   blocked by a missing commit.
 - Worktree cleanup no longer freezes the window, and it removes branches that are already merged.
+- The Graph's «Delete merged branches» no longer removes worktrees open in a tab or branches of a plan that is still running.
+- «Clean worktrees» no longer removes a worktree while the orchestrator or a new tab is still creating it.
+- The Graph's «Delete branch» no longer removes a worktree open in a tab, and only removes it when the branch can be deleted.
+- The orchestrator's «Discard» forces the removal and no longer fails when the branch is already gone.
+- Closing Orion or a tab while an agent is running now asks for confirmation.
 
 ## [0.11.0] - 2026-11-25
 
