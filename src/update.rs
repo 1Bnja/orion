@@ -12,6 +12,7 @@
 //!
 //! Todo corre en un hilo aparte (bajar un zip tarda): la UI solo mira `Updater::state`.
 
+use crate::i18n::{t, tf};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -69,7 +70,7 @@ impl Updater {
         // Las releases traen Windows y macOS: en otro sistema no hay qué bajar.
         if cfg!(not(any(windows, target_os = "macos"))) {
             return self.set(State::CheckFailed(
-                "en este sistema no se actualiza solo".into(),
+                t("en este sistema no se actualiza solo").into(),
             ));
         }
         self.set(State::Checking);
@@ -148,9 +149,9 @@ fn latest_version() -> Result<String, String> {
     let url = format!("https://github.com/{REPO}/releases/latest");
     let redirect = run(
         quiet(CURL).args(["-sS", "-o", NULL, "-w", "%{redirect_url}", &url]),
-        "no pude consultar GitHub",
+        t("no pude consultar GitHub"),
     )?;
-    version_from_url(&redirect).ok_or_else(|| "GitHub no dijo cuál es la última versión".into())
+    version_from_url(&redirect).ok_or_else(|| t("GitHub no dijo cuál es la última versión").into())
 }
 
 /// ".../releases/tag/v0.2.0" → "0.2.0".
@@ -189,7 +190,7 @@ fn installed() -> Result<PathBuf, String> {
         return Ok(exe);
     }
     app_bundle(&exe)
-        .ok_or_else(|| "Orion no está abierto desde Orion.app: no hay qué reemplazar".into())
+        .ok_or_else(|| t("Orion no está abierto desde Orion.app: no hay qué reemplazar").into())
 }
 
 /// ".../Orion.app/Contents/MacOS/orion" → ".../Orion.app" (si de verdad está dentro de una .app).
@@ -212,7 +213,7 @@ fn download(version: &str) -> Result<PathBuf, String> {
     for (url, dest) in [(base.clone(), &zip), (format!("{base}.sha256"), &sha)] {
         run(
             quiet(CURL).args(["-sSfL", "-o"]).arg(dest).arg(&url),
-            "no pude descargar la versión nueva",
+            t("no pude descargar la versión nueva"),
         )?;
     }
     unpack(&dir, &name, &zip, &sha)
@@ -225,9 +226,10 @@ fn unpack(dir: &Path, name: &str, zip: &Path, sha: &Path) -> Result<PathBuf, Str
     let expected = expected.split_whitespace().next().unwrap_or_default();
     let actual = sha256(zip)?;
     if expected.len() != 64 || !expected.eq_ignore_ascii_case(&actual) {
-        return Err(
-            "la descarga no coincide con la publicada (SHA256 distinto): no instalé nada".into(),
-        );
+        return Err(t(
+            "la descarga no coincide con la publicada (SHA256 distinto): no instalé nada",
+        )
+        .into());
     }
 
     let mut extract = if cfg!(windows) {
@@ -239,7 +241,7 @@ fn unpack(dir: &Path, name: &str, zip: &Path, sha: &Path) -> Result<PathBuf, Str
         cmd.args(["-x", "-k"]).arg(zip).arg(dir);
         cmd
     };
-    run(&mut extract, "no pude descomprimir")?;
+    run(&mut extract, t("no pude descomprimir"))?;
 
     let (new, binary) = if cfg!(windows) {
         let exe = dir.join(name).join("orion.exe");
@@ -250,7 +252,7 @@ fn unpack(dir: &Path, name: &str, zip: &Path, sha: &Path) -> Result<PathBuf, Str
     };
     if !binary.is_file() {
         let what = new.file_name().unwrap_or_default().to_string_lossy();
-        return Err(format!("el zip no trae {what}"));
+        return Err(tf("el zip no trae {archivo}", &[("archivo", &*what)]));
     }
     Ok(new)
 }
@@ -264,7 +266,7 @@ fn sha256(file: &Path) -> Result<String, String> {
             .arg("-hashfile")
             .arg(file)
             .arg("SHA256"),
-        "no pude verificar la descarga",
+        t("no pude verificar la descarga"),
     )?;
     Ok(out
         .lines()
@@ -280,7 +282,7 @@ fn sha256(file: &Path) -> Result<String, String> {
     // shasum imprime "HASH  ruta".
     let out = run(
         quiet("shasum").args(["-a", "256"]).arg(file),
-        "no pude verificar la descarga",
+        t("no pude verificar la descarga"),
     )?;
     Ok(out.split_whitespace().next().unwrap_or_default().into())
 }
@@ -305,18 +307,28 @@ fn remove(path: &Path) {
 fn replace(current: &Path, new: &Path) -> Result<(), String> {
     let old = old_path(current);
     remove(&old);
-    std::fs::rename(current, &old)
-        .map_err(|e| format!("no pude apartar la versión actual: {e}"))?;
+    std::fs::rename(current, &old).map_err(|e| {
+        tf(
+            "no pude apartar la versión actual: {error}",
+            &[("error", &e.to_string())],
+        )
+    })?;
     if let Err(e) = copy(new, current) {
         remove(current); // lo que haya quedado a medias
         // Si tampoco se puede volver atrás, hay que decir dónde quedó la versión que funciona.
         return Err(match std::fs::rename(&old, current) {
-            Ok(()) => format!("no pude copiar la versión nueva: {e}"),
-            Err(back) => format!(
-                "no pude copiar la versión nueva ({e}) ni restaurar la anterior ({back}): \
-                 renombra {} a {} para volver a abrir Orion",
-                old.display(),
-                current.display()
+            Ok(()) => tf(
+                "no pude copiar la versión nueva: {error}",
+                &[("error", &e.to_string())],
+            ),
+            Err(back) => tf(
+                "no pude copiar la versión nueva ({error}) ni restaurar la anterior ({vuelta}): renombra {viejo} a {actual} para volver a abrir Orion",
+                &[
+                    ("error", &e.to_string()),
+                    ("vuelta", &back.to_string()),
+                    ("viejo", &old.display().to_string()),
+                    ("actual", &current.display().to_string()),
+                ],
             ),
         });
     }

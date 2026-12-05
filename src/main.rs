@@ -23,6 +23,7 @@ mod fonts;
 mod git_graph;
 mod git_ops;
 mod grid;
+mod i18n;
 mod icon;
 mod input;
 mod links;
@@ -51,6 +52,8 @@ fn main() -> Result<(), pty::Error> {
 
     update::clean_up(); // borra el .exe viejo si venimos de una actualización
     let (settings, config_error) = config::load_settings();
+    // Antes de abrir la ventana: el menú de Mac y los avisos ya salen en este idioma.
+    i18n::apply_language(settings.language.as_deref());
     // Para saber qué se aplicó: útil al probar fuentes nuevas.
     if let Some(path) = config::config_path() {
         eprintln!("orion: config {}", path.display());

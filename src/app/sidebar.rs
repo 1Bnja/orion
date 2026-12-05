@@ -12,6 +12,7 @@ use super::{
 };
 use crate::blocks::Status;
 use crate::colors::{surface, theme};
+use crate::i18n::{t, tf};
 use crate::pty::{SHELLS, installed_shells};
 use crate::update::{self, State as UpdateState};
 use crate::usage::{self, LimitLevel};
@@ -164,10 +165,10 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<He
     let plus = icon_button(ui, plus_rect, row.id.with("mas"), Icon::Plus);
     row.on_hover_text(repo.display().to_string());
     Some(HeaderButtons {
-        plus: plus.on_hover_text("Otro agente en este proyecto"),
-        graph: graph.on_hover_text("Ver grafo de ramas"),
-        files: files.on_hover_text("Ver mapa de archivos"),
-        orchestrate: orchestrate.on_hover_text("Orquestar este proyecto"),
+        plus: plus.on_hover_text(t("Otro agente en este proyecto")),
+        graph: graph.on_hover_text(t("Ver grafo de ramas")),
+        files: files.on_hover_text(t("Ver mapa de archivos")),
+        orchestrate: orchestrate.on_hover_text(t("Orquestar este proyecto")),
     })
 }
 
@@ -263,7 +264,13 @@ impl Orion {
             pos2(more_rect.min.x - 4.0, rect.max.y),
         );
         let font = FontId::proportional(13.0);
-        label(painter, text, "Nueva pestaña", font, color(new.hovered()));
+        label(
+            painter,
+            text,
+            t("Nueva pestaña"),
+            font,
+            color(new.hovered()),
+        );
         draw_icon(ui, Icon::Chevron, more_rect.center(), color(more.hovered()));
 
         if new.clicked() {
@@ -279,39 +286,48 @@ impl Orion {
         let providers = self.providers();
         let broken = self.broken_providers();
         egui::Popup::menu(&new).open_memory(open).show(|ui| {
-            ui.weak("Proyecto");
+            ui.weak(t("Proyecto"));
             if ui
-                .button("Nuevo proyecto (repo + agente)…")
-                .on_hover_text("Elige un repo y un agente; con worktree, cada uno en su rama.")
+                .button(t("Nuevo proyecto (repo + agente)…"))
+                .on_hover_text(t(
+                    "Elige un repo y un agente; con worktree, cada uno en su rama.",
+                ))
                 .clicked()
             {
                 *action = Some(Action::NewProject);
                 ui.close();
             }
             ui.separator();
-            ui.weak("Terminal");
+            ui.weak(t("Terminal"));
             let default = default_shell(&self.settings);
             if ui
-                .button(format!("Terminal ({})", SHELLS[default].name))
+                .button(tf(
+                    "Terminal ({nombre})",
+                    &[("nombre", SHELLS[default].name)],
+                ))
                 .clicked()
             {
                 *action = Some(Action::NewTab(None));
                 ui.close();
             }
             for &i in installed_shells() {
-                if i != default && ui.button(format!("Terminal: {}", SHELLS[i].name)).clicked() {
+                if i != default
+                    && ui
+                        .button(tf("Terminal: {nombre}", &[("nombre", SHELLS[i].name)]))
+                        .clicked()
+                {
                     *action = Some(Action::NewTab(Some(i)));
                     ui.close();
                 }
             }
             if !providers.is_empty() || !broken.is_empty() || !self.settings.agents.is_empty() {
                 ui.separator();
-                ui.weak("Agente en esta carpeta");
+                ui.weak(t("Agente en esta carpeta"));
             }
             for &i in &providers {
                 let provider = &crate::agents::PROVIDERS[i];
                 let logo = logo_image(ui.ctx(), provider.logo);
-                let text = format!("Agente: {}", provider.name);
+                let text = tf("Agente: {nombre}", &[("nombre", provider.name)]);
                 let button = ui.add(egui::Button::image_and_text(logo, text));
                 if button.on_hover_text(provider.about).clicked() {
                     *action = Some(Action::Provider(i));
@@ -321,27 +337,27 @@ impl Orion {
             for (i, missing) in &broken {
                 let provider = &crate::agents::PROVIDERS[*i];
                 let logo = logo_image(ui.ctx(), provider.logo);
-                let text = format!("Agente: {} (roto)", provider.name);
+                let text = tf("Agente: {nombre} (roto)", &[("nombre", provider.name)]);
+                let missing = missing.display().to_string();
                 ui.add_enabled(false, egui::Button::image_and_text(logo, text))
-                    .on_disabled_hover_text(format!(
-                        "Instalación rota: falta {}. Reinstálalo ({})",
-                        missing.display(),
-                        provider.about
+                    .on_disabled_hover_text(tf(
+                        "Instalación rota: falta {falta}. Reinstálalo ({ayuda})",
+                        &[("falta", &missing), ("ayuda", provider.about)],
                     ));
             }
             for (i, agent) in self.settings.agents.iter().enumerate() {
                 let logo = logo_image(ui.ctx(), crate::agents::logo_for(&agent.command));
-                let text = format!("Agente: {}", agent.name);
+                let text = tf("Agente: {nombre}", &[("nombre", &agent.name)]);
                 if ui.add(egui::Button::image_and_text(logo, text)).clicked() {
                     *action = Some(Action::Agent(i));
                     ui.close();
                 }
             }
         });
-        let tip = keys!(
-            "",
-            "+Shift+T",
-            "\n▾ o clic derecho: proyecto, shell o agente"
+        let tip = format!(
+            "{}{}",
+            keys!("", "+Shift+T", ""),
+            t("\n▾ o clic derecho: proyecto, shell o agente")
         );
         new.on_hover_text(tip);
     }
@@ -357,13 +373,19 @@ impl Orion {
         for (place, i) in self.tab_order().into_iter().enumerate() {
             let tab = &self.tabs[i];
             if has_repos && shown != Some(tab.repo.as_ref()) {
-                let name = tab.repo.as_deref().map_or("Terminales".into(), folder_name);
+                let name = tab
+                    .repo
+                    .as_deref()
+                    .map_or(t("Terminales").into(), folder_name);
                 // En el título del grupo, cuántos agentes de ese repo están trabajando ahora.
                 let working = self.working_in(tab.repo.as_deref());
                 let title = match working {
                     0 => name.clone(),
-                    1 => format!("{name}  ·  1 trabajando"),
-                    n => format!("{name}  ·  {n} trabajando"),
+                    1 => tf("{nombre}  ·  1 trabajando", &[("nombre", &name)]),
+                    n => tf(
+                        "{nombre}  ·  {n} trabajando",
+                        &[("nombre", &name), ("n", &n.to_string())],
+                    ),
                 };
                 if let Some(buttons) = group_header(ui, &title, tab.repo.as_deref()) {
                     self.repo_menu(&buttons.plus, i, &name, action);
@@ -384,7 +406,7 @@ impl Orion {
             if tab.worktree.is_some() && !branches {
                 branches = true;
                 if parent {
-                    group_header(ui, "Ramas de agentes", None);
+                    group_header(ui, t("Ramas de agentes"), None);
                 }
             }
             parent |= tab.worktree.is_none();
@@ -404,8 +426,8 @@ impl Orion {
         let choices = self.agent_choices();
         egui::Popup::menu(plus).show(|ui| {
             for (worktree, title) in [
-                (true, format!("Nueva rama en {name}")),
-                (false, "En la carpeta del repo".to_string()),
+                (true, tf("Nueva rama en {nombre}", &[("nombre", name)])),
+                (false, t("En la carpeta del repo").to_string()),
             ] {
                 ui.weak(title);
                 for &choice in &choices {
@@ -417,11 +439,11 @@ impl Orion {
                     }
                 }
                 if choices.is_empty() {
-                    ui.weak("No hay agentes");
+                    ui.weak(t("No hay agentes"));
                 }
                 ui.separator();
             }
-            if ui.button("Terminal en la carpeta del repo").clicked() {
+            if ui.button(t("Terminal en la carpeta del repo")).clicked() {
                 *action = Some(Action::TerminalIn(tab));
                 ui.close();
             }
@@ -588,41 +610,50 @@ impl Orion {
         if hovered {
             let close = icon_button(ui, close_rect, row.id.with("cerrar"), Icon::Close);
             let tip = if tab.is_terminal() {
-                "Cerrar la terminal"
+                t("Cerrar la terminal")
             } else {
-                "Cerrar pestaña"
+                t("Cerrar pestaña")
             };
             if close.on_hover_text(tip).clicked() {
                 *action = Some(Action::CloseTab(i));
             }
         }
         let hint = if tab.is_terminal() {
-            "Arrástrala sobre un panel para verla al lado\nClic del medio para cerrar"
+            t("Arrástrala sobre un panel para verla al lado\nClic del medio para cerrar")
         } else {
-            "Clic del medio para cerrar"
+            t("Clic del medio para cerrar")
         };
         let mut tip = match session.and_then(|s| s.last_command()) {
-            Some(command) => format!("Último comando: {command}\n{hint}"),
+            Some(command) => tf(
+                "Último comando: {comando}\n{pista}",
+                &[("comando", command), ("pista", hint)],
+            ),
             None => hint.into(),
         };
         if let Some(alert) = &alert {
-            tip = format!("🔔 {alert}\n{tip}");
+            tip = tf(
+                "🔔 {alerta}\n{pista}",
+                &[("alerta", alert), ("pista", &tip)],
+            );
         }
         let row = row.on_hover_text(tip);
         // Right click on a tab with a worktree: see, merge or discard the agent's work.
         if let (Some(_), Some(repo)) = (&tab.worktree, &tab.repo) {
             row.context_menu(|ui| {
-                if ui.button("Ver cambios").clicked() {
+                if ui.button(t("Ver cambios")).clicked() {
                     *action = Some(Action::Review(i));
                     ui.close();
                 }
                 // ponytail: git on the window thread, only while the menu is open.
                 let into = crate::agents::current_branch(repo).unwrap_or_else(|_| "?".into());
-                if ui.button(format!("Fusionar en {into}")).clicked() {
+                if ui
+                    .button(tf("Fusionar en {rama}", &[("rama", &into)]))
+                    .clicked()
+                {
                     *action = Some(Action::Merge(i));
                     ui.close();
                 }
-                if ui.button("Descartar rama…").clicked() {
+                if ui.button(t("Descartar rama…")).clicked() {
                     *action = Some(Action::Review(i));
                     ui.close();
                 }
@@ -642,7 +673,7 @@ impl Orion {
             .filter(|&i| !self.repo_busy(&self.saved[i].dir))
             .collect();
         if !closed.is_empty() {
-            group_header(ui, "Guardados", None);
+            group_header(ui, t("Guardados"), None);
         }
         for i in closed {
             let saved = &self.saved[i];
@@ -672,7 +703,7 @@ impl Orion {
 
             if hovered {
                 let close = icon_button(ui, close_rect, row.id.with("olvidar"), Icon::Close);
-                if close.on_hover_text("Quitar de los guardados").clicked() {
+                if close.on_hover_text(t("Quitar de los guardados")).clicked() {
                     *action = Some(Action::ForgetSaved(i));
                 }
             }
@@ -714,10 +745,13 @@ impl Orion {
             color,
         );
         let text = today.map_or_else(
-            || "Hoy · Calculando…".into(),
+            || t("Hoy · Calculando…").into(),
             |tally| {
                 let tokens = usage::models(tally).map(|(_, tokens)| tokens.total()).sum();
-                format!("Hoy · {} tokens", usage::count(tokens))
+                tf(
+                    "Hoy · {tokens} tokens",
+                    &[("tokens", &usage::count(tokens))],
+                )
             },
         );
         label(
@@ -738,7 +772,7 @@ impl Orion {
         if opened_settings {
             *action = Some(Action::OpenUsageSettings);
         }
-        row.on_hover_text("Ver consumo de hoy y topes diarios");
+        row.on_hover_text(t("Ver consumo de hoy y topes diarios"));
     }
 
     /// The last line of the sidebar: Orion's version (a click looks for a new one) or, when
@@ -747,28 +781,28 @@ impl Orion {
         let update = theme().ansi[2];
         let (text, color, next, tip) = match self.updater.state() {
             UpdateState::Available(version) => (
-                format!("↑  Actualizar a {version}"),
+                tf("↑  Actualizar a {version}", &[("version", &version)]),
                 update,
-                Some(Action::InstallUpdate(version)),
-                "Descarga la versión nueva, la verifica y la deja lista",
+                Some(Action::InstallUpdate(version.clone())),
+                t("Descarga la versión nueva, la verifica y la deja lista"),
             ),
             UpdateState::Installing(version) => (
-                format!("Descargando {version}…"),
+                tf("Descargando {version}…", &[("version", &version)]),
                 update,
                 None,
-                "Puedes seguir usando Orion mientras tanto",
+                t("Puedes seguir usando Orion mientras tanto"),
             ),
             UpdateState::Ready => (
-                "↻  Reiniciar Orion".into(),
+                t("↻  Reiniciar Orion").into(),
                 update,
                 Some(Action::RestartForUpdate),
-                "Se cierran las pestañas y Orion abre la versión nueva",
+                t("Se cierran las pestañas y Orion abre la versión nueva"),
             ),
             _ => (
                 format!("Orion {}", update::CURRENT),
                 theme().muted(),
                 Some(Action::CheckUpdates),
-                "Buscar actualizaciones",
+                t("Buscar actualizaciones"),
             ),
         };
         let row = ui.interact(rect, ui.scope_id().with("version"), Sense::click());

@@ -6,6 +6,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use crate::i18n::tf;
+
 /// Un commit tal como lo cuenta `git log`.
 #[derive(Clone, Debug)]
 pub struct Commit {
@@ -241,13 +243,19 @@ pub fn fold(commits: &[Commit], branches: &[&Branch]) -> Vec<Commit> {
             continue;
         };
         let n = branch.commits.len();
-        let of = branch.name.as_ref().map(|name| format!(" de {name}"));
+        let subject = match &branch.name {
+            Some(name) => tf(
+                "▸ {n} commits de {name}",
+                &[("n", &n.to_string()), ("name", name.as_str())],
+            ),
+            None => tf("▸ {n} commits", &[("n", &n.to_string())]),
+        };
         let row = Commit {
             parents: commits[base].parents.clone(),
             refs: (branch.commits.iter())
                 .flat_map(|&i| commits[i].refs.clone())
                 .collect(),
-            subject: format!("▸ {n} commits{}", of.unwrap_or_default()),
+            subject,
             ..commits[tip].clone()
         };
         for &i in &branch.commits {

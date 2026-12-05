@@ -1,0 +1,523 @@
+//! Traducciones de Configuración (`app::settings`) y palabras comunes. Cómo se usan: ver `i18n`.
+
+pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
+    // Palabras comunes: las otras zonas las usan sin repetirlas en su tabla.
+    ("Guardar", ["Save", "Salvar", "Enregistrer", "Speichern"]),
+    ("Borrar", ["Delete", "Apagar", "Effacer", "Löschen"]),
+    ("Abrir", ["Open", "Abrir", "Ouvrir", "Öffnen"]),
+    ("Cerrar", ["Close", "Fechar", "Fermer", "Schließen"]),
+    ("Cancelar", ["Cancel", "Cancelar", "Annuler", "Abbrechen"]),
+    ("Aceptar", ["OK", "OK", "OK", "OK"]),
+    ("Copiar", ["Copy", "Copiar", "Copier", "Kopieren"]),
+    ("Pegar", ["Paste", "Colar", "Coller", "Einfügen"]),
+    ("Eliminar", ["Remove", "Excluir", "Supprimer", "Entfernen"]),
+    ("Quitar", ["Remove", "Remover", "Retirer", "Entfernen"]),
+    ("Agregar", ["Add", "Adicionar", "Ajouter", "Hinzufügen"]),
+    ("Editar", ["Edit", "Editar", "Modifier", "Bearbeiten"]),
+    ("Volver", ["Back", "Voltar", "Retour", "Zurück"]),
+    (
+        "Actualizar",
+        ["Update", "Atualizar", "Mettre à jour", "Aktualisieren"],
+    ),
+    (
+        "Reintentar",
+        ["Retry", "Tentar de novo", "Réessayer", "Erneut versuchen"],
+    ),
+    ("Probar", ["Test", "Testar", "Tester", "Testen"]),
+    ("Detener", ["Stop", "Parar", "Arrêter", "Stoppen"]),
+    (
+        "Continuar",
+        ["Continue", "Continuar", "Continuer", "Weiter"],
+    ),
+    (
+        "Nueva pestaña",
+        ["New tab", "Nova aba", "Nouvel onglet", "Neuer Tab"],
+    ),
+    // Configuración.
+    (
+        "Configuración",
+        ["Settings", "Configurações", "Paramètres", "Einstellungen"],
+    ),
+    (
+        "Configuración — Orion",
+        [
+            "Settings — Orion",
+            "Configurações — Orion",
+            "Paramètres — Orion",
+            "Einstellungen — Orion",
+        ],
+    ),
+    (
+        "Apariencia",
+        ["Appearance", "Aparência", "Apparence", "Darstellung"],
+    ),
+    ("Colores", ["Colors", "Cores", "Couleurs", "Farben"]),
+    ("Fuente", ["Font", "Fonte", "Police", "Schriftart"]),
+    ("Terminal", ["Terminal", "Terminal", "Terminal", "Terminal"]),
+    ("Agentes", ["Agents", "Agentes", "Agents", "Agenten"]),
+    (
+        "Asistente",
+        ["Assistant", "Assistente", "Assistant", "Assistent"],
+    ),
+    ("Consumo", ["Usage", "Consumo", "Consommation", "Verbrauch"]),
+    ("Avanzado", ["Advanced", "Avançado", "Avancé", "Erweitert"]),
+    (
+        "El tema, lo que se ve detrás de la terminal y el tamaño de todo.",
+        [
+            "The theme, what shows behind the terminal and the size of everything.",
+            "O tema, o que aparece atrás do terminal e o tamanho de tudo.",
+            "Le thème, ce qu’on voit derrière le terminal et la taille de tout.",
+            "Das Design, was hinter dem Terminal zu sehen ist und die Größe von allem.",
+        ],
+    ),
+    (
+        "Cambia colores sueltos del tema. Lo que no toques sigue al tema.",
+        [
+            "Change individual theme colors. Whatever you leave alone follows the theme.",
+            "Mude cores específicas do tema. O que você não mexer segue o tema.",
+            "Changez des couleurs du thème une par une. Le reste suit le thème.",
+            "Ändere einzelne Farben des Designs. Alles andere folgt dem Design.",
+        ],
+    ),
+    (
+        "La letra de la terminal: cuál, de qué tamaño y cuánto aire entre líneas.",
+        [
+            "The terminal font: which one, how big and how much space between lines.",
+            "A letra do terminal: qual, de que tamanho e quanto espaço entre linhas.",
+            "La police du terminal : laquelle, sa taille et l’espace entre les lignes.",
+            "Die Schrift des Terminals: welche, wie groß und wie viel Zeilenabstand.",
+        ],
+    ),
+    (
+        "Qué shell abren las pestañas nuevas y si Orion busca versiones nuevas.",
+        [
+            "Which shell new tabs open and whether Orion checks for new versions.",
+            "Qual shell as novas abas abrem e se o Orion procura versões novas.",
+            "Quel shell ouvrent les nouveaux onglets et si Orion cherche des mises à jour.",
+            "Welche Shell neue Tabs öffnen und ob Orion nach neuen Versionen sucht.",
+        ],
+    ),
+    (
+        "Los agentes de código (Claude Code, Codex…) que Orion abre y entre los que reparte tareas.",
+        [
+            "The coding agents (Claude Code, Codex…) that Orion opens and splits tasks between.",
+            "Os agentes de código (Claude Code, Codex…) que o Orion abre e entre os quais divide tarefas.",
+            "Les agents de code (Claude Code, Codex…) qu’Orion ouvre et entre lesquels il répartit les tâches.",
+            "Die Coding-Agenten (Claude Code, Codex…), die Orion öffnet und auf die es Aufgaben verteilt.",
+        ],
+    ),
+    (
+        "Un modelo que te explica por qué falló un comando y cómo arreglarlo.",
+        [
+            "A model that explains why a command failed and how to fix it.",
+            "Um modelo que explica por que um comando falhou e como corrigi-lo.",
+            "Un modèle qui explique pourquoi une commande a échoué et comment la corriger.",
+            "Ein Modell, das erklärt, warum ein Befehl fehlschlug und wie man ihn repariert.",
+        ],
+    ),
+    (
+        "Topes diarios de tokens y de costo, para que ningún agente gaste de más.",
+        [
+            "Daily token and cost limits, so no agent overspends.",
+            "Limites diários de tokens e de custo, para nenhum agente gastar demais.",
+            "Plafonds quotidiens de jetons et de coût, pour qu’aucun agent ne dépense trop.",
+            "Tageslimits für Tokens und Kosten, damit kein Agent zu viel ausgibt.",
+        ],
+    ),
+    (
+        "Ajustes que casi nunca hace falta tocar.",
+        [
+            "Settings you will rarely need to touch.",
+            "Ajustes em que quase nunca é preciso mexer.",
+            "Des réglages qu’il faut rarement toucher.",
+            "Einstellungen, die man fast nie ändern muss.",
+        ],
+    ),
+    (
+        "Sin resultados",
+        [
+            "No results",
+            "Nenhum resultado",
+            "Aucun résultat",
+            "Keine Ergebnisse",
+        ],
+    ),
+    ("Buscar…", ["Search…", "Buscar…", "Rechercher…", "Suchen…"]),
+    ("Idioma", ["Language", "Idioma", "Langue", "Sprache"]),
+    (
+        "El de los textos de Orion",
+        [
+            "The language of Orion’s text",
+            "O dos textos do Orion",
+            "Celle des textes d’Orion",
+            "Die Sprache der Texte in Orion",
+        ],
+    ),
+    (
+        "Sistema ({idioma})",
+        [
+            "System ({idioma})",
+            "Sistema ({idioma})",
+            "Système ({idioma})",
+            "System ({idioma})",
+        ],
+    ),
+    ("Tema", ["Theme", "Tema", "Thème", "Design"]),
+    (
+        "Los colores de la terminal y de todas las ventanas de Orion",
+        [
+            "The colors of the terminal and every Orion window",
+            "As cores do terminal e de todas as janelas do Orion",
+            "Les couleurs du terminal et de toutes les fenêtres d’Orion",
+            "Die Farben des Terminals und aller Orion-Fenster",
+        ],
+    ),
+    (
+        "Guardar como tema",
+        [
+            "Save as theme",
+            "Salvar como tema",
+            "Enregistrer comme thème",
+            "Als Design speichern",
+        ],
+    ),
+    (
+        "Guarda los colores de ahora con un nombre, para volver a ellos",
+        [
+            "Saves the current colors under a name, so you can return to them",
+            "Salva as cores atuais com um nome, para voltar a elas",
+            "Enregistre les couleurs actuelles sous un nom, pour y revenir",
+            "Speichert die aktuellen Farben unter einem Namen, um später zurückzukehren",
+        ],
+    ),
+    (
+        "Nombre del tema",
+        [
+            "Theme name",
+            "Nome do tema",
+            "Nom du thème",
+            "Name des Designs",
+        ],
+    ),
+    (
+        "Borrar tema",
+        [
+            "Delete theme",
+            "Apagar tema",
+            "Supprimer le thème",
+            "Design löschen",
+        ],
+    ),
+    (
+        "Quita de la lista este tema que guardaste",
+        [
+            "Removes this theme you saved from the list",
+            "Remove da lista este tema que você salvou",
+            "Retire de la liste ce thème que vous avez enregistré",
+            "Entfernt dieses gespeicherte Design aus der Liste",
+        ],
+    ),
+    (
+        "Fondo",
+        ["Background", "Fundo", "Arrière-plan", "Hintergrund"],
+    ),
+    (
+        "Sólido, o translúcido para que se adivine lo que hay detrás",
+        [
+            "Solid, or translucent so you can sense what is behind",
+            "Sólido, ou translúcido para entrever o que há atrás",
+            "Opaque, ou translucide pour deviner ce qu’il y a derrière",
+            "Deckend oder durchscheinend, sodass man das Dahinterliegende erahnt",
+        ],
+    ),
+    ("Ninguno", ["None", "Nenhum", "Aucun", "Keiner"]),
+    ("Acrílico", ["Acrylic", "Acrílico", "Acrylique", "Acryl"]),
+    (
+        "Mica: un tinte suave, casi sólido. Acrílico: desenfoca lo de atrás. En Windows 11 y macOS.",
+        [
+            "Mica: a soft, almost solid tint. Acrylic: blurs what is behind. On Windows 11 and macOS.",
+            "Mica: um tom suave, quase sólido. Acrílico: desfoca o que está atrás. No Windows 11 e macOS.",
+            "Mica : une teinte douce, presque opaque. Acrylique : floute l’arrière-plan. Sur Windows 11 et macOS.",
+            "Mica: eine sanfte, fast deckende Tönung. Acryl: zeichnet den Hintergrund weich. Unter Windows 11 und macOS.",
+        ],
+    ),
+    ("Escala", ["Scale", "Escala", "Échelle", "Skalierung"]),
+    (
+        "Agranda o achica todo Orion: textos, botones y terminal",
+        [
+            "Makes all of Orion bigger or smaller: text, buttons and terminal",
+            "Aumenta ou diminui todo o Orion: textos, botões e terminal",
+            "Agrandit ou réduit tout Orion : textes, boutons et terminal",
+            "Vergrößert oder verkleinert ganz Orion: Texte, Schaltflächen und Terminal",
+        ],
+    ),
+    (
+        "También con {mas} y {menos} ({cero} vuelve a 100 %)",
+        [
+            "Also with {mas} and {menos} ({cero} resets to 100 %)",
+            "Também com {mas} e {menos} ({cero} volta a 100 %)",
+            "Aussi avec {mas} et {menos} ({cero} revient à 100 %)",
+            "Auch mit {mas} und {menos} ({cero} setzt auf 100 % zurück)",
+        ],
+    ),
+    (
+        "Lo que no cambies sigue al tema.",
+        [
+            "Whatever you don’t change follows the theme.",
+            "O que você não mudar segue o tema.",
+            "Ce que vous ne changez pas suit le thème.",
+            "Was du nicht änderst, folgt dem Design.",
+        ],
+    ),
+    (
+        "Restablecer",
+        ["Reset", "Restaurar", "Réinitialiser", "Zurücksetzen"],
+    ),
+    (
+        "Volver todos los colores al tema",
+        [
+            "Reset all colors to the theme",
+            "Voltar todas as cores ao tema",
+            "Revenir aux couleurs du thème",
+            "Alle Farben auf das Design zurücksetzen",
+        ],
+    ),
+    (
+        "Más colores",
+        [
+            "More colors",
+            "Mais cores",
+            "Plus de couleurs",
+            "Mehr Farben",
+        ],
+    ),
+    (
+        "Esta fuente no es monoespaciada: en la terminal las letras pueden encimarse.",
+        [
+            "This font is not monospaced: letters may overlap in the terminal.",
+            "Esta fonte não é monoespaçada: no terminal as letras podem se sobrepor.",
+            "Cette police n’est pas à chasse fixe : les lettres peuvent se chevaucher dans le terminal.",
+            "Diese Schrift ist nicht dicktengleich: Im Terminal können sich Zeichen überlappen.",
+        ],
+    ),
+    (
+        "Tamaño y espaciado",
+        [
+            "Size and spacing",
+            "Tamanho e espaçamento",
+            "Taille et espacement",
+            "Größe und Abstand",
+        ],
+    ),
+    ("Tamaño", ["Size", "Tamanho", "Taille", "Größe"]),
+    (
+        "Qué tan grande se ve la letra de la terminal",
+        [
+            "How big the terminal text looks",
+            "O tamanho da letra do terminal",
+            "La taille du texte dans le terminal",
+            "Wie groß die Schrift im Terminal ist",
+        ],
+    ),
+    (
+        "Interlineado",
+        ["Line height", "Entrelinha", "Interligne", "Zeilenhöhe"],
+    ),
+    (
+        "Cuánto aire queda entre una línea y la siguiente",
+        [
+            "How much space is left between one line and the next",
+            "Quanto espaço fica entre uma linha e a seguinte",
+            "L’espace entre une ligne et la suivante",
+            "Wie viel Platz zwischen den Zeilen bleibt",
+        ],
+    ),
+    (
+        "Familia",
+        ["Family", "Família", "Famille", "Schriftfamilie"],
+    ),
+    (
+        "Incluir proporcionales",
+        [
+            "Include proportional",
+            "Incluir proporcionais",
+            "Inclure les proportionnelles",
+            "Proportionale anzeigen",
+        ],
+    ),
+    (
+        "Muestra también las fuentes de ancho variable, que no suelen cuadrar en una terminal",
+        [
+            "Also shows variable-width fonts, which rarely fit well in a terminal",
+            "Mostra também as fontes de largura variável, que não costumam se encaixar num terminal",
+            "Affiche aussi les polices à largeur variable, souvent mal adaptées à un terminal",
+            "Zeigt auch Schriften mit variabler Breite, die selten in ein Terminal passen",
+        ],
+    ),
+    (
+        "Buscar fuente…",
+        [
+            "Search font…",
+            "Buscar fonte…",
+            "Rechercher une police…",
+            "Schriftart suchen…",
+        ],
+    ),
+    (
+        "1 fuente",
+        ["1 font", "1 fonte", "1 police", "1 Schriftart"],
+    ),
+    (
+        "{n} fuentes",
+        ["{n} fonts", "{n} fontes", "{n} polices", "{n} Schriftarten"],
+    ),
+    (
+        "{cuantas} · Para agregar otra, arrastra un archivo .ttf u .otf a la ventana.",
+        [
+            "{cuantas} · To add another, drag a .ttf or .otf file onto the window.",
+            "{cuantas} · Para adicionar outra, arraste um arquivo .ttf ou .otf para a janela.",
+            "{cuantas} · Pour en ajouter, glissez un fichier .ttf ou .otf dans la fenêtre.",
+            "{cuantas} · Zum Hinzufügen eine .ttf- oder .otf-Datei ins Fenster ziehen.",
+        ],
+    ),
+    (
+        "{familia} · {tamano} pt · interlineado {alto}",
+        [
+            "{familia} · {tamano} pt · line height {alto}",
+            "{familia} · {tamano} pt · entrelinha {alto}",
+            "{familia} · {tamano} pt · interligne {alto}",
+            "{familia} · {tamano} pt · Zeilenhöhe {alto}",
+        ],
+    ),
+    (
+        "No encontré fuentes instaladas.",
+        [
+            "No installed fonts found.",
+            "Não encontrei fontes instaladas.",
+            "Aucune police installée trouvée.",
+            "Keine installierten Schriftarten gefunden.",
+        ],
+    ),
+    (
+        "Ninguna fuente coincide con «{busqueda}».",
+        [
+            "No font matches “{busqueda}”.",
+            "Nenhuma fonte corresponde a “{busqueda}”.",
+            "Aucune police ne correspond à « {busqueda} ».",
+            "Keine Schriftart passt zu „{busqueda}“.",
+        ],
+    ),
+    (
+        "Proporcional",
+        [
+            "Proportional",
+            "Proporcional",
+            "Proportionnelle",
+            "Proportional",
+        ],
+    ),
+    (
+        "Shell por defecto",
+        [
+            "Default shell",
+            "Shell padrão",
+            "Shell par défaut",
+            "Standard-Shell",
+        ],
+    ),
+    (
+        "El programa que recibe tus comandos en cada pestaña nueva",
+        [
+            "The program that receives your commands in each new tab",
+            "O programa que recebe seus comandos em cada nova aba",
+            "Le programme qui reçoit vos commandes dans chaque nouvel onglet",
+            "Das Programm, das in jedem neuen Tab deine Befehle empfängt",
+        ],
+    ),
+    (
+        "Abre una pestaña nueva con {atajo}",
+        [
+            "Open a new tab with {atajo}",
+            "Abra uma nova aba com {atajo}",
+            "Ouvrez un nouvel onglet avec {atajo}",
+            "Neuen Tab öffnen mit {atajo}",
+        ],
+    ),
+    (
+        "Buscar actualizaciones",
+        [
+            "Check for updates",
+            "Procurar atualizações",
+            "Rechercher les mises à jour",
+            "Nach Updates suchen",
+        ],
+    ),
+    (
+        "Al abrir Orion, revisa en GitHub si hay una versión nueva y te avisa",
+        [
+            "When Orion opens, checks GitHub for a new version and lets you know",
+            "Ao abrir o Orion, verifica no GitHub se há uma versão nova e avisa você",
+            "À l’ouverture d’Orion, vérifie sur GitHub s’il existe une nouvelle version et vous prévient",
+            "Prüft beim Start auf GitHub, ob es eine neue Version gibt, und sagt Bescheid",
+        ],
+    ),
+    (
+        "Cómo dibuja Orion en la pantalla. Déjalo en Automático salvo que algo se vea mal. Ahora: {motor}. Se aplica al reiniciar.",
+        [
+            "How Orion draws on screen. Leave it on Automatic unless something looks wrong. Now: {motor}. Applies after restart.",
+            "Como o Orion desenha na tela. Deixe em Automático, a menos que algo pareça errado. Agora: {motor}. Vale ao reiniciar.",
+            "La façon dont Orion dessine à l’écran. Laissez sur Automatique sauf problème d’affichage. Actuel : {motor}. Appliqué au redémarrage.",
+            "Wie Orion auf den Bildschirm zeichnet. Auf Automatisch lassen, außer etwas sieht falsch aus. Aktuell: {motor}. Gilt nach Neustart.",
+        ],
+    ),
+    (
+        "Motor gráfico",
+        [
+            "Graphics engine",
+            "Motor gráfico",
+            "Moteur graphique",
+            "Grafik-Engine",
+        ],
+    ),
+    (
+        "Automático",
+        ["Automatic", "Automático", "Automatique", "Automatisch"],
+    ),
+    (
+        "Automático usa el nativo del sistema (DirectX 12 en Windows, Metal en macOS) y, si no arranca, prueba los demás. Cambia a OpenGL si algo se ve mal.",
+        [
+            "Automatic uses the system’s native one (DirectX 12 on Windows, Metal on macOS) and, if it fails to start, tries the others. Switch to OpenGL if something looks wrong.",
+            "Automático usa o nativo do sistema (DirectX 12 no Windows, Metal no macOS) e, se não iniciar, tenta os outros. Mude para OpenGL se algo parecer errado.",
+            "Automatique utilise le moteur natif du système (DirectX 12 sur Windows, Metal sur macOS) et, s’il ne démarre pas, essaie les autres. Passez à OpenGL en cas de problème d’affichage.",
+            "Automatisch nutzt die native Schnittstelle des Systems (DirectX 12 unter Windows, Metal unter macOS) und probiert sonst die anderen. Bei Darstellungsfehlern auf OpenGL wechseln.",
+        ],
+    ),
+    (
+        "Todos estos ajustes en texto (config.toml), para editarlos a mano",
+        [
+            "All these settings as text (config.toml), to edit by hand",
+            "Todos estes ajustes em texto (config.toml), para editar à mão",
+            "Tous ces réglages en texte (config.toml), à modifier à la main",
+            "Alle Einstellungen als Text (config.toml), zum Bearbeiten von Hand",
+        ],
+    ),
+    (
+        "Archivo de configuración",
+        [
+            "Configuration file",
+            "Arquivo de configuração",
+            "Fichier de configuration",
+            "Konfigurationsdatei",
+        ],
+    ),
+    (
+        "No encuentro la carpeta de configuración.",
+        [
+            "I can’t find the configuration folder.",
+            "Não encontro a pasta de configuração.",
+            "Dossier de configuration introuvable.",
+            "Konfigurationsordner nicht gefunden.",
+        ],
+    ),
+    ("Total", ["Total", "Total", "Total", "Gesamt"]),
+];

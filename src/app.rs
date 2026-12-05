@@ -56,6 +56,7 @@ use crate::config::{
     Settings, UI_SCALE, WindowState, config_modified, load_window, reload_settings, save_window,
 };
 use crate::fonts::{apply_font, is_font_file};
+use crate::i18n::{t, tf};
 use crate::logo::Logo;
 use crate::pty::{Error, find_shell, usable_shell};
 use crate::update::{self, State as UpdateState, Updater};
@@ -203,13 +204,16 @@ impl Tab {
         match &self.content {
             Content::Terminal(_) => self
                 .focused()
-                .map_or_else(|| "Grafo".into(), Session::title),
-            Content::Graph(_) => "Grafo".into(),
+                .map_or_else(|| t("Grafo").into(), Session::title),
+            Content::Graph(_) => t("Grafo").into(),
             Content::FileGraph(fg) => {
                 if self.repo.is_some() {
-                    "Mapa de archivos".into()
+                    t("Mapa de archivos").into()
                 } else {
-                    format!("Mapa · {}", folder_name(fg.root()))
+                    tf(
+                        "Mapa · {carpeta}",
+                        &[("carpeta", folder_name(fg.root()).as_str())],
+                    )
                 }
             }
         }
@@ -790,16 +794,18 @@ impl Orion {
         };
         orion.apply_window_look();
         if orion.orchestrate.paused() {
-            orion.show_toast("Quedó un plan sin terminar: ábrelo en Orquestar tarea con agentes");
+            orion.show_toast(t(
+                "Quedó un plan sin terminar: ábrelo en Orquestar tarea con agentes",
+            ));
         }
         if let Some(note) = orion.orchestrate.take_unread_note() {
             orion.show_toast(note);
         }
         // Después de los otros avisos: es el que más importa.
         if let Some(e) = &orion.config_error {
-            let text = format!(
-                "Error en config.toml, {e}. Se usan los valores por defecto y no se guarda nada \
-                 encima hasta que lo arregles (se vuelve a leer solo)."
+            let text = tf(
+                "Error en config.toml, {error}. Se usan los valores por defecto y no se guarda nada encima hasta que lo arregles (se vuelve a leer solo).",
+                &[("error", &e.to_string())],
             );
             orion.show_toast(text);
         }
@@ -837,8 +843,12 @@ impl Orion {
     /// Mac: lo elegido en la barra de menú del sistema. El `bool` es Configuración, que abre o
     /// cierra la ventana como Cmd+, (macOS se queda con esa tecla para el menú).
     #[cfg(target_os = "macos")]
-    fn menu_bar(&self, ctx: &egui::Context) -> (Option<Action>, bool) {
+    fn menu_bar(&mut self, ctx: &egui::Context) -> (Option<Action>, bool) {
         use macmenu::Command;
+        // El menú se arma una vez: si cambió el idioma, se arma de nuevo con los textos nuevos.
+        if self.mac_menu.stale() {
+            self.mac_menu = macmenu::MacMenu::install(ctx);
+        }
         let Some(command) = self.mac_menu.next() else {
             return (None, false);
         };
@@ -866,7 +876,7 @@ impl Orion {
 
     /// Fuera de Mac no hay barra de menú del sistema: todo está en la ventana.
     #[cfg(not(target_os = "macos"))]
-    fn menu_bar(&self, _ctx: &egui::Context) -> (Option<Action>, bool) {
+    fn menu_bar(&mut self, _ctx: &egui::Context) -> (Option<Action>, bool) {
         (None, false)
     }
 
@@ -896,7 +906,10 @@ impl Orion {
                 self.tabs.push(Tab::new(session));
                 self.active = self.tabs.len() - 1;
             }
-            Err(e) => self.show_toast(format!("No pude abrir otra pestaña: {e}")),
+            Err(e) => self.show_toast(tf(
+                "No pude abrir otra pestaña: {error}",
+                &[("error", &e.to_string())],
+            )),
         }
     }
 
@@ -955,8 +968,11 @@ impl Orion {
                 Some(rx)
             }
             (true, ..) => {
-                let tip = "abre el agente desde una pestaña de PowerShell dentro del repo";
-                self.show_toast(format!("No sé en qué repo estás: {tip}"));
+                let tip = t("abre el agente desde una pestaña de PowerShell dentro del repo");
+                self.show_toast(tf(
+                    "No sé en qué repo estás: {consejo}",
+                    &[("consejo", tip)],
+                ));
                 return false;
             }
         };
@@ -1014,13 +1030,16 @@ impl Orion {
                     continue;
                 }
                 Ok(result) => result,
-                Err(TryRecvError::Disconnected) => Err("se cortó al crearlo".into()),
+                Err(TryRecvError::Disconnected) => Err(t("se cortó al crearlo").into()),
             };
             let job = self.worktree_jobs.swap_remove(i);
             let path = match result {
                 Ok(path) => path,
                 Err(e) => {
-                    self.show_toast(format!("No pude crear el worktree: {e}"));
+                    self.show_toast(tf(
+                        "No pude crear el worktree: {error}",
+                        &[("error", &e.to_string())],
+                    ));
                     continue;
                 }
             };
@@ -1149,7 +1168,7 @@ impl Orion {
             );
             project::save_saved(&self.saved);
         } else {
-            self.project.error = Some("No se pudo abrir el proyecto (ver el aviso).".into());
+            self.project.error = Some(t("No se pudo abrir el proyecto (ver el aviso).").into());
         }
     }
 
@@ -1163,8 +1182,11 @@ impl Orion {
             .into_iter()
             .find(|c| c.name(&self.settings) == saved.agent);
         match choice {
-            _ if !saved.dir.is_dir() => self.show_toast("La carpeta del proyecto ya no existe"),
-            None => self.show_toast(format!("El agente {} ya no está disponible", saved.agent)),
+            _ if !saved.dir.is_dir() => self.show_toast(t("La carpeta del proyecto ya no existe")),
+            None => self.show_toast(tf(
+                "El agente {agente} ya no está disponible",
+                &[("agente", saved.agent.as_str())],
+            )),
             Some(choice) => self.launch_project(ctx, saved.dir, choice, saved.worktree),
         }
     }
@@ -1202,15 +1224,21 @@ impl Orion {
                 }
             }
             let kept = if kept > 0 {
-                format!(" ({kept} con cambios sin guardar, se dejaron)")
+                tf(
+                    " ({n} con cambios sin guardar, se dejaron)",
+                    &[("n", &kept.to_string())],
+                )
             } else {
                 String::new()
             };
-            let _ = tx.send(format!("Worktrees limpiados: {removed}{kept}"));
+            let _ = tx.send(tf(
+                "Worktrees limpiados: {quitados}{detalle}",
+                &[("quitados", &removed.to_string()), ("detalle", &kept)],
+            ));
             ctx.request_repaint();
         });
         self.cleaning = Some(rx);
-        self.show_toast("Limpiando worktrees…");
+        self.show_toast(t("Limpiando worktrees…"));
     }
 
     /// Pone al día `AGENTS.md` en el repo de la pestaña `i`: la estructura entre los marcadores y
@@ -1218,11 +1246,14 @@ impl Orion {
     /// toca, y el resultado queda sin commitear: se revisa en la pestaña Grafo como cualquier cambio.
     fn update_map(&mut self, i: usize) {
         let Some(repo) = self.tabs.get(i).and_then(|t| t.repo.clone()) else {
-            return self.show_toast("Esta pestaña no está en un repo");
+            return self.show_toast(t("Esta pestaña no está en un repo"));
         };
         match crate::project_map::update(&repo) {
             Ok(summary) => self.show_toast(summary.text()),
-            Err(e) => self.show_toast(format!("No pude actualizar el mapa: {e}")),
+            Err(e) => self.show_toast(tf(
+                "No pude actualizar el mapa: {error}",
+                &[("error", &e.to_string())],
+            )),
         }
     }
 
@@ -1246,11 +1277,11 @@ impl Orion {
             match state {
                 Ok((branch, s)) if !s.dirty && s.commits.is_empty() => {
                     if let Err(e) = crate::agents::remove_worktree(repo, path, &branch) {
-                        self.show_toast(format!("No pude borrar el worktree vacío: {e}"));
+                        self.show_toast(tf("No pude borrar el worktree vacío: {error}", &[("error", &e.to_string())]));
                     }
                 }
                 _ => self.show_toast(
-                    "El worktree tiene trabajo: clic derecho → Ver cambios / Fusionar antes de cerrar",
+                    t("El worktree tiene trabajo: clic derecho → Ver cambios / Fusionar antes de cerrar"),
                 ),
             }
         }
@@ -1312,7 +1343,7 @@ impl Orion {
                 _ => None,
             });
         let Some(target) = target else {
-            self.show_toast("No sé en qué carpeta estás");
+            self.show_toast(t("No sé en qué carpeta estás"));
             return;
         };
         let target_key = same_path_key(&target);
@@ -1337,7 +1368,10 @@ impl Orion {
         };
         match review::Review::load(repo, worktree.clone()) {
             Ok(review) => self.review = Some(review),
-            Err(e) => self.show_toast(format!("No pude leer los cambios: {e}")),
+            Err(e) => self.show_toast(tf(
+                "No pude leer los cambios: {error}",
+                &[("error", &e.to_string())],
+            )),
         }
     }
 
@@ -1350,11 +1384,17 @@ impl Orion {
         };
         let result = crate::agents::current_branch(worktree).and_then(|branch| {
             let into = crate::agents::current_branch(repo)?;
-            crate::agents::merge_branch(repo, &branch)
-                .map(|_| format!("{branch} fusionada en {into}"))
+            crate::agents::merge_branch(repo, &branch).map(|_| {
+                tf(
+                    "{rama} fusionada en {destino}",
+                    &[("rama", &branch), ("destino", &into)],
+                )
+            })
         });
         self.review = None;
-        self.show_toast(result.unwrap_or_else(|e| format!("No se fusionó: {e}")));
+        self.show_toast(
+            result.unwrap_or_else(|e| tf("No se fusionó: {error}", &[("error", &e.to_string())])),
+        );
     }
 
     /// Borra el worktree y la rama de la pestaña `i` y la cierra. La confirmación ya la dio la ventana.
@@ -1379,8 +1419,11 @@ impl Orion {
         let result =
             branch.and_then(|b| crate::agents::discard_worktree(&repo, &worktree, &b).map(|_| b));
         self.show_toast(match result {
-            Ok(branch) => format!("Rama {branch} descartada"),
-            Err(e) => format!("No pude descartar el worktree: {e}"),
+            Ok(branch) => tf("Rama {rama} descartada", &[("rama", &branch)]),
+            Err(e) => tf(
+                "No pude descartar el worktree: {error}",
+                &[("error", &e.to_string())],
+            ),
         });
     }
 
@@ -1391,7 +1434,7 @@ impl Orion {
             return;
         };
         if self.view_full() {
-            return self.show_toast(FULL_VIEW);
+            return self.show_toast(t(FULL_VIEW));
         }
         let Some(&Session { kind, .. }) = tab.focused() else {
             return; // una pestaña Grafo no se divide
@@ -1404,7 +1447,12 @@ impl Orion {
         let (repo, worktree, branch) = (tab.repo.clone(), tab.worktree.clone(), tab.branch.clone());
         let mut session = match Session::new_in(ctx, grid, kind, cwd.as_deref()) {
             Ok(session) => session,
-            Err(e) => return self.show_toast(format!("No pude abrir otra terminal: {e}")),
+            Err(e) => {
+                return self.show_toast(tf(
+                    "No pude abrir otra terminal: {error}",
+                    &[("error", &e.to_string())],
+                ));
+            }
         };
         session.cwd = cwd;
         let mut tab = Tab::new(session);
@@ -1443,7 +1491,7 @@ impl Orion {
             return;
         };
         if side.is_some() && view.get(id).is_none() && self.view_full() {
-            return self.show_toast(FULL_VIEW);
+            return self.show_toast(t(FULL_VIEW));
         }
         if let Some(next) = moved(view, target, id, side) {
             self.view = Some(next);
@@ -1691,7 +1739,10 @@ impl Orion {
             Action::InstallUpdate(version) => self.updater.install(ctx, version),
             Action::RestartForUpdate => match update::restart() {
                 Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                Err(e) => self.show_toast(format!("No pude reiniciar: {e}")),
+                Err(e) => self.show_toast(tf(
+                    "No pude reiniciar: {error}",
+                    &[("error", &e.to_string())],
+                )),
             },
             Action::Backdrop(i) => {
                 let mut new = self.settings.clone();
@@ -1725,11 +1776,14 @@ impl Orion {
             Ok(new) => {
                 self.config_error = None;
                 self.apply_settings(ctx, new);
-                self.show_toast("Configuración recargada");
+                self.show_toast(t("Configuración recargada"));
             }
             // Mientras tenga errores se sigue usando la configuración anterior, y no se guarda encima.
             Err(e) => {
-                self.show_toast(format!("Error en config.toml, {e}"));
+                self.show_toast(tf(
+                    "Error en config.toml, {error}",
+                    &[("error", &e.to_string())],
+                ));
                 self.config_error = Some(e);
             }
         }
@@ -1751,8 +1805,9 @@ impl Orion {
                 && let Some(pane) = tab.agent_run
                 && let Some(session) = tab.panes_mut().and_then(|p| p.get_mut(pane))
             {
-                session.alert = Some(format!(
-                    "El agente {name} terminó con error (código {code})"
+                session.alert = Some(tf(
+                    "El agente {nombre} terminó con error (código {codigo})",
+                    &[("nombre", &name), ("codigo", &code.to_string())],
                 ));
                 failed = session.alert.clone();
                 tab.agent_notified = true;
@@ -1906,7 +1961,7 @@ impl Orion {
                 if grip.drag_started() {
                     egui::DragAndDrop::set_payload(&ctx, TabDrag { id, title });
                 }
-                grip.on_hover_text("Arrástrala a otro lugar de la vista");
+                grip.on_hover_text(t("Arrástrala a otro lugar de la vista"));
             }
             if let Some(at) = close_at
                 && !dragging
@@ -1914,10 +1969,11 @@ impl Orion {
             {
                 let button_id = ui.scope_id().with(("quitar-panel", id));
                 let button = chrome::icon_button(ui, at, button_id, chrome::Icon::Close);
-                let tip = keys!(
-                    "Quitar de la vista   ",
-                    "+Shift+W",
-                    "\nSigue abierta en la barra lateral"
+                let tip = format!(
+                    "{}{}{}",
+                    t("Quitar de la vista"),
+                    keys!("   ", "+Shift+W", ""),
+                    t("\nSigue abierta en la barra lateral"),
                 );
                 if button.on_hover_text(tip).clicked() {
                     close = Some(id);
@@ -2093,7 +2149,7 @@ impl Orion {
                 );
                 let note = (landing && stays).then(|| {
                     painter.layout_no_wrap(
-                        "Se queda aquí".into(),
+                        t("Se queda aquí").into(),
                         egui::FontId::proportional(12.0),
                         theme().muted().gamma_multiply(shown),
                     )
@@ -2371,16 +2427,19 @@ impl eframe::App for Orion {
             self.watch_config(ctx);
             match self.updater.state() {
                 UpdateState::UpToDate if self.update_asked => {
-                    self.show_toast(format!("Orion está al día ({})", update::CURRENT));
+                    self.show_toast(tf(
+                        "Orion está al día ({versión})",
+                        &[("versión", update::CURRENT)],
+                    ));
                     self.update_asked = false;
                 }
                 UpdateState::CheckFailed(e) if self.update_asked => {
-                    self.show_toast(format!("Actualización: {e}"));
+                    self.show_toast(tf("Actualización: {error}", &[("error", &e.to_string())]));
                     self.update_asked = false;
                     self.updater.dismiss();
                 }
                 UpdateState::Failed(e) => {
-                    self.show_toast(format!("Actualización: {e}"));
+                    self.show_toast(tf("Actualización: {error}", &[("error", &e.to_string())]));
                     self.updater.dismiss();
                 }
                 _ => {}
@@ -2410,11 +2469,14 @@ impl eframe::App for Orion {
             let lines = text.lines().count().max(1);
             ctx.copy_text(text);
             let what = if lines == 1 {
-                "1 línea".into()
+                t("1 línea").into()
             } else {
-                format!("{lines} líneas")
+                tf("{n} líneas", &[("n", &lines.to_string())])
             };
-            self.show_toast(format!("Copiado al portapapeles ({what})"));
+            self.show_toast(tf(
+                "Copiado al portapapeles ({cuanto})",
+                &[("cuanto", &what)],
+            ));
         }
         if pending {
             ctx.request_repaint(); // quedó salida: seguir en el próximo frame
@@ -2513,17 +2575,20 @@ impl eframe::App for Orion {
         // Resultado de buscar actualizaciones a mano.
         match self.updater.state() {
             UpdateState::UpToDate if self.update_asked => {
-                self.show_toast(format!("Orion está al día ({})", update::CURRENT));
+                self.show_toast(tf(
+                    "Orion está al día ({versión})",
+                    &[("versión", update::CURRENT)],
+                ));
                 self.update_asked = false;
             }
             UpdateState::CheckFailed(e) if self.update_asked => {
-                self.show_toast(format!("Actualización: {e}"));
+                self.show_toast(tf("Actualización: {error}", &[("error", &e.to_string())]));
                 self.update_asked = false;
                 self.updater.dismiss();
             }
             // Instalar siempre lo pediste con un clic: el error se muestra siempre.
             UpdateState::Failed(e) => {
-                self.show_toast(format!("Actualización: {e}"));
+                self.show_toast(tf("Actualización: {error}", &[("error", &e.to_string())]));
                 self.updater.dismiss();
             }
             _ => {}
@@ -2631,7 +2696,13 @@ impl eframe::App for Orion {
         if let Some(perf) = &mut self.perf {
             // cpu_usage es del frame anterior (este todavía no terminó).
             perf.frame(frame.info().cpu_usage.unwrap_or(0.0));
-            let text = format!("{:.1} ms/frame · {} frames/s", perf.avg_ms, perf.fps);
+            let text = tf(
+                "{ms} ms/frame · {fps} frames/s",
+                &[
+                    ("ms", &format!("{:.1}", perf.avg_ms)),
+                    ("fps", &perf.fps.to_string()),
+                ],
+            );
             let font = egui::FontId::monospace(12.0);
             let pos = area.right_top() + egui::vec2(-10.0, 6.0);
             let color = theme().ansi[3];

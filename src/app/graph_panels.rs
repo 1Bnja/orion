@@ -10,6 +10,7 @@ use super::graph_actions::{Actions, Target, open_file};
 use crate::colors::{surface, theme};
 use crate::git_graph::{self, Commit, Details, FileChange, RefItem, Refs};
 use crate::git_ops;
+use crate::i18n::{t, tf};
 use crate::logo::Logo;
 use eframe::egui::{self, FontId, RichText, Sense, pos2, vec2};
 use std::collections::HashMap;
@@ -265,9 +266,9 @@ impl Panels {
                 self.notice = None;
             }
             None => {
-                self.notice = Some(format!(
-                    "El commit {} no está cargado: prueba «Cargar más» o «Todas las ramas».",
-                    short(hash)
+                self.notice = Some(tf(
+                    "El commit {hash} no está cargado: prueba «Cargar más» o «Todas las ramas».",
+                    &[("hash", short(hash))],
                 ));
             }
         }
@@ -318,11 +319,11 @@ impl Panels {
                     label(
                         ui.painter(),
                         rect,
-                        format!("Solo {branch}"),
+                        tf("Solo {branch}", &[("branch", branch)]),
                         medium(12.5),
                         theme().fg,
                     );
-                    if icon_text_button(ui, Icon::GitBranch, "Todas las ramas", true).clicked() {
+                    if icon_text_button(ui, Icon::GitBranch, t("Todas las ramas"), true).clicked() {
                         change = Some(None);
                     }
                     ui.separator();
@@ -364,7 +365,7 @@ impl Panels {
                             if title == "Agentes" && items.is_empty() {
                                 continue;
                             }
-                            if section_header(ui, icon, title, items.len(), open) {
+                            if section_header(ui, icon, t(title), items.len(), open) {
                                 match slot {
                                     Some(i) => self.sections[i] = !open,
                                     None => self.agents_open = !open,
@@ -378,9 +379,12 @@ impl Panels {
                             let branches = local || title == "Remotas";
                             let merged = actions.merged_count();
                             if title == "Ramas" && merged > 0 {
-                                let text = format!("Borrar fusionadas ({merged})");
+                                let text = tf(
+                                    "Borrar fusionadas ({merged})",
+                                    &[("merged", &merged.to_string())],
+                                );
                                 if icon_text_button(ui, Icon::Trash, &text, true)
-                                    .on_hover_text("Borrar ramas ya fusionadas…")
+                                    .on_hover_text(t("Borrar ramas ya fusionadas…"))
                                     .clicked()
                                 {
                                     actions.ask_delete_merged();
@@ -424,7 +428,7 @@ impl Panels {
                                     );
                                     let id = egui::Id::unique(("grafo-plan", &item.name));
                                     if icon_button(ui, button, id, Icon::ExternalLink)
-                                        .on_hover_text("Ver su tarjeta en el orquestador")
+                                        .on_hover_text(t("Ver su tarjeta en el orquestador"))
                                         .clicked()
                                     {
                                         self.open_plan = Some(item.name.clone());
@@ -472,10 +476,10 @@ impl Panels {
                                 label(ui.painter(), text_rect, name, font, color);
                                 let mut hover = format!("{}\n{}", item.name, short(&item.target));
                                 if in_plan {
-                                    hover += "\nDe un plan del orquestador en curso";
+                                    hover += t("\nDe un plan del orquestador en curso");
                                 }
                                 if merged {
-                                    hover += "\nYa fusionada en la rama actual";
+                                    hover += t("\nYa fusionada en la rama actual");
                                 }
                                 let response = response.on_hover_text(hover);
                                 if response.clicked() {
@@ -498,7 +502,7 @@ impl Panels {
                                         let only = icon_text_button(
                                             ui,
                                             Icon::GitBranch,
-                                            "Solo esta rama",
+                                            t("Solo esta rama"),
                                             true,
                                         );
                                         if only.clicked() {
@@ -510,12 +514,12 @@ impl Panels {
                                             && icon_text_button(
                                                 ui,
                                                 Icon::FileDiff,
-                                                "Comparar con la rama actual",
+                                                t("Comparar con la rama actual"),
                                                 true,
                                             )
-                                            .on_hover_text(format!(
-                                                "Lo que cambia de {current} a {}",
-                                                item.name
+                                            .on_hover_text(tf(
+                                                "Lo que cambia de {current} a {to}",
+                                                &[("current", current), ("to", &item.name)],
                                             ))
                                             .clicked()
                                         {
@@ -526,7 +530,7 @@ impl Panels {
                                             && icon_text_button(
                                                 ui,
                                                 Icon::ExternalLink,
-                                                "Ver en el orquestador",
+                                                t("Ver en el orquestador"),
                                                 true,
                                             )
                                             .clicked()
@@ -549,7 +553,7 @@ impl Panels {
                                 label(
                                     ui.painter(),
                                     rect.shrink2(vec2(24.0, 0.0)),
-                                    "Vacío",
+                                    t("Vacío"),
                                     FontId::proportional(12.0),
                                     theme().muted(),
                                 );
@@ -732,7 +736,7 @@ impl Panels {
         let mut stop = false;
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Comparando")
+                RichText::new(t("Comparando"))
                     .font(medium(13.0))
                     .color(theme().fg),
             );
@@ -746,9 +750,9 @@ impl Panels {
                 ui.make_persistent_id("dejar-de-comparar"),
                 Icon::Close,
             );
-            stop = close.on_hover_text("Dejar de comparar").clicked();
+            stop = close.on_hover_text(t("Dejar de comparar")).clicked();
         });
-        for ((hash, subject), arrow) in ends.iter().zip(["Desde", "Hasta"]) {
+        for ((hash, subject), arrow) in ends.iter().zip([t("Desde"), t("Hasta")]) {
             ui.horizontal(|ui| {
                 ui.weak(arrow);
                 ui.label(RichText::new(short(hash)).monospace());
@@ -759,7 +763,7 @@ impl Panels {
         }
         if let Some(Some(Err(e))) = self.details.get(id) {
             let error = ui.visuals().error_fg_color;
-            ui.colored_label(error, format!("No pude compararlos: {e}"));
+            ui.colored_label(error, tf("No pude compararlos: {e}", &[("e", e.as_str())]));
         }
         stop
     }
@@ -787,7 +791,7 @@ impl Panels {
             Icon::Copy,
         );
         if copy
-            .on_hover_text(format!("Copiar hash\n{}", commit.id))
+            .on_hover_text(tf("Copiar hash\n{id}", &[("id", commit.id.as_str())]))
             .clicked()
         {
             ui.ctx().copy_text(commit.id.clone());
@@ -801,7 +805,10 @@ impl Panels {
             Some(Some(Err(e))) => {
                 ui.label(&commit.subject);
                 let error = ui.visuals().error_fg_color;
-                ui.colored_label(error, format!("No pude leer el detalle: {e}"));
+                ui.colored_label(
+                    error,
+                    tf("No pude leer el detalle: {e}", &[("e", e.as_str())]),
+                );
             }
             _ => {
                 ui.label(&commit.subject);
@@ -812,9 +819,9 @@ impl Panels {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.weak(if commit.parents.len() == 1 {
-                    "Padre:"
+                    t("Padre:")
                 } else {
-                    "Padres:"
+                    t("Padres:")
                 });
                 for parent in &commit.parents {
                     if ui.link(RichText::new(short(parent)).monospace()).clicked() {
@@ -834,7 +841,7 @@ impl Panels {
             label(
                 ui.painter(),
                 rect,
-                "Sin cambios de archivos.",
+                t("Sin cambios de archivos."),
                 FontId::proportional(12.0),
                 theme().muted(),
             );
@@ -884,7 +891,7 @@ impl Panels {
                     x += label(
                         ui.painter(),
                         tag_rect,
-                        if wip { "nuevo" } else { "bin" },
+                        if wip { t("nuevo") } else { t("bin") },
                         small.clone(),
                         theme().muted(),
                     ) + 8.0;
@@ -926,8 +933,8 @@ impl Panels {
             ui.painter(),
             egui::Rect::from_min_max(rect.min, pos2(close_rect.min.x - 6.0, rect.max.y)),
             match key.0.as_str() {
-                STAGED => format!("{} · preparado", key.1),
-                WIP => format!("{} · sin preparar", key.1),
+                STAGED => tf("{name} · preparado", &[("name", &key.1)]),
+                WIP => tf("{name} · sin preparar", &[("name", &key.1)]),
                 _ => key.1.clone(),
             },
             medium(12.5),
@@ -939,7 +946,7 @@ impl Panels {
             ui.make_persistent_id("cerrar-diff"),
             Icon::Close,
         );
-        if close.on_hover_text("Cerrar diff").clicked() {
+        if close.on_hover_text(t("Cerrar diff")).clicked() {
             self.file = None;
         }
         self.fetch_diff(ctx, &key);
@@ -949,13 +956,13 @@ impl Panels {
             }
             Some(Err(e)) => {
                 let error = ui.visuals().error_fg_color;
-                ui.colored_label(error, format!("No pude leer el diff: {e}"));
+                ui.colored_label(error, tf("No pude leer el diff: {e}", &[("e", e.as_str())]));
             }
             Some(Ok(diff)) if diff.lines.is_empty() => {
-                ui.weak("Sin diff de texto (binario o sin cambios).");
+                ui.weak(t("Sin diff de texto (binario o sin cambios)."));
             }
             Some(Ok(diff)) => {
-                let t = theme();
+                let th = theme();
                 let height = ui.spacing().interact_size.y;
                 // Los bloques se pueden preparar o quitar solo en el WIP, con el diff entero.
                 let staged = key.0 == STAGED;
@@ -969,15 +976,15 @@ impl Panels {
                     .show_rows(ui, height, count, |ui, rows| {
                         for i in rows {
                             let Some(line) = diff.lines.get(i) else {
-                                ui.weak("… diff recortado: es demasiado largo.");
+                                ui.weak(t("… diff recortado: es demasiado largo."));
                                 continue;
                             };
                             let kind = line_kind(line);
                             let color = match kind {
-                                LineKind::Added => t.ansi[2],
-                                LineKind::Removed => t.ansi[1],
-                                LineKind::Hunk => t.muted(),
-                                LineKind::Plain => t.fg,
+                                LineKind::Added => th.ansi[2],
+                                LineKind::Removed => th.ansi[1],
+                                LineKind::Hunk => th.muted(),
+                                LineKind::Plain => th.fg,
                             };
                             // La fuente monoespaciada no tiene glifo para el tabulador.
                             let shown = line.trim_end_matches('\r').replace('\t', "    ");
@@ -989,9 +996,9 @@ impl Panels {
                                     && let Some(patch) = git_ops::hunk_patch(&diff.lines, i)
                                 {
                                     let (icon, text) = if staged {
-                                        (Icon::Close, "Quitar bloque")
+                                        (Icon::Close, t("Quitar bloque"))
                                     } else {
-                                        (Icon::Plus, "Preparar bloque")
+                                        (Icon::Plus, t("Preparar bloque"))
                                     };
                                     if icon_text_button(ui, icon, text, !busy).clicked() && !busy {
                                         apply = Some(patch);
@@ -1034,7 +1041,7 @@ impl Panels {
             ui.make_persistent_id("ocultar-aviso"),
             Icon::Close,
         );
-        if close.on_hover_text("Ocultar aviso").clicked() {
+        if close.on_hover_text(t("Ocultar aviso")).clicked() {
             self.notice = None;
         }
     }

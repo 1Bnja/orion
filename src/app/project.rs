@@ -6,6 +6,7 @@ use super::chrome::{Icon, draw_icon_size, draw_logo, medium};
 use super::overlay::{self, Button, Kind, dim_text, faint_text, mix, panel_fill, tint};
 use super::{AgentChoice, Orion, folder_name};
 use crate::colors::theme;
+use crate::i18n::{t, tf};
 use crate::logo::Logo;
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
@@ -302,7 +303,7 @@ fn path_field(ui: &mut Ui, p: &mut Project, width: f32, asked: &mut Asked) {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let (icon, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
                 draw_icon_size(ui, Icon::Folder, icon.center(), dim_text(), 15.0);
-                let hint = RichText::new("Pega la ruta del repo o usa Examinar")
+                let hint = RichText::new(t("Pega la ruta del repo o usa Examinar"))
                     .size(13.5)
                     .color(faint_text());
                 let field = ui.add(
@@ -324,7 +325,7 @@ fn path_field(ui: &mut Ui, p: &mut Project, width: f32, asked: &mut Asked) {
                     if typed.is_dir() {
                         asked.chosen = Some(typed);
                     } else {
-                        p.error = Some("Esa carpeta no existe.".into());
+                        p.error = Some(t("Esa carpeta no existe.").into());
                     }
                 }
             });
@@ -336,17 +337,21 @@ fn repo_status(ui: &mut Ui, p: &Project) {
     match (&p.error, &p.repo) {
         (Some(e), _) => note(ui, e, theme().ansi[1]),
         (None, Some(Ok(root))) => {
-            let branch = (p.branch.as_deref()).map_or(String::new(), |b| format!(" · rama {b}"));
+            let branch = (p.branch.as_deref())
+                .map_or(String::new(), |b| tf(" · rama {rama}", &[("rama", b)]));
             ui.horizontal(|ui| {
                 let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                 draw_icon_size(ui, Icon::Check, icon.center(), dim_text(), 13.0);
-                let text = format!("Repo git {}{branch}", folder_name(root));
+                let text = tf(
+                    "Repo git {repo}{rama}",
+                    &[("repo", &folder_name(root)), ("rama", &branch)],
+                );
                 note(ui, &text, dim_text());
             });
         }
         (None, Some(Err(_))) => note(
             ui,
-            "No es un repo git: los agentes pueden trabajar ahí, pero sin rama nueva.",
+            t("No es un repo git: los agentes pueden trabajar ahí, pero sin rama nueva."),
             theme().ansi[1],
         ),
         (None, None) => {}
@@ -380,8 +385,11 @@ impl Orion {
     /// Para qué sirve un agente, en una línea (lo que sale debajo de su nombre).
     fn about(&self, choice: AgentChoice) -> String {
         match choice {
-            AgentChoice::Provider(i) => crate::agents::PROVIDERS[i].about.into(),
-            AgentChoice::Profile(i) => format!("Perfil · {}", self.settings.agents[i].command),
+            AgentChoice::Provider(i) => t(crate::agents::PROVIDERS[i].about).into(),
+            AgentChoice::Profile(i) => tf(
+                "Perfil · {comando}",
+                &[("comando", &self.settings.agents[i].command)],
+            ),
         }
     }
 
@@ -389,11 +397,13 @@ impl Orion {
     fn project_blocker(&self) -> Option<&'static str> {
         let p = &self.project;
         if p.dir.is_none() {
-            Some("Elige un repositorio")
+            Some(t("Elige un repositorio"))
         } else if p.picked.is_empty() {
-            Some("Marca al menos un agente")
+            Some(t("Marca al menos un agente"))
         } else if p.worktree && !p.repo.as_ref().is_some_and(|r| r.is_ok()) {
-            Some("Para una rama nueva, la carpeta tiene que ser un repo git")
+            Some(t(
+                "Para una rama nueva, la carpeta tiene que ser un repo git",
+            ))
         } else {
             None
         }
@@ -432,40 +442,50 @@ impl Orion {
         let shown = overlay::show(ctx, "proyecto", open, WIDTH, TOP, |ui| {
             let top = overlay::header(
                 ui,
-                "Nuevo proyecto",
-                "Un repo y los agentes que trabajarán en él, cada uno en su pestaña",
-                "Cerrar (Esc)",
+                t("Nuevo proyecto"),
+                t("Un repo y los agentes que trabajarán en él, cada uno en su pestaña"),
+                t("Cerrar (Esc)"),
             );
             asked.close |= top.close;
             overlay::divider(ui);
             let picked = p.picked.len();
             let body = |ui: &mut Ui, asked: &mut Asked| {
-                section(ui, "Repositorio", "la carpeta donde trabajarán");
+                section(ui, t("Repositorio"), t("la carpeta donde trabajarán"));
                 // El botón primero, desde la derecha: el campo ocupa justo lo que queda. La fila tiene
                 // alto fijo: sin él, centrar en vertical estira el panel hasta el fondo de la ventana.
                 let row = vec2(ui.available_width(), 36.0);
                 let layout = egui::Layout::right_to_left(egui::Align::Center);
                 ui.allocate_ui_with_layout(row, layout, |ui| {
-                    if Button::new("Examinar…", Kind::Secondary).show(ui).clicked() {
+                    if Button::new(t("Examinar…"), Kind::Secondary)
+                        .show(ui)
+                        .clicked()
+                    {
                         asked.browse = true;
                     }
                     let width = ui.available_width();
                     path_field(ui, p, width, asked);
                 });
                 repo_status(ui, p);
-                folder_chips(ui, "Recientes", &recents, p.dir.as_ref(), asked);
-                folder_chips(ui, "Junto a este repo", &p.siblings, p.dir.as_ref(), asked);
+                folder_chips(ui, t("Recientes"), &recents, p.dir.as_ref(), asked);
+                folder_chips(
+                    ui,
+                    t("Junto a este repo"),
+                    &p.siblings,
+                    p.dir.as_ref(),
+                    asked,
+                );
 
                 section(
                     ui,
-                    "Agentes",
-                    "marca uno o varios; cada uno abre su pestaña",
+                    t("Agentes"),
+                    t("marca uno o varios; cada uno abre su pestaña"),
                 );
                 if choices.is_empty() {
                     note(
                         ui,
-                        "No encuentro agentes instalados (Claude Code, Codex, Gemini…) ni perfiles \
-                         [[agent]] en config.toml.",
+                        t(
+                            "No encuentro agentes instalados (Claude Code, Codex, Gemini…) ni perfiles [[agent]] en config.toml.",
+                        ),
                         dim_text(),
                     );
                 }
@@ -489,14 +509,18 @@ impl Orion {
                     });
                 }
 
-                section(ui, "Rama", "");
+                section(ui, t("Rama"), "");
                 let several = p.picked.len() > 1;
                 let detail = if several {
-                    "Con varios agentes, cada uno trabaja en su propia rama orion/… para no pisarse"
+                    t(
+                        "Con varios agentes, cada uno trabaja en su propia rama orion/… para no pisarse",
+                    )
                 } else {
-                    "Crea un git worktree en .orion/worktrees y una rama orion/…; tu carpeta no se toca"
+                    t(
+                        "Crea un git worktree en .orion/worktrees y una rama orion/…; tu carpeta no se toca",
+                    )
                 };
-                let title = "Trabajar en una rama nueva";
+                let title = t("Trabajar en una rama nueva");
                 if switch_row(ui, title, detail, p.worktree, !several).clicked() {
                     asked.worktree = Some(!p.worktree);
                 }
@@ -562,7 +586,7 @@ impl Orion {
         // La ventana la cierra `launch_project` solo si salió bien: si falla, sigue abierta para
         // corregir y muestra el error. Cerrarla acá convertiría un fallo en algo invisible.
         if picks.is_empty() {
-            self.project.error = Some("Los agentes marcados ya no están disponibles.".into());
+            self.project.error = Some(t("Los agentes marcados ya no están disponibles.").into());
             return None;
         }
         Some((dir, picks, self.project.worktree))
@@ -577,11 +601,11 @@ fn footer(ui: &mut Ui, picked: usize, blocker: Option<&str>, asked: &mut Asked) 
             ui.horizontal(|ui| {
                 ui.set_height(34.0);
                 overlay::keys(ui, "Esc");
-                note(ui, "Cerrar", faint_text());
+                note(ui, t("Cerrar"), faint_text());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let text = match picked {
-                        0 | 1 => "Abrir proyecto".to_string(),
-                        n => format!("Abrir {n} agentes"),
+                        0 | 1 => t("Abrir proyecto").to_string(),
+                        n => tf("Abrir {n} agentes", &[("n", &n.to_string())]),
                     };
                     let button = Button::new(&text, Kind::Primary)
                         .keys(keys!("+Enter"))

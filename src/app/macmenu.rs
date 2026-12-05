@@ -2,6 +2,7 @@
 //! ventana. Los atajos del menú (Cmd+Shift+T, Cmd+,…) los atrapa macOS antes que la ventana:
 //! por eso en Mac `shortcuts` no los repite.
 
+use crate::i18n::{Lang, t};
 use eframe::egui;
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{AboutMetadata, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -104,6 +105,8 @@ pub(super) struct MacMenu {
     /// macOS no se queda con el menú: si se suelta, la barra queda vacía.
     _menu: Menu,
     events: Receiver<Command>,
+    /// El idioma con el que se armó: si cambia, `stale` pide armarlo de nuevo.
+    lang: Lang,
 }
 
 impl MacMenu {
@@ -121,7 +124,7 @@ impl MacMenu {
                     };
                     Accelerator::new(mods, code)
                 });
-                MenuItem::with_id(id, text, true, accelerator)
+                MenuItem::with_id(id, t(text), true, accelerator)
             })
             .collect();
         let item = |id: &str| -> &dyn IsMenuItem {
@@ -129,7 +132,7 @@ impl MacMenu {
         };
         let separator = PredefinedMenuItem::separator();
         let about = PredefinedMenuItem::about(
-            Some("Acerca de Orion"),
+            Some(t("Acerca de Orion")),
             Some(AboutMetadata {
                 name: Some("Orion".into()),
                 version: Some(crate::update::CURRENT.into()),
@@ -137,15 +140,15 @@ impl MacMenu {
             }),
         );
         let (services, hide, hide_others, show_all) = (
-            PredefinedMenuItem::services(Some("Servicios")),
-            PredefinedMenuItem::hide(Some("Ocultar Orion")),
-            PredefinedMenuItem::hide_others(Some("Ocultar otros")),
-            PredefinedMenuItem::show_all(Some("Mostrar todo")),
+            PredefinedMenuItem::services(Some(t("Servicios"))),
+            PredefinedMenuItem::hide(Some(t("Ocultar Orion"))),
+            PredefinedMenuItem::hide_others(Some(t("Ocultar otros"))),
+            PredefinedMenuItem::show_all(Some(t("Mostrar todo"))),
         );
         let (minimize, fullscreen, front) = (
-            PredefinedMenuItem::minimize(Some("Minimizar")),
-            PredefinedMenuItem::fullscreen(Some("Pantalla completa")),
-            PredefinedMenuItem::bring_all_to_front(Some("Traer todo al frente")),
+            PredefinedMenuItem::minimize(Some(t("Minimizar"))),
+            PredefinedMenuItem::fullscreen(Some(t("Pantalla completa"))),
+            PredefinedMenuItem::bring_all_to_front(Some(t("Traer todo al frente"))),
         );
         let submenu = |text: &str, items: &[&dyn IsMenuItem]| {
             Submenu::with_items(text, true, items).expect("submenú")
@@ -170,7 +173,7 @@ impl MacMenu {
         );
         // File-like: open things, then splits, then close.
         let file = submenu(
-            "Archivo",
+            t("Archivo"),
             &[
                 item("new-tab"),
                 item("new-project"),
@@ -183,7 +186,7 @@ impl MacMenu {
         );
         // View: layout first, then look (theme / type size).
         let view = submenu(
-            "Ver",
+            t("Ver"),
             &[
                 item("sidebar"),
                 item("palette"),
@@ -193,7 +196,7 @@ impl MacMenu {
                 item("font-smaller"),
             ],
         );
-        let window = submenu("Ventana", &[&minimize, &fullscreen, &separator, &front]);
+        let window = submenu(t("Ventana"), &[&minimize, &fullscreen, &separator, &front]);
         let menu = Menu::with_items(&[&app, &file, &view, &window]).expect("menú");
         menu.init_for_nsapp();
         window.set_as_windows_menu_for_nsapp();
@@ -210,7 +213,13 @@ impl MacMenu {
         Self {
             _menu: menu,
             events,
+            lang: crate::i18n::lang(),
         }
+    }
+
+    /// Si el idioma cambió desde que se armó el menú: el que llama lo vuelve a armar con `install`.
+    pub(super) fn stale(&self) -> bool {
+        self.lang != crate::i18n::lang()
     }
 
     /// El próximo comando elegido en el menú, si hay.

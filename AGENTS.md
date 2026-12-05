@@ -174,6 +174,8 @@ así que lo que diga acá vale para todos.
 
 - **Idioma**: español en los comentarios, en los mensajes de commit y en los textos de la UI.
   Queda código viejo comentado en inglés; no hace falta traducirlo, pero lo nuevo va en español.
+- **Textos de la UI**: van por `t`/`tf` de [`src/i18n.rs`](src/i18n.rs) (su cabecera dice cómo); la
+  clave es el texto en español y cada zona tiene su tabla en `src/i18n/`.
 - **Comentarios**: cuentan el porqué y lo que no se ve en el código (un límite del sistema, una
   medida tomada a ojo); no repiten lo que la línea ya dice.
 - **`ponytail:`** marca un límite conocido o una decisión tomada a propósito, con la alternativa

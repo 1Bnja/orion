@@ -3,6 +3,7 @@
 use super::chrome::{Icon, RADIUS, icon_image, medium};
 use crate::colors::theme;
 use crate::config::{DailyLimit, LimitTool};
+use crate::i18n::{t, tf};
 use eframe::egui::{self, RichText};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,8 +30,8 @@ struct InvalidField {
 impl InvalidField {
     fn message(&self) -> &'static str {
         match self.unit {
-            Unit::Tokens => "Escribe un número entero mayor que cero.",
-            Unit::Usd => "Escribe un importe mayor que cero, por ejemplo 2,50.",
+            Unit::Tokens => t("Escribe un número entero mayor que cero."),
+            Unit::Usd => t("Escribe un importe mayor que cero, por ejemplo 2,50."),
         }
     }
 }
@@ -136,10 +137,10 @@ pub(super) fn section(
     ui.add_space(8.0);
     ui.scope(|ui| {
         ui.set_width(ui.available_width().min(520.0));
-        ui.label(RichText::new("Topes diarios").font(medium(15.0)));
-        ui.colored_label(theme().secondary(), "Cada campo fija un máximo diario. Déjalo vacío para que ese consumo quede sin tope.");
-        ui.colored_label(theme().secondary(), "Tokens acepta un entero como 1000000. USD acepta un importe como 5,50.");
-        ui.colored_label(theme().secondary(), "El total suma ambas herramientas. Orion avisa al usar el 80 % y el 100 % de cada tope. Los agentes pueden seguir trabajando.");
+        ui.label(RichText::new(t("Topes diarios")).font(medium(15.0)));
+        ui.colored_label(theme().secondary(), t("Cada campo fija un máximo diario. Déjalo vacío para que ese consumo quede sin tope."));
+        ui.colored_label(theme().secondary(), t("Tokens acepta un entero como 1000000. USD acepta un importe como 5,50."));
+        ui.colored_label(theme().secondary(), t("El total suma ambas herramientas. Orion avisa al usar el 80 % y el 100 % de cada tope. Los agentes pueden seguir trabajando."));
         ui.add_space(12.0);
 
         let mut edited = false;
@@ -152,7 +153,7 @@ pub(super) fn section(
                 let table = ui.available_width() >= 360.0;
                 if table {
                     ui.columns(3, |cols| {
-                        cols[0].weak("Alcance");
+                        cols[0].weak(t("Alcance"));
                         cols[1].weak(Unit::Tokens.title());
                         cols[2].weak(Unit::Usd.title());
                     });
@@ -195,12 +196,12 @@ pub(super) fn section(
             editor.feedback = None;
         }
         ui.add_space(8.0);
-        ui.colored_label(theme().secondary(), "El costo en USD se estima con los precios disponibles.");
+        ui.colored_label(theme().secondary(), t("El costo en USD se estima con los precios disponibles."));
         ui.add_space(12.0);
 
         let dirty = editor.initial != editor.fields;
         ui.horizontal_wrapped(|ui| {
-            let save = egui::Button::image_and_text(icon_image(ui, Icon::Check), "Guardar topes")
+            let save = egui::Button::image_and_text(icon_image(ui, Icon::Check), t("Guardar topes"))
                 .min_size(egui::vec2(0.0, 29.0))
                 .fill(theme().hover())
                 .stroke(egui::Stroke::new(1.0, theme().frame_line()));
@@ -216,15 +217,15 @@ pub(super) fn section(
                     }
                 }
             }
-            if dirty && ui.button("Deshacer cambios").clicked() {
+            if dirty && ui.button(t("Deshacer cambios")).clicked() {
                 editor.load(limits);
             }
         });
 
         match &editor.feedback {
-            Some(Feedback::Saved) => { ui.label("Topes guardados."); }
+            Some(Feedback::Saved) => { ui.label(t("Topes guardados.")); }
             Some(Feedback::SaveFailed(error)) => {
-                ui.colored_label(ui.visuals().error_fg_color, format!("No se pudieron guardar los topes ({error})."));
+                ui.colored_label(ui.visuals().error_fg_color, tf("No se pudieron guardar los topes ({error}).", &[("error", error)]));
             }
             _ => {}
         }
@@ -249,7 +250,7 @@ fn limit_input(
         [ui.available_width(), 29.0],
         egui::TextEdit::singleline(value)
             .id_salt((tool, unit.title()))
-            .hint_text("Sin tope")
+            .hint_text(t("Sin tope"))
             .align(egui::Align2::CENTER_CENTER)
             .margin(egui::Margin::symmetric(8, 6)),
     );
@@ -259,7 +260,7 @@ fn limit_input(
     let label = format!("{} · {}", tool.title(), unit.title());
     response.widget_info(|| {
         let mut info =
-            egui::WidgetInfo::text_edit(true, value.as_str(), value.as_str(), "Sin tope");
+            egui::WidgetInfo::text_edit(true, value.as_str(), value.as_str(), t("Sin tope"));
         info.label = Some(label.clone());
         info
     });

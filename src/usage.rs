@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const CLAUDE: &str = LimitTool::Claude.title();
-const CODEX: &str = LimitTool::Codex.title();
+const CLAUDE: &str = LimitTool::Claude.product();
+const CODEX: &str = LimitTool::Codex.product();
 
 /// Cada cuánto se vuelve a mirar el disco.
 const REFRESH: Duration = Duration::from_secs(30);

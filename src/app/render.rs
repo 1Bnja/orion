@@ -17,6 +17,7 @@ use crate::grid::is_spacer;
 use crate::grid::pixel_to_point;
 use crate::grid::term_size;
 use crate::grid::visible_rows;
+use crate::i18n::{t, tf};
 use crate::input::mouse_report;
 use crate::input::scroll_lines;
 use crate::pty::pty_size;
@@ -468,7 +469,7 @@ impl Session {
             }
             BlockAction::CopyCommand(i) => {
                 let text = self.blocks.list.get(i).map(|b| b.command.clone());
-                (text, "Comando copiado")
+                (text, t("Comando copiado"))
             }
             BlockAction::CopyOutput(i) => {
                 let text = self
@@ -476,7 +477,7 @@ impl Session {
                     .list
                     .get(i)
                     .and_then(|b| b.output_text(&self.term));
-                (text, "Salida copiada")
+                (text, t("Salida copiada"))
             }
         };
         self.toast = Some(match text {
@@ -484,7 +485,7 @@ impl Session {
                 ctx.copy_text(text);
                 what.into()
             }
-            None => "Esa salida ya no está en el historial".into(),
+            None => t("Esa salida ya no está en el historial").into(),
         });
     }
 
@@ -699,18 +700,18 @@ impl Session {
                         if let Some((i, block)) =
                             block.filter(|(_, b)| matches!(b.status(), Status::Done(..)))
                         {
-                            if ui.button("Copiar comando").clicked() {
+                            if ui.button(t("Copiar comando")).clicked() {
                                 actions.push(BlockAction::CopyCommand(i));
                                 ui.close();
                             }
-                            if ui.button("Copiar salida").clicked() {
+                            if ui.button(t("Copiar salida")).clicked() {
                                 actions.push(BlockAction::CopyOutput(i));
                                 ui.close();
                             }
                             let toggle = if block.collapsed {
-                                "Expandir bloque"
+                                t("Expandir bloque")
                             } else {
-                                "Colapsar bloque"
+                                t("Colapsar bloque")
                             };
                             if ui.button(toggle).clicked() {
                                 actions.push(BlockAction::ToggleCollapse(i));
@@ -720,34 +721,45 @@ impl Session {
                         }
                         let has_selection = self.term.selection.is_some();
                         if ui
-                            .add_enabled(has_selection, egui::Button::new("Copiar"))
+                            .add_enabled(has_selection, egui::Button::new(t("Copiar")))
                             .clicked()
                         {
                             self.copy_selection(ui.ctx());
                             ui.close();
                         }
-                        if ui.button("Pegar").clicked() {
+                        if ui.button(t("Pegar")).clicked() {
                             ui.ctx()
                                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                             ui.close();
                         }
                         ui.separator();
                         if ui
-                            .button(keys!("Dividir a la derecha   ", "+Shift+D", ""))
+                            .button(format!(
+                                "{}{}",
+                                t("Dividir a la derecha"),
+                                keys!("   ", "+Shift+D", "")
+                            ))
                             .clicked()
                         {
                             self.split_request = Some(true);
                             ui.close();
                         }
                         if ui
-                            .button(keys!("Dividir hacia abajo   ", "+Shift+E", ""))
+                            .button(format!(
+                                "{}{}",
+                                t("Dividir hacia abajo"),
+                                keys!("   ", "+Shift+E", "")
+                            ))
                             .clicked()
                         {
                             self.split_request = Some(false);
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button(keys!("Configuración…   ", "+,", "")).clicked() {
+                        if ui
+                            .button(format!("{}{}", t("Configuración…"), keys!("   ", "+,", "")))
+                            .clicked()
+                        {
                             open_menu = true;
                             ui.close();
                         }
@@ -929,7 +941,10 @@ impl Session {
                     running |= matches!(view.status, Status::Running(_));
                     let done = matches!(view.status, Status::Done(..));
                     if view.collapsed {
-                        label = format!("▸ {} líneas · {label}", view.output_lines);
+                        label = tf(
+                            "▸ {n} líneas · {etiqueta}",
+                            &[("n", &view.output_lines.to_string()), ("etiqueta", &label)],
+                        );
                     }
                     let color = status_color(view.status);
                     let galley = painter.layout_no_wrap(label, small.clone(), color);
@@ -979,9 +994,9 @@ impl Session {
                     painter.galley(pos, galley, color);
                     if done {
                         let tip = if view.collapsed {
-                            "Clic para expandir"
+                            t("Clic para expandir")
                         } else {
-                            "Clic para colapsar"
+                            t("Clic para colapsar")
                         };
                         if click
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1001,13 +1016,13 @@ impl Session {
                         let mut right = pill.min.x - 4.0;
                         let buttons = [
                             (
-                                "salida",
-                                "Copiar la salida",
+                                t("salida"),
+                                t("Copiar la salida"),
                                 BlockAction::CopyOutput(view.index),
                             ),
                             (
-                                "comando",
-                                "Copiar el comando",
+                                t("comando"),
+                                t("Copiar el comando"),
                                 BlockAction::CopyCommand(view.index),
                             ),
                         ];

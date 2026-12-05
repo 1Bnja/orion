@@ -6,6 +6,7 @@ use super::overlay::{self, Button, Kind, dim_text};
 use super::{Action, Orion};
 use crate::agents::{self, BranchSummary};
 use crate::colors::theme;
+use crate::i18n::{t, tf};
 use eframe::egui::{self, FontId, RichText, Ui};
 use std::path::PathBuf;
 
@@ -52,13 +53,13 @@ impl Orion {
         let mut action = None;
         let mut close = !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        let title = format!("Cambios de {}", review.branch);
-        let subtitle = format!(
-            "Lo que hizo el agente en su rama, para fusionarlo en {}",
-            review.into
+        let title = tf("Cambios de {branch}", &[("branch", &review.branch)]);
+        let subtitle = tf(
+            "Lo que hizo el agente en su rama, para fusionarlo en {into}",
+            &[("into", &review.into)],
         );
         let shown = overlay::show(ctx, "ver cambios", true, WIDTH, overlay::SHEET_TOP, |ui| {
-            let top = overlay::header(ui, &title, &subtitle, "Cerrar (Esc)");
+            let top = overlay::header(ui, &title, &subtitle, t("Cerrar (Esc)"));
             close |= top.close;
             overlay::divider(ui);
             let body = |ui: &mut Ui, review: &mut Review| summary(ui, review);
@@ -84,11 +85,11 @@ fn summary(ui: &mut Ui, review: &Review) {
         }
         Ok(s) => {
             let title = if s.commits.is_empty() {
-                "La rama no tiene commits propios".to_string()
+                t("La rama no tiene commits propios").to_string()
             } else if s.commits.len() == 1 {
-                "1 commit".to_string()
+                t("1 commit").to_string()
             } else {
-                format!("{} commits", s.commits.len())
+                tf("{n} commits", &[("n", &s.commits.len().to_string())])
             };
             ui.label(RichText::new(title).font(medium(13.0)).color(theme().fg));
             for line in &s.commits {
@@ -100,7 +101,7 @@ fn summary(ui: &mut Ui, review: &Review) {
             }
             if s.dirty {
                 ui.add_space(4.0);
-                let text = "Hay cambios sin commitear en el worktree.";
+                let text = t("Hay cambios sin commitear en el worktree.");
                 ui.label(RichText::new(text).size(12.0).color(theme().ansi[3]));
             }
         }
@@ -115,10 +116,10 @@ fn footer(ui: &mut Ui, review: &mut Review, tab: usize, action: &mut Option<Acti
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if review.confirm {
-                let warning = format!(
-                    "Se borran el worktree y la rama {}, incluidos los cambios sin guardar. \
+                let warning = tf(
+                    "Se borran el worktree y la rama {branch}, incluidos los cambios sin guardar. \
                      No se puede deshacer.",
-                    review.branch
+                    &[("branch", &review.branch)],
                 );
                 ui.add(
                     egui::Label::new(
@@ -133,10 +134,10 @@ fn footer(ui: &mut Ui, review: &mut Review, tab: usize, action: &mut Option<Acti
             ui.horizontal(|ui| {
                 ui.set_height(34.0);
                 if review.confirm {
-                    if Button::new("Cancelar", Kind::Ghost).show(ui).clicked() {
+                    if Button::new(t("Cancelar"), Kind::Ghost).show(ui).clicked() {
                         review.confirm = false;
                     }
-                } else if Button::new("Descartar rama…", Kind::Danger)
+                } else if Button::new(t("Descartar rama…"), Kind::Danger)
                     .show(ui)
                     .clicked()
                 {
@@ -144,11 +145,14 @@ fn footer(ui: &mut Ui, review: &mut Review, tab: usize, action: &mut Option<Acti
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if review.confirm {
-                        if Button::new("Descartar", Kind::Primary).show(ui).clicked() {
+                        if Button::new(t("Descartar"), Kind::Primary)
+                            .show(ui)
+                            .clicked()
+                        {
                             *action = Some(Action::Discard(tab));
                         }
                     } else {
-                        let merge = format!("Fusionar en {}", review.into);
+                        let merge = tf("Fusionar en {into}", &[("into", &review.into)]);
                         if Button::new(&merge, Kind::Primary).show(ui).clicked() {
                             *action = Some(Action::Merge(tab));
                         }
