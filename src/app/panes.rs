@@ -176,6 +176,18 @@ impl<T: Leaf> Split<T> {
         out
     }
 
+    /// Como `leaves`, pero quedándose con ellos.
+    pub(super) fn into_leaves(self) -> Vec<T> {
+        let mut out = Vec::new();
+        for child in self.children {
+            match child {
+                Pane::Leaf(leaf) => out.push(leaf),
+                Pane::Split(sub) => out.extend(sub.into_leaves()),
+            }
+        }
+        out
+    }
+
     pub(super) fn get(&self, id: u64) -> Option<&T> {
         self.leaves().into_iter().find(|l| l.id() == id)
     }
