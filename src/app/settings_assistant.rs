@@ -9,18 +9,11 @@ use crate::config::Settings;
 use crate::i18n::{t, tf};
 use eframe::egui;
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
-/// Cada cuánto se vuelve a preguntar a Ollama qué modelos tiene (lo mismo que dura su caché).
-const MODELS_REFRESH: Duration = Duration::from_secs(30);
 
 /// Estado de la sección: se conserva mientras Orion siga abierto.
 #[derive(Default)]
 pub(super) struct AssistantPanel {
-    /// Los llena un hilo aparte: `ollama list` puede tardar y trabaría la ventana.
-    models: Arc<Mutex<Vec<String>>>,
-    models_asked: Option<Instant>,
+    ollama: super::settings::OllamaModels,
     /// «Probar» en curso.
     testing: Option<Receiver<Result<String, String>>>,
     /// Lo que contestó la última prueba, y con qué configuración (si cambia, ya no vale).
@@ -162,25 +155,10 @@ fn provider(ui: &mut egui::Ui, a: &mut AssistantSettings) {
 
 /// El modelo: con Ollama, un menú con los que tienes descargados; si no, el nombre a mano.
 fn model(ui: &mut egui::Ui, a: &mut AssistantSettings, panel: &mut AssistantPanel) {
-    if a.provider == Protocol::Ollama
-        && panel
-            .models_asked
-            .is_none_or(|at| at.elapsed() >= MODELS_REFRESH)
-    {
-        panel.models_asked = Some(Instant::now());
-        let (models, ctx) = (panel.models.clone(), ui.ctx().clone());
-        std::thread::spawn(move || {
-            let found = crate::local_models::ollama_models();
-            *models.lock().unwrap_or_else(|e| e.into_inner()) = found;
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-            ctx.request_repaint_of(viewport_id());
-        });
-    }
-    let models = panel
-        .models
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let models = match a.provider {
+        Protocol::Ollama => panel.ollama.get(ui.ctx()),
+        Protocol::OpenAi => Vec::new(),
+    };
     let description = match a.provider {
         Protocol::Ollama if models.is_empty() => t("Descarga uno con: ollama pull qwen2.5-coder"),
         Protocol::Ollama => t("Uno de los que tienes descargados"),

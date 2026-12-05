@@ -1,18 +1,16 @@
 //! Operaciones de git para la pestaña "Grafo". Devuelven `Ok` con lo que imprimió git
 //! o `Err` con su mensaje de error.
-// Todavía nada llama a este módulo: lo conecta la pestaña Grafo.
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use crate::git::command;
 use crate::git_graph::{FileChange, joined};
 use crate::i18n::{t, tf};
 
 /// Una operación a medias que espera `continue_op` o `abort`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InProgress {
+pub(crate) enum InProgress {
     Merge,
     Rebase,
     CherryPick,
@@ -21,7 +19,7 @@ pub enum InProgress {
 
 /// Qué tanto deshace `reset`: solo HEAD, también el índice, o también el árbol de trabajo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResetMode {
+pub(crate) enum ResetMode {
     Soft,
     Mixed,
     Hard,
@@ -29,31 +27,19 @@ pub enum ResetMode {
 
 /// Cómo integra `pull` lo que baja.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PullMode {
+pub(crate) enum PullMode {
     FastForward,
     Rebase,
 }
 
 /// El estado del árbol de trabajo. Los archivos en conflicto solo salen en `conflicted`.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct WorkStatus {
-    pub staged: Vec<FileChange>,
+pub(crate) struct WorkStatus {
+    pub(crate) staged: Vec<FileChange>,
     /// Incluye los no rastreados (sin cuenta de líneas).
-    pub unstaged: Vec<FileChange>,
-    pub conflicted: Vec<String>,
-    pub in_progress: Option<InProgress>,
-}
-
-/// Un `git` en `repo` que nunca se queda esperando: ni pide claves ni abre un editor.
-fn command(repo: &Path, args: &[&str]) -> Command {
-    let mut cmd = crate::update::quiet("git");
-    cmd.arg("-C")
-        .arg(repo)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", "true")
-        .stdin(Stdio::null());
-    cmd
+    pub(crate) unstaged: Vec<FileChange>,
+    pub(crate) conflicted: Vec<String>,
+    pub(crate) in_progress: Option<InProgress>,
 }
 
 /// Corre el comando; devuelve (stdout, stderr) tal cual, o el mensaje de error.
@@ -124,7 +110,7 @@ fn run_paths(repo: &Path, args: &[&str], paths: &[String]) -> Result<String, Str
     run(repo, &all)
 }
 
-pub fn status(repo: &Path) -> Result<WorkStatus, String> {
+pub(crate) fn status(repo: &Path) -> Result<WorkStatus, String> {
     let changes = |cached: bool| -> Result<Vec<FileChange>, String> {
         let mut args = vec![
             "--no-optional-locks",
@@ -218,12 +204,12 @@ fn in_progress(repo: &Path) -> Result<Option<InProgress>, String> {
 }
 
 /// Más líneas que estas no se muestran: un diff enorme no se lee y pesa en cada frame.
-pub const MAX_DIFF_LINES: usize = 20_000;
+pub(crate) const MAX_DIFF_LINES: usize = 20_000;
 
 /// Los cambios sin commitear de un archivo, tal cual los da git (sin recortar, para poder
 /// aplicarlos por bloques): lo preparado (`staged`) o lo que falta preparar. De un archivo
 /// sin rastrear se muestra todo su contenido como agregado; de un binario, nada.
-pub fn wip_diff(repo: &Path, path: &str, staged: bool) -> Result<String, String> {
+pub(crate) fn wip_diff(repo: &Path, path: &str, staged: bool) -> Result<String, String> {
     let spec = pathspec(path);
     // La configuración del usuario no puede cambiar el formato: `git apply` lo necesita así.
     let mut args = vec![
@@ -277,7 +263,7 @@ pub fn wip_diff(repo: &Path, path: &str, staged: bool) -> Result<String, String>
 
 /// El parche de un solo bloque de `diff` (el de un archivo): su cabecera y el bloque que
 /// empieza en la línea `start`. None si ahí no empieza un bloque que se pueda aplicar.
-pub fn hunk_patch(diff: &[String], start: usize) -> Option<String> {
+pub(crate) fn hunk_patch(diff: &[String], start: usize) -> Option<String> {
     let first = diff.iter().position(|line| line.starts_with("@@"))?;
     // Sin cabecera (archivo nuevo) o con `@@@` (conflicto) no hay parche que aplicar.
     if first == 0 || !diff.get(start)?.starts_with("@@ ") {
@@ -293,7 +279,7 @@ pub fn hunk_patch(diff: &[String], start: usize) -> Option<String> {
 
 /// Prepara un bloque (`hunk_patch`) o, con `reverse`, lo quita de lo preparado. El árbol de
 /// trabajo no se toca.
-pub fn apply_hunk(repo: &Path, patch: &str, reverse: bool) -> Result<String, String> {
+pub(crate) fn apply_hunk(repo: &Path, patch: &str, reverse: bool) -> Result<String, String> {
     let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
     if reverse {
         args.push("--reverse");
@@ -321,18 +307,18 @@ pub fn apply_hunk(repo: &Path, patch: &str, reverse: bool) -> Result<String, Str
     }
 }
 
-pub fn stage(repo: &Path, paths: &[String]) -> Result<String, String> {
+pub(crate) fn stage(repo: &Path, paths: &[String]) -> Result<String, String> {
     run_paths(repo, &["add", "-A"], paths)
 }
 
-pub fn unstage(repo: &Path, paths: &[String]) -> Result<String, String> {
+pub(crate) fn unstage(repo: &Path, paths: &[String]) -> Result<String, String> {
     // `reset` (y no `restore --staged`) también sirve en un repo sin commits.
     run_paths(repo, &["reset", "-q"], paths)
 }
 
 /// Descarta lo no preparado: los rastreados vuelven a como están en el índice y los
 /// no rastreados se borran (los ignorados no se tocan).
-pub fn discard(repo: &Path, paths: &[String]) -> Result<String, String> {
+pub(crate) fn discard(repo: &Path, paths: &[String]) -> Result<String, String> {
     // `restore` falla con rutas que git no conoce, así que se separan antes.
     let mut tracked = Vec::new();
     for path in paths {
@@ -348,7 +334,7 @@ pub fn discard(repo: &Path, paths: &[String]) -> Result<String, String> {
     Ok(join(&text, &cleaned))
 }
 
-pub fn commit(repo: &Path, message: &str, amend: bool) -> Result<String, String> {
+pub(crate) fn commit(repo: &Path, message: &str, amend: bool) -> Result<String, String> {
     let mut args = vec!["commit", "-m", message];
     if amend {
         args.push("--amend");
@@ -356,12 +342,17 @@ pub fn commit(repo: &Path, message: &str, amend: bool) -> Result<String, String>
     run(repo, &args)
 }
 
-pub fn checkout(repo: &Path, rev: &str) -> Result<String, String> {
+pub(crate) fn checkout(repo: &Path, rev: &str) -> Result<String, String> {
     check(&[rev])?;
     run(repo, &["checkout", "--end-of-options", rev, "--"])
 }
 
-pub fn create_branch(repo: &Path, name: &str, at: &str, checkout: bool) -> Result<String, String> {
+pub(crate) fn create_branch(
+    repo: &Path,
+    name: &str,
+    at: &str,
+    checkout: bool,
+) -> Result<String, String> {
     check(&[name, at])?;
     if checkout {
         run(
@@ -373,19 +364,28 @@ pub fn create_branch(repo: &Path, name: &str, at: &str, checkout: bool) -> Resul
     }
 }
 
-pub fn rename_branch(repo: &Path, old: &str, new: &str) -> Result<String, String> {
+pub(crate) fn rename_branch(repo: &Path, old: &str, new: &str) -> Result<String, String> {
     check(&[old, new])?;
     run(repo, &["branch", "-m", "--end-of-options", old, new])
 }
 
-pub fn delete_branch(repo: &Path, name: &str, force: bool) -> Result<String, String> {
+pub(crate) fn delete_branch(repo: &Path, name: &str, force: bool) -> Result<String, String> {
     check(&[name])?;
     let flag = if force { "-D" } else { "-d" };
     run(repo, &["branch", flag, "--end-of-options", name])
 }
 
+/// Si `git branch -d name` pasaría: la rama ya está en HEAD o en su upstream.
+pub(crate) fn deletable(repo: &Path, name: &str) -> bool {
+    let upstream = format!("{name}@{{upstream}}");
+    check(&[name]).is_ok()
+        && ["HEAD", upstream.as_str()]
+            .iter()
+            .any(|into| run(repo, &["merge-base", "--is-ancestor", name, into]).is_ok())
+}
+
 /// Crea la rama local que sigue a `remote_branch` (`origin/x`) y se cambia a ella.
-pub fn track(repo: &Path, remote_branch: &str) -> Result<String, String> {
+pub(crate) fn track(repo: &Path, remote_branch: &str) -> Result<String, String> {
     check(&[remote_branch])?;
     run(
         repo,
@@ -399,27 +399,27 @@ pub fn track(repo: &Path, remote_branch: &str) -> Result<String, String> {
     )
 }
 
-pub fn merge(repo: &Path, rev: &str) -> Result<String, String> {
+pub(crate) fn merge(repo: &Path, rev: &str) -> Result<String, String> {
     check(&[rev])?;
     run(repo, &["merge", "--no-edit", "--end-of-options", rev])
 }
 
-pub fn rebase(repo: &Path, onto: &str) -> Result<String, String> {
+pub(crate) fn rebase(repo: &Path, onto: &str) -> Result<String, String> {
     check(&[onto])?;
     run(repo, &["rebase", "--end-of-options", onto])
 }
 
-pub fn cherry_pick(repo: &Path, id: &str) -> Result<String, String> {
+pub(crate) fn cherry_pick(repo: &Path, id: &str) -> Result<String, String> {
     check(&[id])?;
     run(repo, &["cherry-pick", "--end-of-options", id])
 }
 
-pub fn revert(repo: &Path, id: &str) -> Result<String, String> {
+pub(crate) fn revert(repo: &Path, id: &str) -> Result<String, String> {
     check(&[id])?;
     run(repo, &["revert", "--no-edit", "--end-of-options", id])
 }
 
-pub fn reset(repo: &Path, id: &str, mode: ResetMode) -> Result<String, String> {
+pub(crate) fn reset(repo: &Path, id: &str, mode: ResetMode) -> Result<String, String> {
     check(&[id])?;
     let flag = match mode {
         ResetMode::Soft => "--soft",
@@ -430,7 +430,7 @@ pub fn reset(repo: &Path, id: &str, mode: ResetMode) -> Result<String, String> {
 }
 
 /// Guarda los cambios, incluidos los archivos no rastreados.
-pub fn stash_push(repo: &Path, message: Option<&str>) -> Result<String, String> {
+pub(crate) fn stash_push(repo: &Path, message: Option<&str>) -> Result<String, String> {
     let mut args = vec!["stash", "push", "--include-untracked"];
     if let Some(message) = message.filter(|m| !m.is_empty()) {
         args.extend(["-m", message]);
@@ -446,7 +446,7 @@ fn stash(repo: &Path, action: &str, index: usize) -> Result<String, String> {
 /// guarda o borra un stash, y la pila la comparten todos los worktrees.
 /// ponytail: queda un instante entre esta comprobación y la operación; git no ofrece hacer
 /// ambas de una vez por hash.
-pub fn stash_check(repo: &Path, index: usize, hash: &str) -> Result<(), String> {
+pub(crate) fn stash_check(repo: &Path, index: usize, hash: &str) -> Result<(), String> {
     let now = read(
         repo,
         &["rev-parse", "--verify", "-q", &format!("stash@{{{index}}}")],
@@ -457,33 +457,33 @@ pub fn stash_check(repo: &Path, index: usize, hash: &str) -> Result<(), String> 
     }
 }
 
-pub fn stash_apply(repo: &Path, index: usize) -> Result<String, String> {
+pub(crate) fn stash_apply(repo: &Path, index: usize) -> Result<String, String> {
     stash(repo, "apply", index)
 }
 
-pub fn stash_pop(repo: &Path, index: usize) -> Result<String, String> {
+pub(crate) fn stash_pop(repo: &Path, index: usize) -> Result<String, String> {
     stash(repo, "pop", index)
 }
 
-pub fn stash_drop(repo: &Path, index: usize) -> Result<String, String> {
+pub(crate) fn stash_drop(repo: &Path, index: usize) -> Result<String, String> {
     stash(repo, "drop", index)
 }
 
-pub fn create_tag(repo: &Path, name: &str, at: &str) -> Result<String, String> {
+pub(crate) fn create_tag(repo: &Path, name: &str, at: &str) -> Result<String, String> {
     check(&[name, at])?;
     run(repo, &["tag", "--end-of-options", name, at])
 }
 
-pub fn delete_tag(repo: &Path, name: &str) -> Result<String, String> {
+pub(crate) fn delete_tag(repo: &Path, name: &str) -> Result<String, String> {
     check(&[name])?;
     run(repo, &["tag", "-d", "--end-of-options", name])
 }
 
-pub fn fetch(repo: &Path) -> Result<String, String> {
+pub(crate) fn fetch(repo: &Path) -> Result<String, String> {
     run(repo, &["fetch", "--all", "--prune"])
 }
 
-pub fn pull(repo: &Path, mode: PullMode) -> Result<String, String> {
+pub(crate) fn pull(repo: &Path, mode: PullMode) -> Result<String, String> {
     // Las opciones explícitas mandan sobre `pull.rebase` y `pull.ff` del usuario.
     match mode {
         PullMode::FastForward => run(repo, &["pull", "--no-rebase", "--ff-only"]),
@@ -492,7 +492,7 @@ pub fn pull(repo: &Path, mode: PullMode) -> Result<String, String> {
 }
 
 /// Sube la rama a su upstream; si no tiene, a `origin` (o al primer remoto) con `-u`.
-pub fn push(repo: &Path, branch: &str, force_with_lease: bool) -> Result<String, String> {
+pub(crate) fn push(repo: &Path, branch: &str, force_with_lease: bool) -> Result<String, String> {
     check(&[branch])?;
     let local = format!("refs/heads/{branch}");
     read(repo, &["rev-parse", "--verify", "--end-of-options", &local])
@@ -532,7 +532,7 @@ pub fn push(repo: &Path, branch: &str, force_with_lease: bool) -> Result<String,
 }
 
 /// Borra en el remoto la rama `remote_branch` (`origin/x`).
-pub fn delete_remote_branch(repo: &Path, remote_branch: &str) -> Result<String, String> {
+pub(crate) fn delete_remote_branch(repo: &Path, remote_branch: &str) -> Result<String, String> {
     check(&[remote_branch])?;
     // El nombre de un remoto puede tener `/`: se busca el más largo que calce.
     let remotes = read(repo, &["remote"])?;
@@ -566,17 +566,17 @@ fn subcommand(op: InProgress) -> &'static str {
     }
 }
 
-pub fn abort(repo: &Path, op: InProgress) -> Result<String, String> {
+pub(crate) fn abort(repo: &Path, op: InProgress) -> Result<String, String> {
     run(repo, &[subcommand(op), "--abort"])
 }
 
-pub fn continue_op(repo: &Path, op: InProgress) -> Result<String, String> {
+pub(crate) fn continue_op(repo: &Path, op: InProgress) -> Result<String, String> {
     run(repo, &[subcommand(op), "--continue"])
 }
 
 /// Resuelve el conflicto de `path` con una de las dos versiones y la prepara.
 /// Como en git, durante un rebase "ours" es la rama de destino y "theirs" el commit propio.
-pub fn take(repo: &Path, path: &str, ours: bool) -> Result<String, String> {
+pub(crate) fn take(repo: &Path, path: &str, ours: bool) -> Result<String, String> {
     let paths = [path.to_string()];
     let stages = read(repo, &["ls-files", "-u", "-z", "--", &pathspec(path)])?;
     if stages.is_empty() {
@@ -597,7 +597,7 @@ pub fn take(repo: &Path, path: &str, ours: bool) -> Result<String, String> {
 }
 
 /// Rama local -> (adelante, atrás) respecto a su upstream.
-pub fn tracking(repo: &Path) -> Result<HashMap<String, (u32, u32)>, String> {
+pub(crate) fn tracking(repo: &Path) -> Result<HashMap<String, (u32, u32)>, String> {
     let mut cmd = command(
         repo,
         &[
@@ -632,7 +632,12 @@ pub fn tracking(repo: &Path) -> Result<HashMap<String, (u32, u32)>, String> {
 }
 
 /// Abre un pull request de la rama actual con `gh`; devuelve su URL.
-pub fn create_pr(repo: &Path, title: &str, body: &str, base: &str) -> Result<String, String> {
+pub(crate) fn create_pr(
+    repo: &Path,
+    title: &str,
+    body: &str,
+    base: &str,
+) -> Result<String, String> {
     check(&[base])?;
     // Sin un `origin` de GitHub no hay PR que crear. Fallar acá es inmediato y evita que `gh`
     // tarde (o se quede esperando red) para terminar diciendo lo mismo.
@@ -640,7 +645,7 @@ pub fn create_pr(repo: &Path, title: &str, body: &str, base: &str) -> Result<Str
     if github_slug(origin.trim()).is_none() {
         return Err(t("origin no es un repo de GitHub").into());
     }
-    let mut cmd = crate::update::quiet("gh");
+    let mut cmd = crate::process::quiet("gh");
     cmd.current_dir(repo)
         .args(["pr", "create"])
         // Con `=` un texto que empiece con `-` no se confunde con una opción.
@@ -666,7 +671,7 @@ pub fn create_pr(repo: &Path, title: &str, body: &str, base: &str) -> Result<Str
 }
 
 /// La rama por defecto de `origin` (a la que apunta `origin/HEAD`), si git la sabe.
-pub fn default_branch(repo: &Path) -> Option<String> {
+pub(crate) fn default_branch(repo: &Path) -> Option<String> {
     let full = read(
         repo,
         &[
@@ -683,7 +688,7 @@ pub fn default_branch(repo: &Path) -> Option<String> {
 
 /// Los commits de `head` que no están en `base` (en `origin/base` si existe), del más viejo
 /// al más nuevo: (asunto, cuerpo). Sirve para escribir la descripción de un PR.
-pub fn commits_since(repo: &Path, base: &str, head: &str) -> Vec<(String, String)> {
+pub(crate) fn commits_since(repo: &Path, base: &str, head: &str) -> Vec<(String, String)> {
     if check(&[base, head]).is_err() {
         return Vec::new();
     }
@@ -723,7 +728,7 @@ pub fn commits_since(repo: &Path, base: &str, head: &str) -> Vec<(String, String
 }
 
 /// La página de GitHub que compara `base` con `head`; `None` si `origin` no es de GitHub.
-pub fn compare_url(repo: &Path, base: &str, head: &str) -> Option<String> {
+pub(crate) fn compare_url(repo: &Path, base: &str, head: &str) -> Option<String> {
     let url = read(repo, &["remote", "get-url", "origin"]).ok()?;
     let slug = github_slug(url.trim())?;
     // Lo que una rama puede llevar y una URL interpretaría.
@@ -741,7 +746,7 @@ pub fn compare_url(repo: &Path, base: &str, head: &str) -> Option<String> {
 
 /// La página del repo en GitHub (`https://github.com/OWNER/REPO`); `None` si `origin` no es de
 /// GitHub.
-pub fn github_url(repo: &Path) -> Option<String> {
+pub(crate) fn github_url(repo: &Path) -> Option<String> {
     let url = read(repo, &["remote", "get-url", "origin"]).ok()?;
     github_slug(url.trim()).map(|slug| format!("https://github.com/{slug}"))
 }

@@ -195,6 +195,64 @@ mod tests {
         }
     }
 
+    /// El literal que abre `code`, ya sin escapes. None si no empieza con comillas.
+    fn literal(code: &str) -> Option<String> {
+        let mut chars = code.trim_start().strip_prefix('"')?.chars().peekable();
+        let mut text = String::new();
+        loop {
+            match chars.next()? {
+                '"' => return Some(text),
+                '\\' => match chars.next()? {
+                    'n' => text.push('\n'),
+                    // `\` al final de la línea: el salto y la sangría no son parte del texto.
+                    '\n' | '\r' => while chars.next_if(|c| c.is_whitespace()).is_some() {},
+                    other => text.push(other),
+                },
+                c => text.push(c),
+            }
+        }
+    }
+
+    /// Las claves que `code` le pasa a `t` o `tf` como literal (sin contar sus tests).
+    fn keys(code: &str) -> Vec<String> {
+        let code = code.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+        ["t(", "tf("]
+            .iter()
+            .flat_map(|call| {
+                code.match_indices(call).filter_map(|(at, _)| {
+                    let before = code[..at].chars().next_back();
+                    let inside_a_name = before.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    (!inside_a_name).then(|| literal(&code[at + call.len()..]))?
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_literal_key_has_a_translation() {
+        let known: HashSet<&str> = TABLES.into_iter().flatten().map(|(key, _)| *key).collect();
+        let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut missing = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("i18n.rs")
+                {
+                    let code = std::fs::read_to_string(&path)
+                        .unwrap()
+                        .replace("\r\n", "\n");
+                    let unknown = keys(&code)
+                        .into_iter()
+                        .filter(|k| !known.contains(k.as_str()));
+                    missing.extend(unknown.map(|k| format!("{}: {k:?}", path.display())));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "sin traducir:\n{}", missing.join("\n"));
+    }
+
     /// Los `{huecos}` de un texto, ordenados.
     fn holes(text: &str) -> Vec<&str> {
         let mut found: Vec<&str> = (text.split('{').skip(1))

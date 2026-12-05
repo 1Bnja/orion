@@ -26,14 +26,16 @@ pub(super) struct Saved {
 impl Saved {
     /// Pone el proyecto de primero (el más reciente); si ese repo ya estaba, reemplaza su entrada.
     pub(super) fn upsert(list: &mut Vec<Saved>, saved: Saved) {
-        list.retain(|s| s.dir != saved.dir);
+        // `C:\repo` y `c:\repo\` son el mismo proyecto.
+        let key = crate::paths::key(&saved.dir);
+        list.retain(|s| crate::paths::key(&s.dir) != key);
         list.insert(0, saved);
     }
 }
 
 /// projects.json, al lado de config.toml.
 fn saved_path() -> Option<PathBuf> {
-    crate::config::config_path().map(|p| p.with_file_name("projects.json"))
+    crate::config::data_file("projects.json")
 }
 
 pub(super) fn load_saved() -> Vec<Saved> {
@@ -400,6 +402,8 @@ impl Orion {
             Some(t("Elige un repositorio"))
         } else if p.picked.is_empty() {
             Some(t("Marca al menos un agente"))
+        } else if p.picked.len() > 1 && !p.worktree {
+            Some(t("Con varios agentes, cada uno necesita su rama"))
         } else if p.worktree && !p.repo.as_ref().is_some_and(|r| r.is_ok()) {
             Some(t(
                 "Para una rama nueva, la carpeta tiene que ser un repo git",

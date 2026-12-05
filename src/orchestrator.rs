@@ -15,291 +15,12 @@ use std::sync::{Arc, Mutex};
 use crate::agents::{PROVIDERS, slug};
 use crate::config::{Executor, Settings};
 use crate::file_graph::FileGraph;
+use crate::i18n::{t, tf};
 
-/// Los ejecutores de Claude, siempre disponibles: id, para qué sirve (va en las instrucciones).
-const CLAUDE: [(&str, &str); 3] = [
-    (
-        "claude-opus-5-5",
-        "Diseño, arquitectura y problemas difíciles",
-    ),
-    ("claude-sonnet-5-5", "Funciones, arreglos y tests"),
-    (
-        "claude-haiku-5-5",
-        "Cambios simples: renombrar, formatear y documentar",
-    ),
-];
-
-/// Quién puede armar el plan. La ventana ofrece solo los que tienen `binary` instalado.
-#[derive(Clone, Debug)]
-pub(crate) struct PlannerCli {
-    /// Lo que se guarda como elección: no cambia aunque cambie el orden de la lista.
-    pub(crate) id: String,
-    pub(crate) name: String,
-    /// El CLI al que pertenece, para agrupar los modelos en la ventana.
-    pub(crate) group: &'static str,
-    pub(crate) binary: &'static str,
-    pub(crate) about: String,
-    /// Lo que se pasa a `--model`/`-m`; None = el que tenga configurado el CLI.
-    pub(crate) model: Option<String>,
-}
-
-impl PlannerCli {
-    fn new(
-        id: &str,
-        name: &str,
-        group: &'static str,
-        binary: &'static str,
-        about: &str,
-        model: Option<&str>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            name: name.into(),
-            group,
-            binary,
-            about: about.into(),
-            model: model.map(Into::into),
-        }
-    }
-}
-
-/// Todos los planificadores: los de Claude, los otros CLIs con su modelo configurado y, después de
-/// Codex, uno por cada modelo que Codex ofrece. Se arma una vez por sesión de Orion: la ventana
-/// guarda la posición del elegido, así que la lista no puede cambiar mientras está abierta.
-pub(crate) fn all_planners() -> &'static [PlannerCli] {
-    static ALL: std::sync::OnceLock<Vec<PlannerCli>> = std::sync::OnceLock::new();
-    ALL.get_or_init(|| build_planners(&crate::cli_models::codex_models()))
-}
-
-fn build_planners(codex: &[crate::cli_models::CliModel]) -> Vec<PlannerCli> {
-    let claude = |id: &str, name: &str, about: &str| {
-        PlannerCli::new(id, name, "Claude Code", "claude", about, Some(id))
-    };
-    let mut all = vec![
-        claude(
-            "claude-opus-5-5",
-            "Opus 5.5",
-            "Recomendado. El mejor reparto en tareas grandes o con partes que dependen entre sí.",
-        ),
-        claude(
-            "claude-sonnet-5-5",
-            "Sonnet 5.5",
-            "Más rápido y consume menos. Ideal para tareas acotadas.",
-        ),
-        claude(
-            "claude-haiku-5-5",
-            "Haiku 5.5",
-            "El más económico. Úsalo cuando el reparto es evidente.",
-        ),
-        claude(
-            "claude-fable-5-2",
-            "Fable 5.2",
-            "El más potente, para tareas muy complejas. Puede no estar incluido en tu plan.",
-        ),
-        PlannerCli::new(
-            "codex",
-            "Codex",
-            "Codex",
-            "codex",
-            "Codex de OpenAI con tu cuenta y el modelo de su config.toml (sandbox de solo lectura).",
-            None,
-        ),
-    ];
-    for model in codex {
-        let about = match model.about.as_str() {
-            "" => "Codex de OpenAI con este modelo (sandbox de solo lectura).".to_string(),
-            about => format!("{about} Con Codex, en sandbox de solo lectura."),
-        };
-        all.push(PlannerCli {
-            id: crate::cli_models::codex_executor_id(model),
-            name: model.name.clone(),
-            group: "Codex",
-            binary: "codex",
-            about,
-            model: Some(model.slug.clone()),
-        });
-    }
-    all.extend([
-        PlannerCli::new(
-            "gemini",
-            "Gemini",
-            "Gemini CLI",
-            "gemini",
-            "Gemini CLI con tu cuenta de Google y el modelo que tenga configurado (modo plan: solo lectura).",
-            None,
-        ),
-        PlannerCli::new(
-            "qwen",
-            "Qwen",
-            "Qwen Code",
-            "qwen",
-            "Qwen Code con el modelo que tenga configurado (modo plan: solo lectura).",
-            None,
-        ),
-        PlannerCli::new(
-            "antigravity",
-            "Antigravity",
-            "Antigravity CLI",
-            "agy",
-            "Antigravity CLI de Google con el modelo que tenga configurado (modo plan: solo lectura).",
-            None,
-        ),
-    ]);
-    all
-}
-
-/// Los planificadores con su programa instalado, como índices en `all_planners()`.
-pub(crate) fn planners() -> Vec<usize> {
-    use crate::agents::{Located, locate};
-    let all = all_planners();
-    (0..all.len())
-        .filter(|&i| matches!(locate(all[i].binary), Some(Located::Ready(_))))
-        .collect()
-}
-
-/// Procedencia de la definición ganadora de un ejecutor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ExecutorSource {
-    Claude,
-    Detected,
-    Profile,
-    Executor,
-}
-
-/// Catálogo sin ids repetidos. `installed` filtra luego los programas disponibles.
-pub(crate) fn catalog(settings: &Settings) -> Vec<Executor> {
-    catalog_with_sources(settings)
-        .into_iter()
-        .map(|(executor, _)| executor)
-        .collect()
-}
-
-/// El mismo catálogo con su procedencia, para que la UI pueda mostrarla.
-/// Precedencia: Claude < providers < perfiles < executors; dentro de cada capa gana el último.
-/// `Detected` identifica los providers conocidos, aunque su binario todavía no esté instalado.
-pub(crate) fn catalog_with_sources(settings: &Settings) -> Vec<(Executor, ExecutorSource)> {
-    catalog_from(settings, &detected_codex_models())
-}
-
-/// Los modelos de Codex que entran al catálogo. En las pruebas, ninguno: así no dependen de lo
-/// que tenga instalado la máquina donde corren (las de los modelos usan `catalog_from`).
-fn detected_codex_models() -> Vec<crate::cli_models::CliModel> {
-    if cfg!(test) {
-        Vec::new()
-    } else {
-        crate::cli_models::codex_models()
-    }
-}
-
-/// `catalog_with_sources` con los modelos de Codex a la vista. Claude Code no entra como agente
-/// detectado: sus modelos ya están, y uno más «con el modelo por defecto» sobraría. Codex, con su
-/// lista de modelos, entra con uno por modelo en vez del genérico; sin lista, como `codex`.
-/// Apagar `codex` apaga también sus modelos; cada modelo se puede apagar por su id.
-fn catalog_from(
-    settings: &Settings,
-    codex: &[crate::cli_models::CliModel],
-) -> Vec<(Executor, ExecutorSource)> {
-    let mut all: Vec<_> = CLAUDE
-        .iter()
-        .map(|(id, use_for)| {
-            (
-                Executor {
-                    id: id.to_string(),
-                    use_for: use_for.to_string(),
-                    command: format!("claude --model {id} {{prompt}}"),
-                },
-                ExecutorSource::Claude,
-            )
-        })
-        .collect();
-    let mut insert =
-        |executor: Executor, source| match all.iter_mut().find(|(old, _)| old.id == executor.id) {
-            Some(old) => *old = (executor, source),
-            None => all.push((executor, source)),
-        };
-    if settings.auto_executors {
-        let off = |id: &str| settings.disabled_executors.iter().any(|d| d == id);
-        for provider in PROVIDERS {
-            let id = slug(provider.name);
-            if provider.command == "claude" {
-                continue;
-            }
-            if provider.command == "codex" && !codex.is_empty() {
-                if !off(&id) {
-                    for model in codex {
-                        let executor = crate::cli_models::codex_executor(model);
-                        if !off(&executor.id) {
-                            insert(executor, ExecutorSource::Detected);
-                        }
-                    }
-                }
-                continue;
-            }
-            if let Some(command) = provider.executor
-                && !off(&id)
-            {
-                insert(
-                    Executor {
-                        id,
-                        use_for: provider.use_for.into(),
-                        command: command.into(),
-                    },
-                    ExecutorSource::Detected,
-                );
-            }
-        }
-    }
-    for agent in &settings.agents {
-        if let (Some(use_for), Some(command)) = (&agent.use_for, &agent.executor) {
-            insert(
-                Executor {
-                    id: agent.id.clone().unwrap_or_else(|| slug(&agent.name)),
-                    use_for: use_for.clone(),
-                    command: command.clone(),
-                },
-                ExecutorSource::Profile,
-            );
-        }
-    }
-    for executor in &settings.executors {
-        insert(executor.clone(), ExecutorSource::Executor);
-    }
-    all
-}
-
-/// Del catálogo, solo los que tienen su programa (la primera palabra del comando) instalado.
-fn installed(catalog: &[Executor]) -> Vec<Executor> {
-    use crate::agents::{Located, locate};
-    catalog
-        .iter()
-        .filter(|e| {
-            let program = e.command.split_whitespace().next().unwrap_or_default();
-            matches!(locate(program), Some(Located::Ready(_)))
-        })
-        .cloned()
-        .collect()
-}
-
-/// Por qué un ejecutor no se puede usar (None = su programa está instalado).
-pub(crate) fn problem(e: &Executor) -> Option<String> {
-    use crate::agents::{Located, locate};
-    let program = e.command.split_whitespace().next().unwrap_or_default();
-    match locate(program) {
-        Some(Located::Ready(_)) => None,
-        Some(Located::Broken { missing }) => {
-            Some(format!("instalación rota (falta {})", missing.display()))
-        }
-        None => Some(format!("no encuentro `{program}`")),
-    }
-}
-
-/// Los ejecutores del catálogo que no se ofrecen, y por qué ("junie: no encuentro `junie`").
-pub(crate) fn unavailable(catalog: &[Executor]) -> Vec<String> {
-    catalog
-        .iter()
-        .filter_map(|e| Some(format!("{}: {}", e.id, problem(e)?)))
-        .collect()
-}
+mod catalog;
+mod launch;
+pub(crate) use catalog::*;
+pub(crate) use launch::*;
 
 /// Más que esto ya no se puede seguir en pestañas (ni conviene gastar tanto de una vez).
 pub(crate) const MAX_SUBTASKS: usize = 6;
@@ -456,8 +177,8 @@ pub(crate) type Planner = Arc<Mutex<Option<Child>>>;
 /// Corta la planificación en curso, si hay una.
 pub(crate) fn cancel(planner: &Planner) {
     if let Some(mut child) = planner.lock().unwrap().take() {
-        let _ = child.kill();
-        let _ = child.wait();
+        // Los CLIs son shims `.cmd` en Windows: cortar solo `cmd.exe` deja a `node` gastando uso.
+        kill_tree(&mut child);
     }
 }
 
@@ -496,12 +217,18 @@ pub(crate) fn plan(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("no pude abrir {name} ({e})"))?;
+        .map_err(|e| {
+            tf(
+                "no pude abrir {name} ({e})",
+                &[("name", name), ("e", &e.to_string())],
+            )
+        })?;
     // La tarea va por stdin: en Windows, los shims .cmd tienen reglas de comillas delicadas para los argumentos.
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(prompt.as_bytes())
-            .map_err(|e| e.to_string())?;
+        if let Err(e) = stdin.write_all(prompt.as_bytes()) {
+            kill_tree(&mut child); // si no, queda huérfano: todavía no está en `planner`
+            return Err(e.to_string());
+        }
         drop(stdin); // cerrarlo: así el CLI sabe que el prompt terminó
     }
     let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
@@ -517,11 +244,14 @@ pub(crate) fn plan(
     let _ = out.read_to_string(&mut stdout);
     let stderr = stderr.join().unwrap_or_default();
     let Some(mut child) = planner.lock().unwrap().take() else {
-        return Err("cancelado".into()); // `cancel` se lo llevó
+        return Err(t("cancelado").into()); // `cancel` se lo llevó
     };
     let status = child.wait().map_err(|e| e.to_string())?;
     if !status.success() && stdout.trim().is_empty() {
-        return Err(format!("{name} falló: {}", stderr.trim()));
+        return Err(tf(
+            "{name} falló: {error}",
+            &[("name", name), ("error", stderr.trim())],
+        ));
     }
     let offered = executors.iter().map(|e| e.id.clone()).collect();
     let subtasks = if enforced {
@@ -595,8 +325,12 @@ fn parse_plan(stdout: &str, executors: &[Executor], name: &str) -> Result<Vec<Su
         error: Option<serde_json::Value>,
         structured_output: Option<Plan>,
     }
-    let output: Output = serde_json::from_str(stdout.trim())
-        .map_err(|e| format!("no entendí la respuesta de {name} ({e})"))?;
+    let output: Output = serde_json::from_str(stdout.trim()).map_err(|e| {
+        tf(
+            "no entendí la respuesta de {name} ({e})",
+            &[("name", name), ("e", &e.to_string())],
+        )
+    })?;
     if output.is_error || output.status.as_ref().is_some_and(|s| s != "SUCCESS") {
         let why = match (output.result, output.error, output.status) {
             (Some(r), _, _) => r,
@@ -604,11 +338,14 @@ fn parse_plan(stdout: &str, executors: &[Executor], name: &str) -> Result<Vec<Su
             (_, Some(e), _) => e.to_string(),
             (_, _, s) => s.unwrap_or_default(),
         };
-        return Err(format!("{name} no pudo planificar: {why}"));
+        return Err(tf(
+            "{name} no pudo planificar: {why}",
+            &[("name", name), ("why", &why)],
+        ));
     }
     let plan = output
         .structured_output
-        .ok_or(format!("{name} no devolvió un plan"))?;
+        .ok_or_else(|| tf("{name} no devolvió un plan", &[("name", name)]))?;
     check(plan.subtasks, executors)
 }
 
@@ -625,10 +362,18 @@ fn parse_text_plan(
 ) -> Result<Vec<Subtask>, String> {
     let json = match (stdout.find('{'), stdout.rfind('}')) {
         (Some(a), Some(b)) if a < b => &stdout[a..=b],
-        _ => return Err(format!("{name} no devolvió un plan: {}", stdout.trim())),
+        _ => {
+            let why = stdout.trim();
+            let message = tf("{name} no devolvió un plan", &[("name", name)]);
+            return Err(format!("{message}: {why}"));
+        }
     };
-    let plan: Plan = serde_json::from_str(json)
-        .map_err(|e| format!("no entendí la respuesta de {name} ({e})"))?;
+    let plan: Plan = serde_json::from_str(json).map_err(|e| {
+        tf(
+            "no entendí la respuesta de {name} ({e})",
+            &[("name", name), ("e", &e.to_string())],
+        )
+    })?;
     check(plan.subtasks, executors)
 }
 
@@ -636,21 +381,25 @@ fn parse_text_plan(
 fn check(subtasks: Vec<Subtask>, executors: &[Executor]) -> Result<Vec<Subtask>, String> {
     let subtasks: Vec<Subtask> = subtasks.into_iter().take(MAX_SUBTASKS).collect();
     if subtasks.is_empty() {
-        return Err("el plan vino vacío".into());
+        return Err(t("el plan vino vacío").into());
     }
     // El esquema ya lo exige, pero el comando que se lanza sale de acá: no se confía en lo que llegó.
     if let Some(bad) = (subtasks.iter()).find(|s| !executors.iter().any(|e| e.id == s.executor)) {
-        return Err(format!(
-            "el plan pidió un ejecutor desconocido: {}",
-            bad.executor
+        return Err(tf(
+            "el plan pidió un ejecutor desconocido: {id}",
+            &[("id", &bad.executor)],
         ));
     }
     // Solo hacia atrás: así no puede haber ciclos y cada ronda sabe de qué ramas parte.
     for (i, s) in subtasks.iter().enumerate() {
         if let Some(bad) = s.after.iter().find(|&&j| j >= i) {
-            return Err(format!(
-                "el plan dice que «{}» (subtarea {i}) va después de la {bad}: solo puede depender de subtareas anteriores",
-                s.title
+            return Err(tf(
+                "el plan dice que «{titulo}» (subtarea {i}) va después de la {otra}: solo puede depender de subtareas anteriores",
+                &[
+                    ("titulo", &s.title),
+                    ("i", &i.to_string()),
+                    ("otra", &bad.to_string()),
+                ],
             ));
         }
     }
@@ -950,248 +699,10 @@ pub(crate) fn gate(deps: &[(&str, Dep)]) -> Gate {
     if wait { Gate::Wait } else { Gate::Ready }
 }
 
-use crate::agents::git;
-
-/// El worktree de una subtarea, listo para su agente.
-#[derive(Debug)]
-pub(crate) struct Prepared {
-    pub(crate) path: PathBuf,
-    pub(crate) branch: String,
-    /// El commit del que parte el agente (para saber después si hizo commits propios).
-    pub(crate) base: String,
-    /// Una fusión de sus dependencias que chocó y quedó a medias para que la resuelva el agente.
-    pub(crate) conflict: Option<Conflict>,
-}
-
-/// Una fusión que chocó al juntar las ramas de las dependencias.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Conflict {
-    /// La rama que chocó.
-    pub(crate) branch: String,
-    /// Los archivos con conflicto.
-    pub(crate) files: Vec<String>,
-    /// Las ramas que todavía faltan fusionar después de esa.
-    pub(crate) rest: Vec<String>,
-}
-
-/// Un worktree para la subtarea `title` con el código de las ramas de sus dependencias: parte de la
-/// primera y fusiona las demás. Si una fusión choca, no la deshace: queda a medias en el worktree
-/// y el agente arranca con la instrucción de resolverla (`conflict_note`). Varias subtareas en
-/// paralelo tocan seguido el mismo archivo (las rutas, el menú), y juntar eso es justo el trabajo
-/// de la que depende de todas; deshacerlo la dejaba bloqueada, y «Reintentar» volvía a chocar.
-/// Si falla otra cosa, se deshace la fusión, se borra el worktree y se devuelve el error.
-pub(crate) fn prepare_worktree(
-    repo: &Path,
-    title: &str,
-    deps: &[String],
-) -> Result<Prepared, String> {
-    let path = crate::agents::create_worktree(repo, title, deps.first().map(String::as_str))?;
-    // Un error deja el worktree vacío: se borra para que «Reintentar» no los vaya juntando.
-    let discard = |e: String| {
-        if let Some(branch) = crate::agents::worktree_branch(&path) {
-            let _ = crate::agents::remove_worktree(repo, &path, &branch);
-        }
-        e
-    };
-    let mut conflict = None;
-    for (k, branch) in deps.iter().enumerate().skip(1) {
-        let Err(e) = git(&path, &["merge", "--no-edit", branch]) else {
-            continue;
-        };
-        let files = git(&path, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
-        let files: Vec<String> = files.lines().map(str::to_string).collect();
-        if files.is_empty() {
-            let _ = git(&path, &["merge", "--abort"]);
-            return Err(discard(format!("no pude fusionar {branch}: {e}")));
-        }
-        let rest = deps[k + 1..].to_vec();
-        conflict = Some(Conflict {
-            branch: branch.clone(),
-            files,
-            rest,
-        });
-        break;
-    }
-    let branch = git(&path, &["branch", "--show-current"]).map_err(discard)?;
-    let base = git(&path, &["rev-parse", "HEAD"]).map_err(discard)?;
-    Ok(Prepared {
-        path,
-        branch,
-        base,
-        conflict,
-    })
-}
-
-/// Lo que se le dice primero al agente cuya fusión quedó a medias: qué chocó, cómo cerrarla y qué
-/// ramas le faltan. Sin comillas invertidas: el prompt viaja entre comillas por la shell.
-pub(crate) fn conflict_note(conflict: &Conflict) -> String {
-    let mut note = format!(
-        "Tu worktree arranca con una fusión a medias: al juntar la rama {} hubo conflictos en {}. \
-         Lo primero es resolverlos conservando lo que aporta cada rama, y cerrar la fusión con \
-         git add y git commit --no-edit.",
-        conflict.branch,
-        conflict.files.join(", ")
-    );
-    if !conflict.rest.is_empty() {
-        note += &format!(
-            " Después fusiona también {} con git merge --no-edit, resolviendo igual lo que choque.",
-            conflict.rest.join(", ")
-        );
-    }
-    note + " Recién entonces sigue con la tarea:"
-}
-
-/// Cuánto puede tardar una comprobación: más que eso, se da por colgada y se corta.
-const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-
-/// Corre `command` con la shell del sistema dentro de `dir`. Si falla, el final de su salida:
-/// lo que importa (el error) queda al pie.
-pub(crate) fn run_check(dir: &Path, command: &str) -> Result<(), String> {
-    run_check_for(dir, command, CHECK_LIMIT)
-}
-
-/// `run_check` con un tope de tiempo: pasado `limit`, corta el comando (y lo que lanzó) y falla.
-/// Sin ventana de consola: Orion es una app de ventana y `cmd` abriría una.
-fn run_check_for(dir: &Path, command: &str, limit: std::time::Duration) -> Result<(), String> {
-    let (shell, flag) = if cfg!(windows) {
-        ("cmd", "/C")
-    } else {
-        ("sh", "-c")
-    };
-    let mut child = crate::update::quiet(shell)
-        .args([flag, command])
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("no pude correr «{command}»: {e}"))?;
-    // Las dos salidas se leen en hilos: si se llenara una mientras se espera, el comando se trabaría.
-    fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
-            bytes
-        })
-    }
-    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
-    let start = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < limit => {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
-            Ok(None) => {
-                kill_tree(&mut child);
-                // Sin esperar a los hilos: algo que lanzó puede seguir con la salida abierta.
-                let minutes = limit.as_secs().div_ceil(60);
-                return Err(format!(
-                    "«{command}» tardó más de {minutes} min y lo corté: revisa que no se quede \
-                     esperando algo"
-                ));
-            }
-            Err(e) => return Err(format!("no pude esperar a «{command}»: {e}")),
-        }
-    };
-    if status.success() {
-        return Ok(());
-    }
-    let join = |h: std::thread::JoinHandle<Vec<u8>>| h.join().unwrap_or_default();
-    let (out, err) = (join(out), join(err));
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out),
-        String::from_utf8_lossy(&err)
-    );
-    Err(tail(&text, 8))
-}
-
-/// Corta un proceso y, en Windows, todo lo que lanzó (`cmd /C cargo test` deja vivo a cargo si
-/// solo se corta `cmd`).
-fn kill_tree(child: &mut Child) {
-    #[cfg(windows)]
-    {
-        let pid = child.id().to_string();
-        let _ = crate::update::quiet("taskkill")
-            .args(["/PID", &pid, "/T", "/F"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Las últimas `n` líneas con texto.
-fn tail(text: &str, n: usize) -> String {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim_end)
-        .filter(|l| !l.is_empty())
-        .collect();
-    lines[lines.len().saturating_sub(n)..].join("\n")
-}
-
-/// Si `branch` tiene commits que no están en `base`. Ante un error de git, no.
-pub(crate) fn has_commits(repo: &Path, base: &str, branch: &str) -> bool {
-    git(repo, &["rev-list", "--count", &format!("{base}..{branch}")])
-        .is_ok_and(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
-}
-
-fn program(p: &PlannerCli) -> Result<Command, String> {
-    use crate::agents::{Located, locate};
-    match locate(p.binary) {
-        Some(Located::Ready(path)) => Ok(crate::update::quiet(&path.to_string_lossy())),
-        Some(Located::Broken { missing }) => Err(format!(
-            "la instalación de {} está rota (falta {}): reinstálala",
-            p.name,
-            missing.display()
-        )),
-        None => Err(format!("no encuentro {} (`{}`)", p.name, p.binary)),
-    }
-}
-
-/// Lo que se escribe en la pestaña del subagente: la plantilla de su ejecutor con el prompt puesto,
-/// que empieza por leer el mapa del proyecto (`map`, de `project_map`) si el repo tiene uno, y
-/// sigue con la línea de archivos de la subtarea (`start_here`) si la tiene.
-/// El prompt va en una línea (un salto de línea en la shell sería un Enter), sin comillas dobles
-/// (cmd no las admite dentro de un argumento, y Windows PowerShell las pierde al pasarlas) y sin `!` ni `%`
-/// (los shims .bat/.cmd pasan por cmd, que los expande). Sin `{prompt}` en la plantilla, va al final.
-pub(crate) fn agent_command(
-    shell: &crate::pty::ShellKind,
-    subtask: &Subtask,
-    catalog: &[Executor],
-    map: Option<&str>,
-) -> String {
-    let intro = map.map(read_map_first).unwrap_or_default();
-    // `split_whitespace` se lleva los espacios que sobren si falta alguna parte.
-    let full = format!("{intro} {} {}", subtask.start_here, subtask.prompt);
-    let prompt: String = full
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('"', "'")
-        .replace(['!', '%'], "");
-    let quoted = shell.quote_path(&prompt);
-    let template = (catalog.iter())
-        .find(|e| e.id == subtask.executor)
-        .map_or_else(
-            || format!("claude --model {} {{prompt}}", subtask.executor),
-            |e| e.command.clone(),
-        );
-    if template.contains("{prompt}") {
-        template.replace("{prompt}", &quoted)
-    } else {
-        format!("{template} {quoted}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::git;
     use crate::cli_models::CliModel;
     use crate::config::Agent;
     use crate::pty::SHELLS;

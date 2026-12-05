@@ -253,6 +253,32 @@ fn normalize(text: &str) -> String {
 }
 
 /// La ventana del sistema donde vive la configuración.
+/// Los modelos de Ollama descargados, para las secciones que los ofrecen. Se vuelven a pedir cada
+/// tanto, en un hilo.
+#[derive(Default)]
+pub(super) struct OllamaModels {
+    list: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    asked: Option<std::time::Instant>,
+}
+
+impl OllamaModels {
+    pub(super) fn get(&mut self, ctx: &egui::Context) -> Vec<String> {
+        const REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
+        if self.asked.is_none_or(|at| at.elapsed() >= REFRESH) {
+            self.asked = Some(std::time::Instant::now());
+            let (list, ctx) = (self.list.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let found = crate::local_models::ollama_models();
+                *list.lock().unwrap_or_else(|e| e.into_inner()) = found;
+                // La ventana de ajustes es inmediata: se redibuja junto con la principal.
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                ctx.request_repaint_of(viewport_id());
+            });
+        }
+        self.list.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
 pub(super) fn viewport_id() -> ViewportId {
     ViewportId::from_hash_of("orion-settings")
 }

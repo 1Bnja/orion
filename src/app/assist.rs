@@ -128,6 +128,12 @@ impl Session {
             self.assist = Assist::Idle;
             return;
         }
+        // Tras un `cls` los bloques se vacían: un índice viejo apuntaría a otro comando.
+        if let Assist::Failed(index) = self.assist
+            && index >= self.blocks.list.len()
+        {
+            self.assist = Assist::Idle;
+        }
         match &self.assist {
             Assist::Failed(index) if settings.auto_suggest => {
                 self.assist = Assist::Wanted(*index);

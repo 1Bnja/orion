@@ -10,13 +10,13 @@ use crate::i18n::tf;
 
 /// Un commit tal como lo cuenta `git log`.
 #[derive(Clone, Debug)]
-pub struct Commit {
-    pub id: String,
-    pub parents: Vec<String>,
-    pub refs: Vec<String>,
-    pub author: String,
-    pub time: i64,
-    pub subject: String,
+pub(crate) struct Commit {
+    pub(crate) id: String,
+    pub(crate) parents: Vec<String>,
+    pub(crate) refs: Vec<String>,
+    pub(crate) author: String,
+    pub(crate) time: i64,
+    pub(crate) subject: String,
 }
 
 /// Una fila del grafo: dónde va el commit y qué líneas la cruzan.
@@ -26,81 +26,81 @@ pub struct Commit {
 /// nodo. Así no hay diagonales a media fila que crucen otras líneas, y un nodo nunca queda
 /// atravesado por una línea que no es suya.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Row {
+pub(crate) struct Row {
     /// Carril del commit.
-    pub lane: usize,
+    pub(crate) lane: usize,
     /// Llega una línea desde arriba por el carril del commit (un hijo en la misma rama).
-    pub up: bool,
+    pub(crate) up: bool,
     /// Sale una línea hacia abajo por el carril del commit (hacia el primer padre).
-    pub down: bool,
+    pub(crate) down: bool,
     /// Carriles que cruzan la fila entera sin tocar el commit.
-    pub through: Vec<usize>,
+    pub(crate) through: Vec<usize>,
     /// Carriles que bajan desde arriba y doblan hacia el commit: hijos en otras ramas, o sea,
     /// el punto donde esas ramas se separaron.
-    pub bends_in: Vec<usize>,
+    pub(crate) bends_in: Vec<usize>,
     /// Carriles hacia los que sale el commit y dobla hacia abajo: los otros padres de un merge.
-    pub bends_out: Vec<usize>,
+    pub(crate) bends_out: Vec<usize>,
 }
 
 /// Los commits y sus filas, en el mismo orden (`rows[i]` corresponde a `commits[i]`).
 #[derive(Clone, Debug, Default)]
-pub struct Graph {
-    pub commits: Vec<Commit>,
-    pub rows: Vec<Row>,
+pub(crate) struct Graph {
+    pub(crate) commits: Vec<Commit>,
+    pub(crate) rows: Vec<Row>,
     /// Cuántos carriles usa el grafo (el ancho que necesita).
-    pub lanes: usize,
+    pub(crate) lanes: usize,
     /// Fila del commit de HEAD, si está entre los leídos. Va siempre en el carril 0 y nada
     /// ocupa ese carril más arriba: ahí se dibuja la línea hacia el WIP.
-    pub head: Option<usize>,
+    pub(crate) head: Option<usize>,
 }
 
 /// Una rama lateral ya fusionada, que se puede plegar en una sola fila.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Branch {
+pub(crate) struct Branch {
     /// De su ref o, si ya se borró, del asunto del merge.
-    pub name: Option<String>,
+    pub(crate) name: Option<String>,
     /// Índices de sus commits, de la punta hacia la base (al menos dos).
-    pub commits: Vec<usize>,
+    pub(crate) commits: Vec<usize>,
 }
 
 /// Una referencia del repo (rama, tag, stash o worktree) y el commit al que apunta.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct RefItem {
-    pub name: String,
+pub(crate) struct RefItem {
+    pub(crate) name: String,
     /// Hash del commit.
-    pub target: String,
-    pub current: bool,
+    pub(crate) target: String,
+    pub(crate) current: bool,
 }
 
 /// Todas las referencias del repo, agrupadas por tipo.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Refs {
-    pub local: Vec<RefItem>,
-    pub remote: Vec<RefItem>,
-    pub tags: Vec<RefItem>,
-    pub stashes: Vec<RefItem>,
-    pub worktrees: Vec<RefItem>,
+pub(crate) struct Refs {
+    pub(crate) local: Vec<RefItem>,
+    pub(crate) remote: Vec<RefItem>,
+    pub(crate) tags: Vec<RefItem>,
+    pub(crate) stashes: Vec<RefItem>,
+    pub(crate) worktrees: Vec<RefItem>,
 }
 
 /// Un archivo cambiado y sus líneas; `None` en binarios y en archivos no rastreados.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct FileChange {
-    pub path: String,
-    pub added: Option<u32>,
-    pub removed: Option<u32>,
+pub(crate) struct FileChange {
+    pub(crate) path: String,
+    pub(crate) added: Option<u32>,
+    pub(crate) removed: Option<u32>,
 }
 
 /// El detalle de un commit.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Details {
+pub(crate) struct Details {
     /// Mensaje completo.
-    pub message: String,
-    pub files: Vec<FileChange>,
+    pub(crate) message: String,
+    pub(crate) files: Vec<FileChange>,
 }
 
 /// Lee hasta `limit` commits y arma el grafo: de todas las ramas, o con `rev` solo los
 /// alcanzables desde ahí.
-pub fn load_rev(repo: &Path, rev: Option<&str>, limit: usize) -> Result<Graph, String> {
+pub(crate) fn load_rev(repo: &Path, rev: Option<&str>, limit: usize) -> Result<Graph, String> {
     let n = limit.to_string();
     // Un solo comando: cada commit en una línea, con campos separados por 0x1f.
     let mut args = vec![
@@ -121,7 +121,7 @@ pub fn load_rev(repo: &Path, rev: Option<&str>, limit: usize) -> Result<Graph, S
 }
 
 /// Arma el grafo de commits ya leídos (en orden topológico, los hijos antes que los padres).
-pub fn build(commits: Vec<Commit>) -> Graph {
+pub(crate) fn build(commits: Vec<Commit>) -> Graph {
     let head = commits.iter().position(is_head);
     let tip = head.or((!commits.is_empty()).then_some(0));
     let trunk = trunk(&commits, &index(&commits), tip);
@@ -179,7 +179,7 @@ fn trunk<'a>(
 /// recta (fuera del tronco, con un solo padre y un solo hijo) hasta donde la rama se separó.
 /// ponytail: un merge dentro de la rama (traer main a mitad de camino) la corta ahí; para
 /// plegarla entera, la fila plegada tendría que heredar los padres de esos merges.
-pub fn merged_branches(commits: &[Commit]) -> Vec<Branch> {
+pub(crate) fn merged_branches(commits: &[Commit]) -> Vec<Branch> {
     let index = index(commits);
     let head = commits.iter().position(is_head);
     let trunk = trunk(commits, &index, head.or((!commits.is_empty()).then_some(0)));
@@ -236,7 +236,7 @@ fn branch_name(refs: &[String], merge: &str) -> Option<String> {
 /// Los commits con cada rama de `branches` convertida en una sola fila, en el lugar de su punta
 /// y con su hash (el merge la sigue encontrando); su padre es el de la base de la rama. Las
 /// refs de los commits escondidos pasan a esa fila.
-pub fn fold(commits: &[Commit], branches: &[&Branch]) -> Vec<Commit> {
+pub(crate) fn fold(commits: &[Commit], branches: &[&Branch]) -> Vec<Commit> {
     let mut rows: Vec<Option<Commit>> = commits.iter().cloned().map(Some).collect();
     for branch in branches {
         let (Some(&tip), Some(&base)) = (branch.commits.first(), branch.commits.last()) else {
@@ -267,7 +267,7 @@ pub fn fold(commits: &[Commit], branches: &[&Branch]) -> Vec<Commit> {
 }
 
 /// Ramas locales y remotas, tags, stashes y worktrees del repo.
-pub fn refs(repo: &Path) -> Result<Refs, String> {
+pub(crate) fn refs(repo: &Path) -> Result<Refs, String> {
     let mut refs = Refs::default();
     let git = |args: &'static [&'static str]| move || crate::agents::git(repo, args);
     // Las cuatro consultas a la vez: cada `git` cuesta mucho más en arrancar que en responder.
@@ -344,7 +344,7 @@ pub fn refs(repo: &Path) -> Result<Refs, String> {
 }
 
 /// Mensaje completo y archivos cambiados de un commit. Un merge puede venir sin archivos.
-pub fn details(repo: &Path, id: &str) -> Result<Details, String> {
+pub(crate) fn details(repo: &Path, id: &str) -> Result<Details, String> {
     // El NUL tras `%B` separa el mensaje del numstat.
     let text = crate::agents::git(
         repo,
@@ -369,7 +369,7 @@ pub fn details(repo: &Path, id: &str) -> Result<Details, String> {
 /// El diff de un archivo en un commit. `path` es relativo a la raíz del repo.
 /// ponytail: `agents::git` recorta la salida, así que se pierden las líneas en blanco finales;
 /// si la UI las necesita, habrá que leer la salida cruda.
-pub fn diff(repo: &Path, id: &str, path: &str) -> Result<String, String> {
+pub(crate) fn diff(repo: &Path, id: &str, path: &str) -> Result<String, String> {
     let path = format!(":(top,literal){path}");
     crate::agents::git(
         repo,
@@ -389,7 +389,7 @@ pub fn diff(repo: &Path, id: &str, path: &str) -> Result<String, String> {
 
 /// Lo que cambia de `from` a `to` (dos commits, ramas o tags): sus archivos con sus líneas, como
 /// el detalle de un commit pero sin mensaje.
-pub fn compare(repo: &Path, from: &str, to: &str) -> Result<Details, String> {
+pub(crate) fn compare(repo: &Path, from: &str, to: &str) -> Result<Details, String> {
     let numstat = crate::agents::git(
         repo,
         &[
@@ -410,7 +410,12 @@ pub fn compare(repo: &Path, from: &str, to: &str) -> Result<Details, String> {
 }
 
 /// El diff de un archivo de `from` a `to`. `path` es relativo a la raíz del repo.
-pub fn compare_diff(repo: &Path, from: &str, to: &str, path: &str) -> Result<String, String> {
+pub(crate) fn compare_diff(
+    repo: &Path,
+    from: &str,
+    to: &str,
+    path: &str,
+) -> Result<String, String> {
     let path = format!(":(top,literal){path}");
     crate::agents::git(
         repo,
@@ -430,7 +435,7 @@ pub fn compare_diff(repo: &Path, from: &str, to: &str, path: &str) -> Result<Str
 
 /// Un texto que cambia si cambian HEAD, alguna ref o el WIP; sirve para saber cuándo recargar.
 /// Se pide cada pocos segundos, así que son solo dos `git`, a la vez. `repo` es la raíz del repo.
-pub fn fingerprint(repo: &Path) -> Result<String, String> {
+pub(crate) fn fingerprint(repo: &Path) -> Result<String, String> {
     let (refs, status) = std::thread::scope(|s| {
         // `%(HEAD)` delata un cambio de rama aunque ambas apunten al mismo commit.
         let refs = s.spawn(|| {

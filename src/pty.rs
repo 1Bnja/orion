@@ -38,6 +38,10 @@ const SHELL_INTEGRATION: &str = include_str!("shell_integration.ps1");
 #[cfg(not(windows))]
 const ZSH_INTEGRATION: &str = include_str!("shell_integration.zsh");
 
+/// Y para bash: en Linux sin zsh es la shell de siempre.
+#[cfg(not(windows))]
+const BASH_INTEGRATION: &str = include_str!("shell_integration.bash");
+
 /// Argumentos para PowerShell: los de `extra`, más cargar la integración y quedarse abierta.
 /// `-EncodedCommand` recibe el script en base64 de UTF-16: así no hay que escapar comillas ni saltos de línea.
 pub(crate) fn shell_args(extra: &[&str]) -> Vec<String> {
@@ -58,7 +62,8 @@ pub(crate) struct ShellKind {
     program: &'static str,
     args: &'static [&'static str],
     /// Carga la integración de Orion (bloques, título de la pestaña, sugerencias).
-    /// ponytail: solo PowerShell; cmd y WSL andan como terminal normal, sin bloques.
+    /// ponytail: PowerShell, zsh y bash (fuera de Windows); cmd, WSL y fish andan como terminal
+    /// normal, sin bloques, y el orquestador no ve terminar a sus agentes.
     pub(crate) powershell: bool,
     /// Carga la integración de Orion vía un ZDOTDIR temporal (macOS y Linux).
     #[cfg(not(windows))]
@@ -182,6 +187,10 @@ impl ShellKind {
         #[cfg(not(windows))]
         if self.zsh {
             return spawn_zsh(size, self.program, &args, cwd);
+        }
+        #[cfg(not(windows))]
+        if self.program == "bash" {
+            return spawn_bash(size, self.program, cwd);
         }
         #[cfg(windows)]
         if let Some(dir) = antigravity_bin_dir() {
@@ -344,6 +353,19 @@ fn zsh_zdotdir(dir: &std::path::Path, zdotdir_src: &std::path::Path) -> Result<(
         format!("[[ -f '{src}/.zlogin' ]] && source '{src}/.zlogin'\n"),
     )?;
     Ok(())
+}
+
+/// Lanza bash con la integración de Orion como `--rcfile`. Con `-l` bash ignora el rcfile, así
+/// que no va y el script carga el perfil de login él mismo.
+#[cfg(not(windows))]
+fn spawn_bash(size: PtySize, program: &str, cwd: Option<&Path>) -> Result<Shell, Error> {
+    let dir = std::env::temp_dir().join(format!("orion-bash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let rc = dir.join("orion_integration.bash");
+    std::fs::write(&rc, BASH_INTEGRATION)?;
+    let rc = rc.to_string_lossy().into_owned();
+    let args = ["--rcfile".to_string(), rc, "-i".to_string()];
+    spawn_program_in(size, program, &args, &[], cwd)
 }
 
 /// Lanza zsh con la integración de Orion cargada vía un ZDOTDIR temporal.
