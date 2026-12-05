@@ -27,8 +27,6 @@ pub(super) struct State {
     tracking: HashMap<String, (u32, u32)>,
     /// Asunto del último commit: el título por defecto de un PR.
     subject: String,
-    /// Las ramas ya fusionadas que se pueden borrar.
-    merged: Vec<Merged>,
 }
 
 /// Lee el estado del repo. Lo que falle queda vacío: el grafo igual sirve.
@@ -36,13 +34,11 @@ pub(super) fn load(repo: &Path) -> State {
     std::thread::scope(|s| {
         let status = s.spawn(|| git_ops::status(repo));
         let tracking = s.spawn(|| git_ops::tracking(repo));
-        let merged = s.spawn(|| crate::agents::merged_branches(repo));
         let subject = crate::agents::git(repo, &["log", "-1", "--format=%s"]);
         State {
             status: joined(status).unwrap_or_default(),
             tracking: joined(tracking).unwrap_or_default(),
             subject: subject.unwrap_or_default(),
-            merged: merged.join().unwrap_or_default(),
         }
     })
 }
@@ -436,6 +432,9 @@ pub(super) struct Actions {
     /// La última operación que salió bien y cuándo terminó (se muestra unos segundos).
     done: Option<(String, Instant)>,
     state: State,
+    /// Las ramas ya fusionadas que se pueden borrar. Llegan aparte y después del grafo
+    /// (`GraphTab::poll`): calcularlas cuesta segundos con muchos worktrees.
+    merged: Vec<Merged>,
     /// La rama actual; `None` con HEAD suelto.
     current: Option<String>,
     /// El commit de `stash@{0}` con el que se pintó la barra: `Pop` comprueba que siga ahí.
@@ -457,6 +456,7 @@ impl Actions {
             error: None,
             done: None,
             state: State::default(),
+            merged: Vec::new(),
             current: None,
             stash: None,
             dialog: None,
@@ -478,6 +478,10 @@ impl Actions {
         self.state = state;
     }
 
+    pub(super) fn set_merged(&mut self, merged: Vec<Merged>) {
+        self.merged = merged;
+    }
+
     /// (adelante, atrás) de una rama local respecto a su upstream.
     pub(super) fn tracking(&self, branch: &str) -> Option<(u32, u32)> {
         self.state.tracking.get(branch).copied()
@@ -485,7 +489,7 @@ impl Actions {
 
     /// Las ramas fusionadas que se pueden borrar: las de un plan en curso no.
     fn deletable(&self, plans: &HashMap<String, Logo>) -> Vec<Merged> {
-        (self.state.merged.iter())
+        (self.merged.iter())
             .filter(|m| !plans.contains_key(&m.branch))
             .cloned()
             .collect()
@@ -493,7 +497,7 @@ impl Actions {
 
     /// Si la rama local ya está fusionada en la actual y se puede borrar.
     pub(super) fn is_merged(&self, branch: &str) -> bool {
-        self.state.merged.iter().any(|m| m.branch == branch)
+        self.merged.iter().any(|m| m.branch == branch)
     }
 
     /// Cuántas ramas borraría «Borrar ramas ya fusionadas».

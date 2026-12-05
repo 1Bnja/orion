@@ -4,6 +4,7 @@
 
 use crate::agents::slug;
 use crate::git::git;
+use crate::git_graph::joined;
 use crate::i18n::{t, tf};
 use std::path::{Path, PathBuf};
 
@@ -357,16 +358,21 @@ pub(crate) fn integrated(repo: &Path, branch: &str) -> bool {
     if git(repo, &["merge-base", "--is-ancestor", &branch, "HEAD"]).is_ok() {
         return true;
     }
-    let Ok(head) = git(repo, &["rev-parse", "HEAD^{tree}"]) else {
-        return false;
+    git(repo, &["rev-parse", "HEAD^{tree}"]).is_ok_and(|head| squashed(repo, &branch, &head))
+}
+
+/// Si fusionar `full_ref` con HEAD (de árbol `head`) no cambiaría ese árbol: su trabajo entró
+/// por squash merge. En los dos sentidos, a la vez: un driver `merge=ours` daría el árbol de HEAD
+/// aunque falte el trabajo.
+fn squashed(repo: &Path, full_ref: &str, head: &str) -> bool {
+    let same = |ours: &str, theirs: &str| {
+        git(repo, &["merge-tree", "--write-tree", ours, theirs])
+            .is_ok_and(|out| out.lines().next() == Some(head))
     };
-    // En los dos sentidos: un driver `merge=ours` daría el árbol de HEAD aunque falte el trabajo.
-    [("HEAD", branch.as_str()), (branch.as_str(), "HEAD")]
-        .iter()
-        .all(|(ours, theirs)| {
-            git(repo, &["merge-tree", "--write-tree", ours, theirs])
-                .is_ok_and(|out| out.lines().next() == Some(head.as_str()))
-        })
+    std::thread::scope(|s| {
+        let back = s.spawn(|| same(full_ref, "HEAD"));
+        same("HEAD", full_ref) && back.join().unwrap_or(false)
+    })
 }
 
 /// Una rama local que ya está en la actual y se puede borrar.
@@ -383,58 +389,76 @@ pub(crate) struct Merged {
 /// de un worktree donde nunca se commiteó: es un agente recién lanzado.
 /// ponytail: no sabe qué worktrees tienen una pestaña abierta; con las rutas en uso (que tiene
 /// `app`) se podría excluir también al agente que ya commiteó, se fusionó y sigue ahí.
-/// ponytail: unos procesos de git por rama, de a 8 ramas a la vez; con cientos convendría
-/// calcularlo aparte de la carga del grafo.
+/// Lo común (rama actual, principal, ramas, las ya fusionadas por ancestro y el árbol de HEAD) se
+/// pide una vez y a la vez; después cada rama se mira en su hilo, de a 8: un `git` cuesta mucho
+/// más en arrancar que en responder.
 pub(crate) fn merged_branches(repo: &Path) -> Vec<Merged> {
-    let Ok(current) = current_branch(repo) else {
+    let format = "--format=%(refname)%1f%(worktreepath)";
+    let (current, default, text, ancestors, head) = std::thread::scope(|s| {
+        let run = |args: &'static [&'static str]| s.spawn(move || git(repo, args));
+        let default = run(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+        let text = s.spawn(|| git(repo, &["for-each-ref", format, "refs/heads"]));
+        let ancestors = run(&[
+            "for-each-ref",
+            "--merged=HEAD",
+            "--format=%(refname)",
+            "refs/heads",
+        ]);
+        let head = run(&["rev-parse", "HEAD^{tree}"]);
+        let current = current_branch(repo);
+        (
+            current,
+            joined(default),
+            joined(text),
+            joined(ancestors),
+            joined(head),
+        )
+    });
+    let (Ok(current), Ok(text), Ok(head)) = (current, text, head) else {
         return Vec::new();
     };
-    let head = "refs/remotes/origin/HEAD";
-    let default = git(repo, &["symbolic-ref", "--quiet", head]).unwrap_or_default();
-    let default = default.strip_prefix("refs/remotes/origin/");
+    let default = default.unwrap_or_default();
     let keep = [
         Some(current.as_str()),
-        default,
+        default.strip_prefix("refs/remotes/origin/"),
         Some("main"),
         Some("master"),
     ];
-    let format = "--format=%(refname)%1f%(worktreepath)";
-    let Ok(text) = git(repo, &["for-each-ref", format, "refs/heads"]) else {
-        return Vec::new();
-    };
-    let candidates: Vec<Merged> = (text.lines())
+    let ancestors = ancestors.unwrap_or_default();
+    let ancestors: std::collections::HashSet<&str> = ancestors.lines().collect();
+    // (ref completa, rama, worktree), sin las que se conservan siempre.
+    let candidates: Vec<(&str, &str, Option<PathBuf>)> = (text.lines())
         .filter_map(|line| {
             // Sin worktree el separador queda al final de la línea, y `git` puede recortarlo.
-            let (full, path) = line.split_once('\x1f').unwrap_or((line, ""));
+            let (full, path) = line.split_once('').unwrap_or((line, ""));
             let branch = full.strip_prefix("refs/heads/")?;
-            if keep.contains(&Some(branch)) {
-                return None;
-            }
             let worktree = (!path.is_empty()).then(|| PathBuf::from(path));
-            if let Some(path) = &worktree
-                // En el checkout principal `.git` es una carpeta; en un worktree, un archivo.
-                && (!branch.starts_with("orion/")
-                    || path.join(".git").is_dir()
-                    || is_dirty(path)
-                    || never_moved(repo, full))
-            {
-                return None;
-            }
-            Some(Merged {
-                branch: branch.to_string(),
-                worktree,
-            })
+            // En el checkout principal `.git` es una carpeta; en un worktree, un archivo.
+            let foreign = worktree
+                .as_ref()
+                .is_some_and(|p| !branch.starts_with("orion/") || p.join(".git").is_dir());
+            (!keep.contains(&Some(branch)) && !foreign).then_some((full, branch, worktree))
         })
         .collect();
+    let deletable = |full: &str, worktree: &Option<PathBuf>| {
+        // Primero lo que no corre git o corre uno solo.
+        (ancestors.contains(full) || squashed(repo, full, &head))
+            && worktree
+                .as_ref()
+                .is_none_or(|p| !is_dirty(p) && !never_moved(repo, full))
+    };
     let mut merged = Vec::new();
     for chunk in candidates.chunks(8) {
         std::thread::scope(|s| {
             let checks: Vec<_> = (chunk.iter())
-                .map(|m| s.spawn(|| integrated(repo, &m.branch)))
+                .map(|(full, _, worktree)| s.spawn(|| deletable(full, worktree)))
                 .collect();
-            for (m, check) in chunk.iter().zip(checks) {
+            for ((_, branch, worktree), check) in chunk.iter().zip(checks) {
                 if check.join().unwrap_or(false) {
-                    merged.push(m.clone());
+                    merged.push(Merged {
+                        branch: branch.to_string(),
+                        worktree: worktree.clone(),
+                    });
                 }
             }
         });
