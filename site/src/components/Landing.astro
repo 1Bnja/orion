@@ -1,8 +1,8 @@
 ---
 // La landing de Orion, una sola página por idioma (src/pages/index.astro en inglés,
 // src/pages/es/ en español). La versión y los archivos de descarga se leen de GitHub Releases al
-// compilar, no en el navegador: la página no manda JavaScript salvo el que elige el botón de tu
-// sistema. El workflow de Pages la vuelve a compilar en cada release.
+// compilar, no en el navegador: la página no manda JavaScript salvo Google Tag Manager y el que
+// elige el botón de tu sistema. El workflow de Pages la vuelve a compilar en cada release.
 import { languages, t, type Lang } from "../i18n";
 
 interface Props {
@@ -63,6 +63,13 @@ const jsonLd = {
 <!doctype html>
 <html lang={lang}>
   <head>
+    <!-- Google Tag Manager -->
+    <script is:inline>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+    new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+    j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+    'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+    })(window,document,'script','dataLayer','GTM-TP7K4RD9');</script>
+    <!-- End Google Tag Manager -->
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{s.title}</title>
@@ -80,6 +87,9 @@ const jsonLd = {
     <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
   </head>
   <body>
+    <!-- Google Tag Manager (noscript) -->
+    <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-TP7K4RD9" height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+    <!-- End Google Tag Manager (noscript) -->
     <header class="nav">
       <a class="brand" href={pathFor(lang)}>
         <img src="/orion.png" alt="" width="28" height="28" />
