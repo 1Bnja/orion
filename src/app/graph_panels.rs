@@ -68,7 +68,7 @@ impl Diff {
 
 /// Cómo se pinta una línea de un diff.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum LineKind {
+pub(super) enum LineKind {
     Added,
     Removed,
     Hunk,
@@ -78,7 +78,7 @@ enum LineKind {
 /// Clasifica una línea de `git diff`. Las cabeceras `+++ `/`--- ` van sin color.
 /// ponytail: mira solo la línea, así que una línea quitada que empiece con `-- ` (o una
 /// agregada con `++ `) se lee como cabecera; si molesta, recordar si ya pasó el primer `@@`.
-fn line_kind(line: &str) -> LineKind {
+pub(super) fn line_kind(line: &str) -> LineKind {
     if line.starts_with("+++ ") || line.starts_with("--- ") {
         LineKind::Plain
     } else if line.starts_with('+') {

@@ -252,14 +252,8 @@ pub(super) fn body_and_footer<S>(
     body: impl FnOnce(&mut Ui, &mut S),
     footer: impl FnOnce(&mut Ui, &mut S),
 ) {
-    let screen = ui.ctx().content_rect();
+    let room = body_room(ui, id, top);
     let footer_id = id.with("alto del pie");
-    let footer_height = ui
-        .ctx()
-        .data(|d| d.get_temp::<f32>(footer_id))
-        .unwrap_or(72.0);
-    let bottom = screen.max.y - edge_margin(screen, top);
-    let room = (bottom - footer_height - ui.cursor().min.y).max(80.0);
     egui::ScrollArea::vertical()
         .id_salt(id)
         .max_height(room)
@@ -276,6 +270,17 @@ pub(super) fn body_and_footer<S>(
     footer(ui, state);
     let height = ui.min_rect().max.y - before;
     ui.ctx().data_mut(|d| d.insert_temp(footer_id, height));
+}
+
+/// El alto que `body_and_footer` le daría al cuerpo desde donde está el cursor, con sus márgenes
+/// incluidos: para un cuerpo que reparte ese alto entre sus propias áreas con scroll.
+pub(super) fn body_room(ui: &Ui, id: egui::Id, top: f32) -> f32 {
+    let screen = ui.ctx().content_rect();
+    let footer_height = (ui.ctx())
+        .data(|d| d.get_temp::<f32>(id.with("alto del pie")))
+        .unwrap_or(72.0);
+    let bottom = screen.max.y - edge_margin(screen, top);
+    (bottom - footer_height - ui.cursor().min.y).max(80.0)
 }
 
 /// Un campo de texto con el aspecto de las ventanas: relleno tenue y un borde que se aclara con

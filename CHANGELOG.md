@@ -17,6 +17,12 @@ one-line entry below.
   Antigravity) splits it into subtasks, chooses an executor for each one and runs them in rounds as
   their dependencies finish. The plan is editable (prompts, dependencies, executor per subtask), and
   each agent shows its elapsed time and latest activity.
+- **Orchestrator review:** "Review changes" opens a full view of a finished subtask, with its commits,
+  the files it touched and the colored diff of each one, so you can approve it, discard it or ask for
+  changes from there. Each round can be set to "Auto-approve": its subtasks are approved without
+  waiting for you as soon as the agent has committed and finished replying (no need to close it),
+  and it passes `.orion/check`. A subtask that fails stays up for review and only holds back the
+  subtasks that depend on it.
 - **Shared context:** `.orion/instructions.md` holds rules added to every subtask, and `AGENTS.md`
   holds an up-to-date file map that every agent reads.
 - **Agents and worktrees:** installed CLIs are detected automatically. Agent profiles can open in

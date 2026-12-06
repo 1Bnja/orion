@@ -51,6 +51,10 @@ pub(crate) struct Subtask {
     /// ejecutor. Vacío (u otra cosa) = se respeta el que vino.
     #[serde(default)]
     pub(crate) level: String,
+    /// Se aprueba sola si su agente termina bien, con commits y pasando la comprobación: no
+    /// espera a «Aprobar». Se elige por ronda en la ventana (`Intent::Auto`).
+    #[serde(default)]
+    pub(crate) auto: bool,
 }
 
 /// Preselecciona en cada subtarea el ejecutor que prefieres para su dificultad. Si no elegiste
