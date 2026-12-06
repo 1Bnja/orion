@@ -518,18 +518,27 @@ fn section_content(
                     let combo = egui::ComboBox::from_id_salt("tema")
                         .width(160.0)
                         .selected_text(&new.theme);
+                    // Por `switch_theme`: los colores cambiados se guardan en vez de arrastrarse.
+                    let mut pick = None;
                     dropdown(ui, combo, |ui| {
+                        let mut item = |ui: &mut egui::Ui, name: &str| {
+                            if ui.selectable_label(new.theme == name, name).clicked() {
+                                pick = Some(name.to_string());
+                            }
+                        };
                         for t in &THEMES {
-                            ui.selectable_value(&mut new.theme, t.name.to_string(), t.name);
+                            item(ui, t.name);
                         }
                         if !new.custom_themes.is_empty() {
                             ui.separator();
                             for t in &new.custom_themes {
-                                let name = t.name.as_str();
-                                ui.selectable_value(&mut new.theme, t.name.clone(), name);
+                                item(ui, &t.name);
                             }
                         }
                     });
+                    if let Some(name) = pick {
+                        menu::switch_theme(new, &name);
+                    }
                 });
                 let about = t("Guarda los colores de ahora con un nombre, para volver a ellos");
                 setting_row(ui, t("Guardar como tema"), about, |ui| {
@@ -561,6 +570,7 @@ fn section_content(
                         if ui.button(t("Borrar")).clicked() {
                             new.custom_themes.retain(|t| t.name != new.theme);
                             new.theme = THEMES[0].name.into();
+                            new.colors.clear(); // eran cambios sobre el tema borrado
                         }
                     });
                 }
@@ -606,7 +616,10 @@ fn section_content(
             Section::Colores => {
                 menu::theme_preview(ui, new);
                 ui.add_space(8.0);
-                ui.weak(t("Lo que no cambies sigue al tema."));
+                ui.weak(tf(
+                    "Cambios sobre {tema}. Lo que no cambies sigue al tema; si eliges otro, se guardan como tema propio.",
+                    &[("tema", &new.theme)],
+                ));
                 ui.add_space(8.0);
                 let basic = ["fg", "bg", "selection", "accent"];
                 color_table(

@@ -34,6 +34,12 @@ size = 14.0
 line_height = 1.2         # 1.0 = tight, 1.5 = very spaced out
 ```
 
+`[colors]` changes single colors (`fg`, `bg`, `selection`, `accent`, `ansi0`…`ansi15`, …) on top
+of `theme`; **Settings → Colors** writes it. They are edits to the current theme: picking another
+theme in Settings or the palette first saves them as your own theme (`[[custom_theme]]`, named
+"<theme> custom") and switches to the new one clean. A hand-written `theme` + `[colors]` still
+applies those colors on top of that theme.
+
 `Ctrl+click` on a file path opens it in your editor (`code`, if installed) or in the default
 application.
 

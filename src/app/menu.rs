@@ -156,6 +156,50 @@ pub(super) fn save_as_theme(settings: &mut Settings, name: &str) -> Result<(), S
     Ok(())
 }
 
+/// Elige otro tema. Los colores de [colors] son cambios sobre el tema actual, no una capa
+/// para todos: antes de irse se guardan en un tema propio y el elegido se aplica limpio.
+// ponytail: el único camino de la UI para cambiar de tema (desplegable y paleta). Un
+// config.toml escrito a mano con `theme` + [colors] no pasa por acá: ahí los overrides se
+// siguen aplicando sobre ese tema, como siempre.
+pub(super) fn switch_theme(settings: &mut Settings, name: &str) {
+    if settings.theme.eq_ignore_ascii_case(name.trim()) {
+        return;
+    }
+    if settings.colors.overrides() != Default::default() {
+        let current = settings.theme.clone();
+        // Si ya era un tema propio, los cambios se quedan en él; si era incluido, va a uno nuevo.
+        let own = settings
+            .custom_themes
+            .iter()
+            .any(|t| t.name.eq_ignore_ascii_case(&current));
+        let target = if own {
+            current
+        } else {
+            let base = tf("{tema} personalizado", &[("tema", &current)]);
+            let taken = |n: &str| {
+                THEMES.iter().any(|t| t.name.eq_ignore_ascii_case(n))
+                    || settings
+                        .custom_themes
+                        .iter()
+                        .any(|t| t.name.eq_ignore_ascii_case(n))
+            };
+            (1..)
+                .map(|i| match i {
+                    1 => base.clone(),
+                    _ => format!("{base} {i}"),
+                })
+                .find(|n| !taken(n))
+                .unwrap_or(base)
+        };
+        // Los colores salen de un tema válido: no hay cómo fallar salvo un bug.
+        if let Err(e) = save_as_theme(settings, &target) {
+            eprintln!("orion: no pude guardar los colores como tema: {e}");
+        }
+    }
+    settings.colors.clear();
+    settings.theme = name.into();
+}
+
 impl Orion {
     pub(super) fn open_menu(&mut self) {
         if !self.menu.open {
@@ -354,5 +398,46 @@ fn color_base(key: &str) -> egui::Color32 {
             let i = key.trim_start_matches("ansi").parse::<usize>().unwrap_or(0);
             t.ansi[i]
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_theme_keeps_edits_in_an_own_theme() {
+        let mut s = Settings::default();
+        let first = s.theme.clone();
+        // Sin cambios no se crea nada.
+        switch_theme(&mut s, "Dracula");
+        assert_eq!(s.theme, "Dracula");
+        assert!(s.custom_themes.is_empty());
+
+        switch_theme(&mut s, &first);
+        s.colors.bg = Some("#123456".into());
+        switch_theme(&mut s, "Dracula");
+        assert_eq!(s.theme, "Dracula");
+        assert_eq!(s.colors, Default::default());
+        assert_eq!(s.custom_themes.len(), 1);
+        assert_eq!(s.custom_themes[0].bg, to_hex(parse_hex("#123456").unwrap()));
+
+        // Mismo tema de base otra vez: otro nombre, sin pisar el anterior.
+        switch_theme(&mut s, &first);
+        s.colors.bg = Some("#654321".into());
+        switch_theme(&mut s, "Dracula");
+        assert_eq!(s.custom_themes.len(), 2);
+        assert_ne!(s.custom_themes[0].name, s.custom_themes[1].name);
+        assert_eq!(s.custom_themes[0].bg, to_hex(parse_hex("#123456").unwrap()));
+        assert_eq!(s.custom_themes[1].bg, to_hex(parse_hex("#654321").unwrap()));
+
+        // Sobre un tema propio, los cambios se quedan en él.
+        let own = s.custom_themes[1].name.clone();
+        switch_theme(&mut s, &own);
+        s.colors.bg = Some("#ABCDEF".into());
+        switch_theme(&mut s, "Dracula");
+        assert_eq!(s.custom_themes.len(), 2);
+        let own = s.custom_themes.iter().find(|t| t.name == own).unwrap();
+        assert_eq!(own.bg, to_hex(parse_hex("#ABCDEF").unwrap()));
     }
 }
