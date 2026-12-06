@@ -2135,6 +2135,23 @@ mod tests {
             self.frame(Vec::new());
         }
 
+        fn click_first_context_item_until_busy(&mut self, target: &str, item: &str) {
+            for _ in 0..3 {
+                self.click_first_with(target, egui::PointerButton::Secondary);
+                self.click(item);
+                if self.tab.busy() {
+                    return;
+                }
+                for _ in 0..10 {
+                    self.frame(Vec::new());
+                    if self.tab.busy() {
+                        return;
+                    }
+                }
+            }
+            panic!("el clic en «{item}» no inició una operación");
+        }
+
         /// `first`: el primero que se pintó (el del panel izquierdo) y no el de más arriba.
         fn double_click(&mut self, text: &str, first: bool) {
             let mut pos = self.wait_for(text);
@@ -2252,8 +2269,7 @@ mod tests {
         });
 
         // Merge con conflicto desde el menú de la rama: el error entero y la franja.
-        d.click_first_with("lateral", egui::PointerButton::Secondary);
-        d.click("Fusionar en main");
+        d.click_first_context_item_until_busy("lateral", "Fusionar en main");
         d.wait_for("Merge de lateral falló");
         d.wait_for("Merge en curso · 1 conflicto");
         d.click("// WIP · 1 archivo");
