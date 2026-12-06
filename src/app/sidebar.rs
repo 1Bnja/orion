@@ -549,7 +549,10 @@ impl Orion {
         let Some(mut edit) = ui.data(|d| d.get_temp::<RenameEdit>(rename_key())) else {
             return;
         };
+        // Con id fijo: el automático cambia entre frames (depende de cuántos widgets se dibujaron
+        // antes, ej. el botón de cerrar al pasar el mouse) y el campo perdía el foco al instante.
         let field = egui::TextEdit::singleline(&mut edit.text)
+            .id(rename_key().with("campo"))
             .font(FontId::proportional(13.0))
             .desired_width(at.width());
         let response = ui.put(at.expand2(vec2(0.0, 3.0)), field);
