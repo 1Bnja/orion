@@ -2102,6 +2102,7 @@ impl Orion {
             && let Some((k, i)) = self.orchestrate.working_subtask(pane)
         {
             self.finish_subtask(&ctx, k, i);
+            self.orchestrate.open_plan(k);
         }
         if let Some(text) = toast {
             self.show_toast(text);

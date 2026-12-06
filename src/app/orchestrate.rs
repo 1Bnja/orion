@@ -471,6 +471,14 @@ impl Orchestrators {
         })
     }
 
+    /// Abre la ventana del orquestador mostrando el proyecto `k`.
+    pub(super) fn open_plan(&mut self, k: usize) {
+        if k < self.list.len() {
+            self.shown = k;
+        }
+        self.open = true;
+    }
+
     /// Las preferencias de cada repo y los planes que quedaron sin terminar la última vez, cada
     /// uno en pausa.
     pub(super) fn restore() -> Self {
