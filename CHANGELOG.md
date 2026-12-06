@@ -1,0 +1,131 @@
+# Changelog
+
+All notable changes to Orion are documented in this file. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+The release workflow uses the section for each tag as the GitHub Release notes.
+
+## [1.0.0] - 2026-12-06
+
+First stable release. This section summarizes everything since 0.1.0. Each earlier version has a
+one-line entry below.
+
+### Added
+
+- **Orchestrator:** describe a task and a planner (Claude Code, Gemini CLI, Codex, Qwen Code or
+  Antigravity) splits it into subtasks, chooses an executor for each one and runs them in rounds as
+  their dependencies finish. The plan is editable (prompts, dependencies, executor per subtask), and
+  each agent shows its elapsed time and latest activity.
+- **Orchestrator review:** "Review changes" opens a full view of a finished subtask, with its commits,
+  the files it touched and the colored diff of each one, so you can approve it, discard it or ask for
+  changes from there. Each round can be set to "Auto-approve": its subtasks are approved without
+  waiting for you as soon as the agent has committed and finished replying (no need to close it),
+  and it passes `.orion/check`. A subtask that fails stays up for review and only holds back the
+  subtasks that depend on it.
+- **OpenCode models:** each model listed by `opencode models` is its own executor, and OpenCode can
+  plan in read-only mode. Settings → Agents has a switch per model, like Codex.
+- **Shared context:** `.orion/instructions.md` holds rules added to every subtask, and `AGENTS.md`
+  holds an up-to-date file map that every agent reads.
+- **Agents and worktrees:** installed CLIs are detected automatically. Agent profiles can open in
+  their own git worktree and branch. Review, merge or discard an agent's branch from its tab, clean
+  up finished worktrees, and copy git-ignored files listed in `.worktreeinclude` into new worktrees.
+- **Git graph (Grafo):** branches and commits with refs, commit details, hunk-level staging, commits,
+  fetch, pull, push, branches, stashes, merges and pull request badges.
+- **File map:** an interactive graph of the files in a folder and the links between them.
+- **Usage and cost:** tokens and estimated cost per subtask, plan and day, read from the session files
+  Claude Code and Codex keep locally. Daily budgets warn at 80% and 100%.
+- **Terminal assistant** (`Ctrl+Shift+I`): explains a failed command and types a suggested fix for you
+  to review. Works with Ollama or any OpenAI-compatible API. Disabled by default.
+- **Terminal:** command blocks that show status and duration, shell integration for PowerShell and
+  zsh, history suggestions, tabs grouped by repository in a sidebar, split panes, a command palette
+  (`Ctrl+Shift+P`), `Ctrl+click` on links and file paths, and a window size that is remembered.
+- **Platforms:** Windows 11 (Mica and acrylic backdrops), macOS (native vibrancy, menu bar, universal
+  build) and Linux (x86_64). Built-in updater on all three.
+- **Interface:** English, Spanish, Portuguese, French and German; seven built-in themes; adjustable UI
+  scale; a new home screen.
+- **Crash log:** panics are written to `crash.log` in the configuration folder.
+- **Release pipeline:** a tag builds, tests and packages all three platforms, with SHA-256 checksums.
+- **Landing page** at [orioncat.app](https://orioncat.app).
+
+### Changed
+
+- The orchestrator is built around a planner and per-subtask executor selection. Executors and CLI
+  agents share one catalog, and executors can be added in `config.toml`.
+- Settings is a sectioned window with search. Agents and local Ollama models are managed from it.
+- The window chrome, navigation and default theme (Orion) were refreshed.
+- The README was rewritten in English around the app, and the configuration reference lives in
+  `docs/configuration.md`.
+
+### Fixed
+
+- Text stays readable on colored backgrounds (minimum contrast), and the terminal no longer gets clipped.
+- Closing the last tab no longer panics.
+- The Settings window no longer shakes on Windows 11, and the Grafo tab no longer scrolls horizontally on Windows.
+- The orchestrator notices when an agent finishes, even after a full-screen app, and retries subtasks
+  blocked by a missing commit.
+- Worktree cleanup no longer freezes the window, and it removes branches that are already merged.
+- The Graph's «Delete merged branches» no longer removes worktrees open in a tab or branches of a plan that is still running.
+- «Clean worktrees» no longer removes a worktree while the orchestrator or a new tab is still creating it.
+- The Graph's «Delete branch» no longer removes a worktree open in a tab, and only removes it when the branch can be deleted.
+- The orchestrator's «Discard» forces the removal and no longer fails when the branch is already gone.
+- Closing Orion or a tab while an agent is running now asks for confirmation.
+- Switching themes no longer carries over colors edited in the previous theme: edits are saved as a
+  custom theme («<theme> personalizado») and the chosen theme is applied clean.
+
+## [0.11.0] - 2026-11-25
+
+Grafo tab with the repository's branch and commit tree, refreshed chrome and settings, and an opaque Settings window on Windows 11.
+
+## [0.10.0] - 2026-11-24
+
+Sectioned Settings window with color overrides, orchestrator executors from `config.toml`, rounds for dependent subtasks, review and merge of agent branches, and worktrees inside `.orion/worktrees`.
+
+## [0.9.0] - 2026-11-22
+
+Projects with several agents at once, a project picker, a grouped sidebar with saved projects, and worktree cleanup.
+
+## [0.8.0] - 2026-11-20
+
+Vercel theme, which becomes the new default, and a fix for a panic when closing the last tab.
+
+## [0.7.1] - 2026-11-20
+
+New icon: a geometric cat that winks at the prompt.
+
+## [0.7.0] - 2026-11-20
+
+Native vibrancy backdrop on macOS.
+
+## [0.6.0] - 2026-11-20
+
+Orchestrator that splits a task across several agents.
+
+## [0.5.0] - 2026-11-19
+
+macOS support: build, release and updater, zsh shell integration, Cmd shortcuts, native menu bar and Orion's own title bar. Panics are written to a crash log.
+
+## [0.4.0] - 2026-11-19
+
+Agent profiles that can open in their own git worktree, `Ctrl+click` on links and `file:line` paths, and dropped files pasted as quoted paths.
+
+## [0.3.1] - 2026-11-19
+
+Fixes for a crash when choosing a bitmap `.fon` font and for block labels covering long commands.
+
+## [0.3.0] - 2026-11-18
+
+Programs can copy to the clipboard (OSC 52), `Shift+Enter` inserts a new line, and tabs and panes ask for attention when an agent needs it.
+
+## [0.2.0] - 2026-11-18
+
+Built-in updater, and Mica and acrylic backdrops on Windows 11.
+
+## [0.1.1] - 2026-11-18
+
+Fix for tab completion moving focus, and a rewritten README.
+
+## [0.1.0] - 2026-11-18
+
+First release: a terminal for Windows built on ConPTY, with a real grid, ANSI and truecolor, command
+blocks with status and duration, tabs, splits, a command palette, themes and PowerShell integration.

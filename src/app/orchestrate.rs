@@ -5,7 +5,8 @@
 //! agentes terminan (los cierras con /exit) y dejaron commits. Si el repo tiene `.orion/check`, la
 //! comprobación corre antes; luego la tarjeta pasa a «Por revisar» con sus commits y su
 //! `diff --stat`, y puedes aprobar, pedir cambios o descartar. Al aprobarlas todas, «Integrar»
-//! fusiona sus ramas en una `feat/…` nueva, por rondas.
+//! fusiona sus ramas en una `feat/…` nueva, por rondas. «Revisar cambios» abre el diff entero de
+//! una subtarea (`review`), y una ronda con «Aprobar sola» se aprueba sin esperarte.
 //! Hay un orquestador por proyecto (repo raíz), cada uno con su tarea, su planificación y su plan;
 //! todos avanzan en cada frame aunque la ventana muestre uno solo, y arriba de ella una pestaña
 //! por proyecto deja cambiar de uno a otro.
@@ -13,6 +14,7 @@
 
 mod cleanup;
 mod graph;
+mod review;
 mod view;
 pub(super) use view::{display_name, group_name, member_group};
 
@@ -122,6 +124,22 @@ impl Run {
                 commits,
             }
         }
+    }
+
+    /// «Aprobar» (a mano, o sola en una ronda automática): una por revisar pasa a terminada y
+    /// libera a las que dependen de ella. Devuelve si estaba por revisar.
+    fn approve(&mut self) -> bool {
+        let Run::Review { branch, base, .. } = self else {
+            return false;
+        };
+        let (branch, base) = (std::mem::take(branch), std::mem::take(base));
+        *self = Run::Done {
+            branch,
+            base,
+            code: None,
+            commits: true,
+        };
+        true
     }
 
     /// Terminó bien y dejó commits: no queda nada por hacer con ella.
@@ -262,6 +280,8 @@ pub(super) struct Orchestrate {
     integrating: Option<Receiver<String>>,
     /// Las comprobaciones en curso, por rama: cada hilo manda su resultado por su canal.
     checks: HashMap<String, Receiver<Result<(), String>>>,
+    /// La revisión grande abierta: la ventana la muestra en vez del plan.
+    inspecting: Option<review::Inspect>,
 }
 
 impl Default for Orchestrate {
@@ -291,12 +311,14 @@ impl Default for Orchestrate {
             summarizing: HashMap::new(),
             integrating: None,
             checks: HashMap::new(),
+            inspecting: None,
         }
     }
 }
 
-/// Cada cuánto se mira si un agente que sigue trabajando ya hizo commit.
-const CHECK_EVERY: Duration = Duration::from_secs(10);
+/// Cada cuánto se mira si un agente que sigue trabajando ya hizo commit. En una ronda automática
+/// es lo que tarda en pasar a la siguiente.
+const CHECK_EVERY: Duration = Duration::from_secs(5);
 
 /// Lo que elegiste en un proyecto.
 #[derive(Clone, Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
@@ -433,6 +455,11 @@ pub(super) struct Orchestrators {
 }
 
 impl Orchestrators {
+    /// Si algún plan está armando el worktree de una subtarea (todavía sin pestaña).
+    pub(super) fn starting(&self) -> bool {
+        self.list.iter().any(|o| o.starting.is_some())
+    }
+
     /// Las preferencias de cada repo y los planes que quedaron sin terminar la última vez, cada
     /// uno en pausa.
     pub(super) fn restore() -> Self {
@@ -827,7 +854,21 @@ impl Orchestrate {
                 }
                 self.linking = None;
             }
+            Intent::Auto(round, on) => set_auto(plan.iter_mut(), round, on),
             _ => {}
+        }
+    }
+}
+
+/// Pone o saca «Aprobar sola» en las subtareas de la ronda `round` (desde 1). Va en cada
+/// subtarea, que es lo que se guarda: si después cambian las dependencias, cada una conserva lo
+/// suyo, y la ronda se ve automática solo si todas sus subtareas lo son.
+fn set_auto<'a>(plan: impl Iterator<Item = &'a mut Subtask>, round: usize, on: bool) {
+    let mut plan: Vec<&mut Subtask> = plan.collect();
+    let rounds = view::rounds(&plan.iter().map(|s| &**s).collect::<Vec<_>>());
+    for (s, r) in plan.iter_mut().zip(rounds) {
+        if r == round {
+            s.auto = on;
         }
     }
 }
@@ -942,7 +983,12 @@ impl Orion {
         let o = self.orchestrate.list.get_mut(k)?;
         let step = o.step();
         let mut intents = Vec::new();
-        let shown = overlay::show(ctx, "orquestador", open, view::WIDTH, view::TOP, |ui| {
+        let width = if o.inspecting.is_some() {
+            review::WIDTH
+        } else {
+            view::WIDTH
+        };
+        let shown = overlay::show(ctx, "orquestador", open, width, view::TOP, |ui| {
             view::project_tabs(ui, &tabs, k, &mut intents);
             view::panel(ui, o, &step, &team, &activity, &spend, &mut intents);
         })?;
@@ -956,6 +1002,8 @@ impl Orion {
         let o = &mut self.orchestrate.list[k];
         if escape && o.cleanup.is_some() {
             intents.push(Intent::CancelClean);
+        } else if escape && o.inspecting.is_some() {
+            intents.push(Intent::CloseInspect);
         } else if (escape && o.linking.take().is_none()) || shown.clicked_outside {
             intents.push(Intent::Close);
         }
@@ -975,6 +1023,7 @@ impl Orion {
                 Intent::Close => {
                     self.orchestrate.open = false;
                     o.cleanup = None;
+                    o.inspecting = None;
                 }
                 Intent::Switch(j) => self.orchestrate.switch(j),
                 Intent::CloseProject(j) => self.orchestrate.close(j),
@@ -1043,18 +1092,25 @@ impl Orion {
                     }
                 }
                 Intent::Approve(i) => {
-                    if let Some((_, run)) = o.plan.get_mut(i)
-                        && let Run::Review { branch, base, .. } = run
-                    {
-                        let (branch, base) = (std::mem::take(branch), std::mem::take(base));
-                        *run = Run::Done {
-                            branch,
-                            base,
-                            code: None,
-                            commits: true,
-                        };
+                    if let Some((_, run)) = o.plan.get_mut(i) {
+                        run.approve();
                     }
                 }
+                Intent::Inspect(i) => {
+                    if let Some((
+                        _,
+                        Run::Review { branch, base, .. } | Run::CheckFailed { branch, base, .. },
+                    )) = o.plan.get(i)
+                    {
+                        let (base, branch) = (base.clone(), branch.clone());
+                        o.inspecting =
+                            Some(review::Inspect::open(ctx, o.dir.clone(), i, base, branch));
+                    }
+                }
+                Intent::CloseInspect => o.inspecting = None,
+                // Antes de lanzar va al plan que se revisa; en marcha, al plan lanzado.
+                Intent::Auto(round, on) if o.plan.is_empty() => o.edit(Intent::Auto(round, on)),
+                Intent::Auto(round, on) => set_auto(o.plan.iter_mut().map(|(s, _)| s), round, on),
                 Intent::Discard(i) => self.discard(ctx, k, i),
                 Intent::Changes(i, message) => self.request_changes(ctx, k, i, &message),
                 Intent::Reveal(pane) => {
@@ -1190,10 +1246,35 @@ impl Orion {
         }
         let (mut launched, mut waiting, mut news) = (Vec::new(), 0, Vec::new());
         news.extend(self.orchestrate.list[k].poll_checks());
+        // Una ronda en «Aprobar sola» no espera la revisión. Llega acá recién después de pasar la
+        // comprobación; la que falla queda en `CheckFailed` y bloquea solo a sus dependientes.
+        for (s, run) in &mut self.orchestrate.list[k].plan {
+            if s.auto && run.approve() {
+                news.push(tf(
+                    "«{title}» se aprobó sola (ronda automática)",
+                    &[("title", &s.title)],
+                ));
+            }
+        }
         news.extend(self.check_commits(ctx, k));
         for i in 0..self.orchestrate.list[k].plan.len() {
             let o = &self.orchestrate.list[k];
             let next = match &o.plan[i].1 {
+                // En una ronda automática no espera a que cierres el agente: basta que haya hecho
+                // commit y se haya quedado esperando (terminó de contestar). Si sigue escribiendo,
+                // un commit a mitad de camino no la da por terminada; si te pide algo, tampoco.
+                // Pasa por la comprobación y, si la pasa, se aprueba sola.
+                Run::Working { pane, branch, base }
+                    if o.plan[i].0.auto && o.committed.contains(branch) && self.answered(*pane) =>
+                {
+                    Some(Run::finished(
+                        *pane,
+                        branch.clone(),
+                        base.clone(),
+                        None,
+                        true,
+                    ))
+                }
                 Run::Working { pane, branch, base } => {
                     self.check_agent(&o.dir, *pane, branch, base)
                 }
@@ -1404,6 +1485,14 @@ impl Orion {
         }
     }
 
+    /// Si el agente del panel `pane` sigue abierto, terminó de contestar y no te pide nada.
+    fn answered(&self, pane: u64) -> bool {
+        (self.tabs.iter())
+            .find(|t| t.agent_run == Some(pane))
+            .and_then(Tab::agent_activity)
+            == Some(super::agentbar::Activity::Answered)
+    }
+
     /// La última fila con texto de la terminal de cada agente que trabaja en el proyecto que se
     /// ve, por id de panel.
     fn last_activity(&self) -> HashMap<u64, String> {
@@ -1448,9 +1537,9 @@ impl Orion {
         for n in tabs {
             self.remove_tab(ctx, n);
         }
-        let done = crate::agents::remove_worktree(&repo, &tree, &branch)
-            .and_then(|_| crate::agents::git(&repo, &["branch", "-D", &branch]));
-        match done {
+        // El mismo que «Descartar rama…» de la pestaña: fuerza aunque haya cambios sin commitear,
+        // y lo que ya no está (la carpeta o la rama) cuenta como descartado.
+        match crate::agents::discard_worktree(&repo, &tree, &branch) {
             Ok(_) => {
                 let o = &mut self.orchestrate.list[k];
                 o.reviews.remove(&branch);
@@ -1776,6 +1865,42 @@ mod tests {
         // Lo que está en curso o salió bien no se reintenta.
         assert!(!Run::Waiting.can_retry());
         assert!(!done(Some(0), true).can_retry());
+    }
+
+    #[test]
+    fn auto_goes_by_round_and_only_approves_what_is_up_for_review() {
+        let mut plan = [
+            subtask("a"),
+            subtask("b"),
+            Subtask {
+                after: vec![0],
+                ..subtask("c")
+            },
+        ];
+        set_auto(plan.iter_mut(), 2, true);
+        assert_eq!(
+            plan.iter().map(|s| s.auto).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+        set_auto(plan.iter_mut(), 2, false);
+        assert!(plan.iter().all(|s| !s.auto));
+
+        let mut review = Run::Review {
+            pane: None,
+            branch: "b".into(),
+            base: "c".into(),
+        };
+        assert!(review.approve());
+        assert_eq!(gate(&[("a", review.dep())]), Gate::Ready);
+        // Lo que no pasó la comprobación no se aprueba solo: sigue bloqueando a sus dependientes.
+        let mut failed = Run::CheckFailed {
+            pane: None,
+            branch: "b".into(),
+            base: "c".into(),
+            output: "x".into(),
+        };
+        assert!(!failed.approve());
+        assert!(matches!(gate(&[("a", failed.dep())]), Gate::Blocked(_)));
     }
 
     fn subtask(title: &str) -> Subtask {

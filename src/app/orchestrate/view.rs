@@ -65,6 +65,11 @@ pub(super) enum Intent {
     Approve(usize),
     Discard(usize),
     Changes(usize, String),
+    /// Abrir la revisión grande de la subtarea con ese índice, y volver de ella al plan.
+    Inspect(usize),
+    CloseInspect,
+    /// Poner o sacar «Aprobar sola» en la ronda (desde 1).
+    Auto(usize, bool),
     /// Ir a la pestaña del panel con ese id.
     Reveal(u64),
     /// Abrir Configuración → Agentes para agregar ejecutores.
@@ -123,6 +128,12 @@ pub(in crate::app) fn display_name(id: &str) -> String {
     if id.starts_with("codex-")
         && let Some(model) = (crate::cli_models::codex_models().into_iter())
             .find(|m| crate::cli_models::codex_executor_id(m) == id)
+    {
+        return model.name;
+    }
+    if id.starts_with("opencode-")
+        && let Some(model) = (crate::cli_models::opencode_models().into_iter())
+            .find(|m| crate::cli_models::opencode_executor_id(m) == id)
     {
         return model.name;
     }
@@ -303,6 +314,20 @@ pub(super) fn panel(
             _ => 0,
         }
     };
+    // La revisión grande ocupa la ventana entera mientras su subtarea siga por revisar; si ya
+    // no (se aprobó, descartó o pidió cambios), se vuelve sola al plan.
+    if let Some(mut inspect) = o.inspecting.take() {
+        let open = matches!(
+            o.plan.get(inspect.i),
+            Some((_, Run::Review { branch, .. } | Run::CheckFailed { branch, .. }))
+                if *branch == inspect.branch
+        );
+        if open {
+            super::review::panel(ui, o, &mut inspect, out);
+            o.inspecting = Some(inspect);
+            return;
+        }
+    }
     header(ui, o, out);
     stepper(ui, current);
     overlay::divider(ui);
@@ -438,6 +463,31 @@ fn section(ui: &mut Ui, title: &str, hint: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(title).font(medium(12.5)).color(theme().fg));
         ui.label(RichText::new(hint).size(11.5).color(faint_text()));
+    });
+}
+
+/// El título de una ronda, con su «Aprobar sola» a la derecha.
+fn round_section(
+    ui: &mut Ui,
+    title: &str,
+    hint: &str,
+    round: usize,
+    auto: bool,
+    out: &mut Vec<Intent>,
+) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).font(medium(12.5)).color(theme().fg));
+        ui.label(RichText::new(hint).size(11.5).color(faint_text()));
+        right(ui, |ui| {
+            let chip = overlay::chip(ui, t("Aprobar sola"), auto, true, true);
+            let tip = t(
+                "Sus subtareas se aprueban sin esperarte apenas el agente hace commit y termina de contestar, sin cerrarlo, si pasa la comprobación (.orion/check). La que falle queda para revisar y solo detiene a las que dependen de ella.",
+            );
+            if chip.on_hover_text(tip).clicked() {
+                out.push(Intent::Auto(round, !auto));
+            }
+        });
     });
 }
 
@@ -1238,7 +1288,8 @@ fn review(
             (_, 1) => t("empieza sola cuando esté listo lo que necesita"),
             _ => t("empiezan solas cuando esté listo lo que necesitan"),
         };
-        section(ui, &title, hint);
+        let auto = members.iter().all(|&i| subtasks[i].auto);
+        round_section(ui, &title, hint, round, auto, out);
         for i in members {
             let s = &subtasks[i];
             let top = ui.cursor().min.y;
@@ -1410,9 +1461,7 @@ fn waiting_text<'a>(deps: impl IntoIterator<Item = (usize, &'a Run, Option<Durat
 }
 
 /// Lo que hay para revisar en una subtarea cuyo agente terminó: sus commits, el `diff --stat` y
-/// las tres acciones. El mensaje de «Pedir cambios» vive en la memoria de egui, por subtarea.
-/// Si no pasó la comprobación (`failed`) no se aprueba, y «Pedir cambios» ya lleva el error: el
-/// mensaje es opcional.
+/// sus acciones; «Revisar cambios» abre el diff entero (`review`).
 fn review_card(
     ui: &mut Ui,
     i: usize,
@@ -1443,12 +1492,28 @@ fn review_card(
             });
         }
     }
+    review_actions(ui, i, failed, out);
+}
+
+/// Las acciones de la tarjeta: «Revisar cambios» abre el diff entero (`review`); aprobar,
+/// descartar o pedir cambios. El mensaje de «Pedir cambios» vive en la memoria de egui, por
+/// subtarea: el mismo borrador que el del pie de la revisión. Si no pasó la comprobación
+/// (`failed`) no se aprueba, y «Pedir cambios» ya lleva el error: el mensaje es opcional.
+fn review_actions(ui: &mut Ui, i: usize, failed: bool, out: &mut Vec<Intent>) {
     let id = egui::Id::unique(("cambios", i));
     let mut message: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
     ui.horizontal(|ui| {
         ui.add_space(32.0);
+        if Button::new(t("Revisar cambios"), Kind::Primary)
+            .small()
+            .show(ui)
+            .on_hover_text(t("Abre sus commits y el diff de cada archivo"))
+            .clicked()
+        {
+            out.push(Intent::Inspect(i));
+        }
         if !failed
-            && Button::new(t("Aprobar"), Kind::Primary)
+            && Button::new(t("Aprobar"), Kind::Secondary)
                 .small()
                 .show(ui)
                 .on_hover_text(t(
@@ -1608,7 +1673,9 @@ fn running(
             Some(active) if round > active => t("a continuación"),
             _ => t("terminada"),
         };
-        section(ui, &tf("Ronda {n}", &[("n", &round.to_string())]), hint);
+        let title = tf("Ronda {n}", &[("n", &round.to_string())]);
+        let auto = (o.plan.iter().zip(&rounds)).all(|((s, _), &r)| r != round || s.auto);
+        round_section(ui, &title, hint, round, auto, out);
         for (i, (s, run)) in o.plan.iter().enumerate() {
             if rounds[i] != round {
                 continue;

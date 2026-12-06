@@ -261,12 +261,21 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "Lo que no cambies sigue al tema.",
+        "Cambios sobre {tema}. Lo que no cambies sigue al tema; si eliges otro, se guardan como tema propio.",
         [
-            "Whatever you don’t change follows the theme.",
-            "O que você não mudar segue o tema.",
-            "Ce que vous ne changez pas suit le thème.",
-            "Was du nicht änderst, folgt dem Design.",
+            "Changes to {tema}. Whatever you don’t change follows the theme; if you pick another, they’re saved as your own theme.",
+            "Mudanças sobre {tema}. O que você não mudar segue o tema; se escolher outro, elas são salvas como tema próprio.",
+            "Modifications de {tema}. Ce que vous ne changez pas suit le thème ; si vous en choisissez un autre, elles sont enregistrées comme thème personnel.",
+            "Änderungen an {tema}. Was du nicht änderst, folgt dem Design; wählst du ein anderes, werden sie als eigenes Design gespeichert.",
+        ],
+    ),
+    (
+        "{tema} personalizado",
+        [
+            "{tema} custom",
+            "{tema} personalizado",
+            "{tema} personnalisé",
+            "{tema} angepasst",
         ],
     ),
     (

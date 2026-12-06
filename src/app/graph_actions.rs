@@ -435,6 +435,9 @@ pub(super) struct Actions {
     /// Las ramas ya fusionadas que se pueden borrar. Llegan aparte y después del grafo
     /// (`GraphTab::poll`): calcularlas cuesta segundos con muchos worktrees.
     merged: Vec<Merged>,
+    /// Los worktrees donde una pestaña tiene una shell (o se está creando uno): ni «Borrar ramas
+    /// ya fusionadas» ni «Borrar…» los tocan. Lo pone `app` en cada frame.
+    pub(super) in_use: Vec<PathBuf>,
     /// La rama actual; `None` con HEAD suelto.
     current: Option<String>,
     /// El commit de `stash@{0}` con el que se pintó la barra: `Pop` comprueba que siga ahí.
@@ -457,6 +460,7 @@ impl Actions {
             done: None,
             state: State::default(),
             merged: Vec::new(),
+            in_use: Vec::new(),
             current: None,
             stash: None,
             dialog: None,
@@ -489,10 +493,7 @@ impl Actions {
 
     /// Las ramas fusionadas que se pueden borrar: las de un plan en curso no.
     fn deletable(&self, plans: &HashMap<String, Logo>) -> Vec<Merged> {
-        (self.merged.iter())
-            .filter(|m| !plans.contains_key(&m.branch))
-            .cloned()
-            .collect()
+        deletable(&self.merged, plans, &self.in_use)
     }
 
     /// Si la rama local ya está fusionada en la actual y se puede borrar.
@@ -1436,6 +1437,7 @@ impl Actions {
                 }
                 if item(ui, Icon::Trash, t("Borrar…"), idle && !current) {
                     let n = name.clone();
+                    let in_use = self.in_use.clone();
                     self.dialog = Some(confirm(
                         tf("Borrar la rama {name}", &[("name", name)]),
                         t(
@@ -1444,15 +1446,8 @@ impl Actions {
                         ),
                         t("Borrar"),
                         Box::new(move |r: &Path| {
-                            // El worktree se quita solo si `-d` va a pasar: si no, git falla
-                            // igual (la rama está abierta) y no se pierde nada.
-                            // ponytail: no mira si hay una pestaña adentro (eso lo sabe `app`).
-                            let free = if git_ops::deletable(r, &n) {
-                                crate::agents::free_branch(r, &n)
-                            } else {
-                                Ok(())
-                            };
-                            let result = free.and_then(|_| git_ops::delete_branch(r, &n, false));
+                            let result = crate::agents::free_branch(r, &n, &in_use)
+                                .and_then(|_| git_ops::delete_branch(r, &n, false));
                             Done::DeleteBranch(n, result)
                         }),
                     ));
@@ -1794,9 +1789,56 @@ fn dialog_action(ui: &mut egui::Ui, state: &mut DialogState, idle: bool) {
     }
 }
 
+/// De las ramas ya fusionadas, las que se pueden borrar: ni las de un plan en curso (`plans`) ni
+/// las que tienen su worktree en `in_use` (un agente trabajando, o uno que se está creando).
+fn deletable(merged: &[Merged], plans: &HashMap<String, Logo>, in_use: &[PathBuf]) -> Vec<Merged> {
+    let busy: Vec<String> = in_use.iter().map(|p| crate::paths::key(p)).collect();
+    (merged.iter())
+        .filter(|m| !plans.contains_key(&m.branch))
+        .filter(|m| (m.worktree.as_deref()).is_none_or(|p| !busy.contains(&crate::paths::key(p))))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borrar_fusionadas_respeta_las_pestanas_y_los_planes() {
+        let base =
+            std::env::temp_dir().join(format!("orion-fusionadas-uso-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &Path, args: &[&str]| crate::agents::git(dir, args).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["config", "user.name", "t"]);
+        git(&repo, &["config", "user.email", "t@t"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        // Tres agentes que commitearon y ya se fusionaron: los tres aparecen como borrables.
+        let mut trees = Vec::new();
+        for name in ["a", "b", "c"] {
+            let wt = crate::agents::create_worktree(&repo, name, None).unwrap();
+            std::fs::write(wt.join(format!("{name}.txt")), name).unwrap();
+            git(&wt, &["add", "."]);
+            git(&wt, &["commit", "-q", "-m", name]);
+            git(
+                &repo,
+                &["merge", "-q", "--no-edit", &format!("orion/{name}-1")],
+            );
+            trees.push(wt);
+        }
+        let merged = crate::agents::merged_branches(&repo);
+        assert_eq!(merged.len(), 3);
+        // `a` tiene una pestaña abierta (escrita con otras barras) y `b` es de un plan en curso.
+        let open = PathBuf::from(trees[0].to_string_lossy().replace('\\', "/") + "/");
+        let plans = HashMap::from([("orion/b-1".to_string(), Logo::Claude)]);
+        let left = deletable(&merged, &plans, &[open]);
+        let names: Vec<&str> = left.iter().map(|m| m.branch.as_str()).collect();
+        assert_eq!(names, ["orion/c-1"]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn en_un_rebase_el_mio_es_theirs() {

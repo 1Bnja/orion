@@ -62,6 +62,20 @@ de OpenCode, Aider u otros clientes; no se presupone un binario `deepseek`.
 Con `false` se omiten los providers automáticos; siguen los tres modelos de Claude,
 los perfiles y los bloques `[[executor]]` explícitos.
 
+### Modelos de OpenCode (y de Ollama vía OpenCode)
+
+Orion lee los modelos de OpenCode con `opencode models` (una línea `provider/modelo`; los de
+Ollama aparecen ahí cuando el provider `ollama` está configurado) y, en vez del ejecutor
+genérico `opencode`, ofrece uno por modelo: `opencode -m <provider/modelo> --prompt {prompt}`,
+con id `opencode-<modelo>`. El `-m` fija el modelo y gana sobre el que OpenCode tenga
+seleccionado. En Configuración → Agentes cada modelo se apaga por separado; apagar `opencode`
+los apaga todos. Si `opencode models` falla o no lista nada, queda el genérico.
+
+Los mismos modelos pueden **planificar**: Orion corre `opencode run -m <modelo> --agent plan`
+(el agente `plan` es de solo lectura) con el prompt por stdin, y lee el plan del texto como con
+Gemini o Qwen (no hace cumplir el esquema). Un modelo de Ollama sin tool-calling puede fallar al
+leer el repo.
+
 Un solo perfil puede servir para abrir una pestaña y ejecutar subtareas:
 
 ```toml

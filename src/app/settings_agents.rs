@@ -402,7 +402,26 @@ fn agent_card(
                         );
                     }
                 }
-                "codex" if broken.is_none() => codex_models(ui, new, &id),
+                "codex" if broken.is_none() => cli_models(
+                    ui,
+                    new,
+                    &id,
+                    &crate::cli_models::codex_models(),
+                    crate::cli_models::codex_executor_id,
+                    crate::i18n::t(
+                        "Codex todavía no guardó su lista de modelos: ábrelo una vez y vuelve. Mientras tanto, el orquestador usa el modelo de su config.toml.",
+                    ),
+                ),
+                "opencode" if broken.is_none() => cli_models(
+                    ui,
+                    new,
+                    &id,
+                    &crate::cli_models::opencode_models(),
+                    crate::cli_models::opencode_executor_id,
+                    crate::i18n::t(
+                        "OpenCode no listó ningún modelo: configura un provider en él (`opencode providers`) y vuelve. Mientras tanto, el orquestador usa el modelo que tenga elegido.",
+                    ),
+                ),
                 _ => {}
             }
         });
@@ -468,25 +487,26 @@ fn models_divider(ui: &mut egui::Ui) {
     ui.add_space(8.0);
 }
 
-/// Los modelos de Codex dentro de su tarjeta, cada uno con su interruptor. Apagar Codex entero
-/// (`codex_id`) los deja a todos fuera.
-fn codex_models(ui: &mut egui::Ui, new: &mut Settings, codex_id: &str) {
+/// Los modelos de un CLI (Codex, OpenCode) dentro de su tarjeta, cada uno con su interruptor.
+/// Apagar el CLI entero (`cli_id`) los deja a todos fuera. `none` es lo que se dice sin modelos.
+fn cli_models(
+    ui: &mut egui::Ui,
+    new: &mut Settings,
+    cli_id: &str,
+    models: &[crate::cli_models::CliModel],
+    executor_id: fn(&crate::cli_models::CliModel) -> String,
+    none: &str,
+) {
     models_divider(ui);
-    let models = crate::cli_models::codex_models();
     if models.is_empty() {
-        quiet(
-            ui,
-            t(
-                "Codex todavía no guardó su lista de modelos: ábrelo una vez y vuelve. Mientras tanto, el orquestador usa el modelo de su config.toml.",
-            ),
-        );
+        quiet(ui, none);
         return;
     }
-    let enabled = new.auto_executors && !new.disabled_executors.iter().any(|d| d == codex_id);
+    let enabled = new.auto_executors && !new.disabled_executors.iter().any(|d| d == cli_id);
     quiet(ui, t("Modelos que recibe el orquestador"));
     ui.add_space(4.0);
-    for model in &models {
-        let id = crate::cli_models::codex_executor_id(model);
+    for model in models {
+        let id = executor_id(model);
         let was = !new.disabled_executors.contains(&id);
         let mut on = was;
         ui.horizontal(|ui| {

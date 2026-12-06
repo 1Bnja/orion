@@ -406,6 +406,8 @@ mod tests {
         );
         assert!(is_newer("0.2.0", "0.1.1"));
         assert!(is_newer("0.10.0", "0.9.9")); // números, no texto
+        assert!(is_newer("1.0.0", "0.11.0")); // la v1: 1 > 0, aunque 11 > 0 en el medio
+        assert!(!is_newer("0.11.0", "1.0.0"));
         assert!(!is_newer("0.1.1", "0.1.1"));
         assert!(!is_newer("0.1.0", "0.1.1"));
         assert!(!is_newer("basura", "0.1.1"));

@@ -25,7 +25,7 @@ Orion also stores two files next to `config.toml`:
 language = "en"         # en, es, pt, fr, de; omit it to follow the system language
 theme = "Orion"         # Orion, Vercel, Tokyo Night, Catppuccin Mocha, Dracula, Gruvbox, Catppuccin Latte
 shell = "PowerShell"    # the shell used for new tabs
-backdrop = "Mica"       # Ninguno (none), Mica, Acrílico (acrylic)
+backdrop = "Mica"       # Ninguno, Mica or Acrílico
 check_updates = true    # check GitHub Releases for a new version on launch
 
 [font]
@@ -33,6 +33,12 @@ family = "Cascadia Mono"  # an installed font, or the path to a .ttf / .otf file
 size = 14.0
 line_height = 1.2         # 1.0 = tight, 1.5 = very spaced out
 ```
+
+`[colors]` changes single colors (`fg`, `bg`, `selection`, `accent`, `ansi0`…`ansi15`, …) on top
+of `theme`; **Settings → Colors** writes it. They are edits to the current theme: picking another
+theme in Settings or the palette first saves them as your own theme (`[[custom_theme]]`, named
+"<theme> custom") and switches to the new one clean. A hand-written `theme` + `[colors]` still
+applies those colors on top of that theme.
 
 `Ctrl+click` on a file path opens it in your editor (`code`, if installed) or in the default
 application.

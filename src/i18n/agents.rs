@@ -1798,6 +1798,15 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "OpenCode no listó ningún modelo: configura un provider en él (`opencode providers`) y vuelve. Mientras tanto, el orquestador usa el modelo que tenga elegido.",
+        [
+            "OpenCode listed no models: set up a provider in it (`opencode providers`) and come back. Meanwhile, the orchestrator uses the model it has selected.",
+            "O OpenCode não listou nenhum modelo: configure um provider nele (`opencode providers`) e volte. Enquanto isso, o orquestrador usa o modelo que ele tiver escolhido.",
+            "OpenCode n'a listé aucun modèle : configurez-y un provider (`opencode providers`) et revenez. En attendant, l'orchestrateur utilise le modèle qu'il a sélectionné.",
+            "OpenCode hat keine Modelle aufgelistet: richte darin einen Provider ein (`opencode providers`) und komm zurück. Bis dahin verwendet der Orchestrator das dort gewählte Modell.",
+        ],
+    ),
+    (
         "Modelos que recibe el orquestador",
         [
             "Models the orchestrator receives",
@@ -2870,6 +2879,15 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "una pestaña de Orion tiene abierto su worktree",
+        [
+            "an Orion tab has its worktree open",
+            "uma aba do Orion está com o worktree aberto",
+            "un onglet d'Orion a son worktree ouvert",
+            "ein Orion-Tab hat seinen Worktree geöffnet",
+        ],
+    ),
+    (
         "la rama no tiene commits que fusionar",
         [
             "the branch has no commits to merge",
@@ -3087,6 +3105,105 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Com vários agentes, cada um precisa da própria branch",
             "Avec plusieurs agents, chacun a besoin de sa branche",
             "Bei mehreren Agenten braucht jeder seinen eigenen Branch",
+        ],
+    ),
+    (
+        "Revisar «{title}»",
+        [
+            "Review «{title}»",
+            "Revisar «{title}»",
+            "Relire «{title}»",
+            "«{title}» prüfen",
+        ],
+    ),
+    (
+        "Volver al plan (Esc)",
+        [
+            "Back to the plan (Esc)",
+            "Voltar ao plano (Esc)",
+            "Revenir au plan (Échap)",
+            "Zurück zum Plan (Esc)",
+        ],
+    ),
+    (
+        "No pasó la comprobación",
+        [
+            "Did not pass the check",
+            "Não passou na verificação",
+            "N'a pas passé la vérification",
+            "Prüfung nicht bestanden",
+        ],
+    ),
+    (
+        "Commits ({n})",
+        [
+            "Commits ({n})",
+            "Commits ({n})",
+            "Commits ({n})",
+            "Commits ({n})",
+        ],
+    ),
+    (
+        "Archivos ({n})",
+        [
+            "Files ({n})",
+            "Arquivos ({n})",
+            "Fichiers ({n})",
+            "Dateien ({n})",
+        ],
+    ),
+    (
+        "Su rama no cambia ningún archivo respecto de donde partió",
+        [
+            "Its branch changes no files compared to where it started",
+            "Sua branch não muda nenhum arquivo em relação ao ponto de partida",
+            "Sa branche ne modifie aucun fichier par rapport à son point de départ",
+            "Sein Branch ändert keine Datei gegenüber seinem Ausgangspunkt",
+        ],
+    ),
+    (
+        "Revisar cambios",
+        [
+            "Review changes",
+            "Revisar mudanças",
+            "Relire les modifications",
+            "Änderungen prüfen",
+        ],
+    ),
+    (
+        "Abre sus commits y el diff de cada archivo",
+        [
+            "Opens its commits and the diff of each file",
+            "Abre seus commits e o diff de cada arquivo",
+            "Ouvre ses commits et le diff de chaque fichier",
+            "Öffnet seine Commits und den Diff jeder Datei",
+        ],
+    ),
+    (
+        "Aprobar sola",
+        [
+            "Auto-approve",
+            "Aprovar sozinha",
+            "Approuver seule",
+            "Automatisch genehmigen",
+        ],
+    ),
+    (
+        "Sus subtareas se aprueban sin esperarte apenas el agente hace commit y termina de contestar, sin cerrarlo, si pasa la comprobación (.orion/check). La que falle queda para revisar y solo detiene a las que dependen de ella.",
+        [
+            "Its subtasks are approved without waiting for you as soon as the agent commits and finishes replying, without closing it, if it passes the check (.orion/check). One that fails stays up for review and only holds back the ones that depend on it.",
+            "Suas subtarefas são aprovadas sem esperar por você assim que o agente faz commit e termina de responder, sem fechá-lo, se passar na verificação (.orion/check). A que falhar fica para revisar e só segura as que dependem dela.",
+            "Ses sous-tâches sont approuvées sans vous attendre dès que l'agent fait un commit et finit de répondre, sans le fermer, si elle passe la vérification (.orion/check). Celle qui échoue reste à relire et ne bloque que celles qui en dépendent.",
+            "Seine Teilaufgaben werden ohne dich genehmigt, sobald der Agent committet und mit der Antwort fertig ist, ohne ihn zu schließen, wenn sie die Prüfung (.orion/check) besteht. Eine, die scheitert, bleibt zur Prüfung und hält nur die zurück, die von ihr abhängen.",
+        ],
+    ),
+    (
+        "«{title}» se aprobó sola (ronda automática)",
+        [
+            "«{title}» was approved automatically (auto round)",
+            "«{title}» foi aprovada sozinha (rodada automática)",
+            "«{title}» a été approuvée seule (tour automatique)",
+            "«{title}» wurde automatisch genehmigt (automatische Runde)",
         ],
     ),
 ];

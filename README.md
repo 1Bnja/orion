@@ -17,7 +17,8 @@
 <p align="center">
   <a href="https://orioncat.app"><b>orioncat.app</b></a> |
   <a href="https://github.com/1Bnja/orion/releases/latest">Download</a> |
-  <a href="docs/configuration.md">Configuration</a>
+  <a href="docs/configuration.md">Configuration</a> |
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
