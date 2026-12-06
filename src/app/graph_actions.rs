@@ -2114,6 +2114,7 @@ mod tests {
         fn click_with(&mut self, text: &str, button: egui::PointerButton) {
             let pos = self.wait_for(text);
             self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.frame(Vec::new());
             self.press(pos, button);
             // Lejos del próximo clic: que no cuente como doble clic.
             self.time += 1.0;
@@ -2129,6 +2130,7 @@ mod tests {
             self.wait_for(text);
             let pos = self.texts.iter().find(|(t, _)| t == text).unwrap().1;
             self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.frame(Vec::new());
             self.press(pos, button);
             // Lejos del próximo clic: que no cuente como doble clic.
             self.time += 1.0;
