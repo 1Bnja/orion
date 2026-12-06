@@ -2827,8 +2827,11 @@ impl eframe::App for Orion {
         if let Some(alert) = usage_alert {
             self.show_toast(alert);
         }
-        if let Some(toast) = &self.toast {
-            render::draw_toast(ui, area, toast, self.settings.font.size);
+        // El aviso se dibuja en una capa alta; su X lo borra.
+        let closed =
+            (self.toast.as_ref()).is_some_and(|toast| render::draw_toast(&ctx, area, toast));
+        if closed {
+            self.toast = None;
         }
         if let Some(perf) = &mut self.perf {
             // cpu_usage es del frame anterior (este todavía no terminó).

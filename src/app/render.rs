@@ -1,6 +1,6 @@
 //! Dibujar la terminal: celdas con sus colores y estilos, cursor, selección y mouse.
 
-use super::chrome::{Icon, paint_icon};
+use super::chrome::{Icon, icon_button, medium, paint_icon};
 use super::session::Session;
 use crate::blocks::{
     Status, format_duration, logical_line, visible_logical_lines, visible_rows_of,
@@ -403,24 +403,67 @@ pub(super) enum BlockAction {
     ToggleCollapse(usize),
 }
 
-/// El aviso breve ("Salida copiada"), abajo al centro de `area`, durante 1.5 s.
-pub(super) fn draw_toast(ui: &egui::Ui, area: egui::Rect, toast: &(String, Instant), size: f32) {
+/// Cuánto se ve un aviso antes de irse solo, y el último tramo en que se desvanece.
+const TOAST_SECS: f32 = 5.0;
+const TOAST_FADE: f32 = 0.3;
+/// Más grande que el texto de la terminal: un aviso se tiene que leer de un vistazo.
+const TOAST_FONT: f32 = 15.0;
+
+/// El aviso breve ("Salida copiada"), abajo al centro de `area`, durante `TOAST_SECS`.
+/// Va en una capa por encima de las ventanas y los overlays (`Order::Tooltip`): si no, queda
+/// atenuado detrás del fondo de la ventana del orquestador. Tiene una X: devuelve true si la
+/// persona la cerró, y quien llama borra el aviso.
+pub(super) fn draw_toast(ctx: &egui::Context, area: egui::Rect, toast: &(String, Instant)) -> bool {
     let (text, since) = toast;
-    if since.elapsed().as_secs_f32() > 1.5 {
-        return;
+    let elapsed = since.elapsed().as_secs_f32();
+    if elapsed >= TOAST_SECS {
+        return false;
     }
-    let small = egui::FontId::new(size * 0.8, egui::FontFamily::Monospace);
-    let painter = ui.painter();
-    let galley = painter.layout_no_wrap(text.clone(), small, theme().fg);
-    let pos = egui::pos2(
-        area.center().x - galley.size().x / 2.0,
-        area.max.y - galley.size().y - 24.0,
-    );
-    let r = egui::Rect::from_min_size(pos, galley.size()).expand2(egui::vec2(12.0, 6.0));
-    let stroke = egui::Stroke::new(1.0, theme().line());
-    painter.rect(r, 8.0, theme().sidebar(), stroke, egui::StrokeKind::Outside);
-    painter.galley(pos, galley, theme().fg);
-    ui.ctx().request_repaint_after(Duration::from_millis(100));
+    let alpha = ((TOAST_SECS - elapsed) / TOAST_FADE).min(1.0);
+    let light = theme().is_light();
+    let pos = egui::pos2(area.center().x, area.max.y - 24.0);
+    let closed = egui::Area::new(egui::Id::unique("aviso-inferior"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pos)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            // Como mucho el 60% del área: un mensaje largo salta de línea en vez de salirse.
+            ui.set_max_width(area.width() * 0.6);
+            ui.set_opacity(alpha);
+            let shadow = egui::epaint::Shadow {
+                offset: [0, 6],
+                blur: 18,
+                spread: 0,
+                color: egui::Color32::from_black_alpha(if light { 40 } else { 110 }),
+            };
+            egui::Frame::new()
+                .fill(theme().sidebar())
+                .stroke(egui::Stroke::new(1.0, theme().line()))
+                .corner_radius(10.0)
+                .shadow(shadow)
+                .inner_margin(egui::Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let label = egui::RichText::new(text.as_str())
+                            .font(medium(TOAST_FONT))
+                            .color(theme().fg);
+                        ui.add(egui::Label::new(label).wrap());
+                        ui.add_space(12.0);
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                        icon_button(ui, rect, ui.scope_id().with("cerrar"), Icon::Close)
+                            .on_hover_text(t("Cerrar"))
+                            .clicked()
+                    })
+                    .inner
+                })
+                .inner
+        })
+        .inner;
+    // Mientras está visible, repinta para animar el desvanecido y para que venza sin input.
+    ctx.request_repaint_after(Duration::from_millis(50));
+    closed
 }
 
 impl Session {
