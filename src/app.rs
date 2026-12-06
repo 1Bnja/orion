@@ -2773,6 +2773,7 @@ impl eframe::App for Orion {
         } else {
             self.shortcuts(ui)
         };
+        titlebar::resize_borders(&ctx);
         let bar = self.title_bar(ui);
         let (menu_bar, menu_toggle) = self.menu_bar(&ctx);
         if let Some(action) = menu_bar.or(self.tab_sidebar(ui)).or(bar).or(shortcut) {
