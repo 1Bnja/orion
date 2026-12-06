@@ -2,6 +2,8 @@
 //!
 //! Codex guarda la lista que le da su servidor en `~/.codex/models_cache.json` (o en `$CODEX_HOME`):
 //! la lee de ahí, sin red ni sesión. Los que su servidor marca como ocultos no se ofrecen.
+//! OpenCode lista los suyos (incluidos los de Ollama) con `opencode models`: una línea
+//! `provider/modelo` por modelo.
 
 use crate::config::Executor;
 use std::path::PathBuf;
@@ -118,6 +120,75 @@ pub(crate) fn codex_executor(model: &CliModel) -> Executor {
     }
 }
 
+/// Los modelos que conoce OpenCode (`opencode models`), con la caché de 30 s de Codex. Si falla
+/// (no está instalado, o sale con error), vacío, y el fallo también se cachea.
+pub(crate) fn opencode_models() -> Vec<CliModel> {
+    static CACHE: Mutex<Option<(Instant, Vec<CliModel>)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    match &*cache {
+        Some((at, models)) if at.elapsed() < Duration::from_secs(30) => models.clone(),
+        _ => {
+            let models = crate::process::quiet("opencode")
+                .arg("models")
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| parse_opencode_models(&String::from_utf8_lossy(&out.stdout)))
+                .unwrap_or_default();
+            *cache = Some((Instant::now(), models.clone()));
+            models
+        }
+    }
+}
+
+/// Una línea `provider/modelo` por modelo. Se ignoran las vacías y las que no son de esa forma
+/// o llevan algo que una shell interpretaría; sin repetidos. El modelo puede llevar más `/`
+/// (`openrouter/anthropic/claude`).
+pub(crate) fn parse_opencode_models(stdout: &str) -> Vec<CliModel> {
+    let mut models: Vec<CliModel> = Vec::new();
+    for line in stdout.lines().map(str::trim) {
+        let valid = line
+            .split_once('/')
+            .is_some_and(|(provider, model)| !provider.is_empty() && !model.is_empty());
+        if valid && safe_model(line) && !models.iter().any(|m| m.slug == line) {
+            models.push(CliModel {
+                slug: line.into(),
+                name: line.into(),
+                about: String::new(),
+            });
+        }
+    }
+    models
+}
+
+/// Como `safe_slug`, más `/` y `:` (`ollama/qwen3:8b`): no tienen significado para una shell.
+fn safe_model(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._/:".contains(c))
+}
+
+/// El id del ejecutor de OpenCode con ese modelo («opencode-ollama-qwen3-8b»).
+pub(crate) fn opencode_executor_id(model: &CliModel) -> String {
+    let slug = (model.slug.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    format!("opencode-{slug}")
+}
+
+/// Un ejecutor de OpenCode con el modelo fijado, interactivo como el genérico. El `-m` gana sobre
+/// el modelo que tenga elegido OpenCode.
+pub(crate) fn opencode_executor(model: &CliModel) -> Executor {
+    Executor {
+        id: opencode_executor_id(model),
+        use_for: format!("programar con OpenCode ({})", model.name),
+        command: format!("opencode -m {} --prompt {{prompt}}", model.slug),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +236,41 @@ mod tests {
         };
         assert_eq!(codex_executor_id(&dotted), "codex-gpt-6-2-sol");
         assert!(codex_executor(&dotted).use_for.contains("GPT-6.2-Sol"));
+    }
+
+    #[test]
+    fn opencode_models_are_one_provider_slash_model_per_line() {
+        let out = "opencode/big-pickle
+
+  ollama/qwen3:8b  
+sin-barra
+/x
+a/
+x;rm/y
+ollama/$(id)
+opencode/big-pickle
+foo/bar/baz
+
+";
+        let slugs: Vec<_> = parse_opencode_models(out)
+            .into_iter()
+            .map(|m| m.slug)
+            .collect();
+        assert_eq!(
+            slugs,
+            ["opencode/big-pickle", "ollama/qwen3:8b", "foo/bar/baz"]
+        );
+        assert!(parse_opencode_models("").is_empty());
+    }
+
+    #[test]
+    fn the_opencode_executor_pins_the_model() {
+        let model = &parse_opencode_models("ollama/qwen3:8b")[0];
+        assert_eq!(opencode_executor_id(model), "opencode-ollama-qwen3-8b");
+        assert_eq!(
+            opencode_executor(model).command,
+            "opencode -m ollama/qwen3:8b --prompt {prompt}"
+        );
     }
 
     /// Lee la caché de verdad de esta máquina: `cargo test real_codex_models -- --ignored --nocapture`.

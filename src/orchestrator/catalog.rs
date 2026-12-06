@@ -51,14 +51,22 @@ impl PlannerCli {
 }
 
 /// Todos los planificadores: los de Claude, los otros CLIs con su modelo configurado y, después de
-/// Codex, uno por cada modelo que Codex ofrece. Se arma una vez por sesión de Orion: la ventana
+/// Codex, uno por cada modelo que Codex ofrece; igual con OpenCode. Se arma una vez por sesión de Orion: la ventana
 /// guarda la posición del elegido, así que la lista no puede cambiar mientras está abierta.
 pub(crate) fn all_planners() -> &'static [PlannerCli] {
     static ALL: std::sync::OnceLock<Vec<PlannerCli>> = std::sync::OnceLock::new();
-    ALL.get_or_init(|| build_planners(&crate::cli_models::codex_models()))
+    ALL.get_or_init(|| {
+        build_planners(
+            &crate::cli_models::codex_models(),
+            &crate::cli_models::opencode_models(),
+        )
+    })
 }
 
-pub(super) fn build_planners(codex: &[crate::cli_models::CliModel]) -> Vec<PlannerCli> {
+pub(super) fn build_planners(
+    codex: &[crate::cli_models::CliModel],
+    opencode: &[crate::cli_models::CliModel],
+) -> Vec<PlannerCli> {
     let claude = |id: &str, name: &str, about: &str| {
         PlannerCli::new(id, name, "Claude Code", "claude", about, Some(id))
     };
@@ -103,6 +111,26 @@ pub(super) fn build_planners(codex: &[crate::cli_models::CliModel]) -> Vec<Plann
             group: "Codex",
             binary: "codex",
             about,
+            model: Some(model.slug.clone()),
+        });
+    }
+    all.push(PlannerCli::new(
+        "opencode",
+        "OpenCode",
+        "OpenCode",
+        "opencode",
+        "OpenCode con el modelo que tenga elegido (agente «plan»: solo lectura).",
+        None,
+    ));
+    // ponytail: un modelo de Ollama sin tool-calling puede fallar al leer el repo y planificar a
+    // ciegas; no hay forma de saberlo de antemano.
+    for model in opencode {
+        all.push(PlannerCli {
+            id: crate::cli_models::opencode_executor_id(model),
+            name: model.name.clone(),
+            group: "OpenCode",
+            binary: "opencode",
+            about: "OpenCode con este modelo (agente «plan»: solo lectura). Los de Ollama pueden fallar al leer el repo si no admiten herramientas.".into(),
             model: Some(model.slug.clone()),
         });
     }
@@ -165,7 +193,11 @@ pub(crate) fn catalog(settings: &Settings) -> Vec<Executor> {
 /// Precedencia: Claude < providers < perfiles < executors; dentro de cada capa gana el último.
 /// `Detected` identifica los providers conocidos, aunque su binario todavía no esté instalado.
 pub(crate) fn catalog_with_sources(settings: &Settings) -> Vec<(Executor, ExecutorSource)> {
-    catalog_from(settings, &detected_codex_models())
+    catalog_from(
+        settings,
+        &detected_codex_models(),
+        &detected_opencode_models(),
+    )
 }
 
 /// Los modelos de Codex que entran al catálogo. En las pruebas, ninguno: así no dependen de lo
@@ -178,13 +210,24 @@ pub(super) fn detected_codex_models() -> Vec<crate::cli_models::CliModel> {
     }
 }
 
+/// Lo mismo con OpenCode.
+pub(super) fn detected_opencode_models() -> Vec<crate::cli_models::CliModel> {
+    if cfg!(test) {
+        Vec::new()
+    } else {
+        crate::cli_models::opencode_models()
+    }
+}
+
 /// `catalog_with_sources` con los modelos de Codex a la vista. Claude Code no entra como agente
 /// detectado: sus modelos ya están, y uno más «con el modelo por defecto» sobraría. Codex, con su
 /// lista de modelos, entra con uno por modelo en vez del genérico; sin lista, como `codex`.
+/// Igual con OpenCode, cuyos modelos (y los de Ollama que conoce) van fijados con `-m`.
 /// Apagar `codex` apaga también sus modelos; cada modelo se puede apagar por su id.
 pub(super) fn catalog_from(
     settings: &Settings,
     codex: &[crate::cli_models::CliModel],
+    opencode: &[crate::cli_models::CliModel],
 ) -> Vec<(Executor, ExecutorSource)> {
     let mut all: Vec<_> = CLAUDE
         .iter()
@@ -211,10 +254,16 @@ pub(super) fn catalog_from(
             if provider.command == "claude" {
                 continue;
             }
-            if provider.command == "codex" && !codex.is_empty() {
+            let per_model: Option<(_, fn(&_) -> Executor)> = match provider.command {
+                "codex" if !codex.is_empty() => Some((codex, crate::cli_models::codex_executor)),
+                "opencode" if !opencode.is_empty() => {
+                    Some((opencode, crate::cli_models::opencode_executor))
+                }
+                _ => None,
+            };
+            if let Some((models, make)) = per_model {
                 if !off(&id) {
-                    for model in codex {
-                        let executor = crate::cli_models::codex_executor(model);
+                    for executor in models.iter().map(make) {
                         if !off(&executor.id) {
                             insert(executor, ExecutorSource::Detected);
                         }
