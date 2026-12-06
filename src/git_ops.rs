@@ -344,7 +344,9 @@ pub(crate) fn commit(repo: &Path, message: &str, amend: bool) -> Result<String, 
 
 pub(crate) fn checkout(repo: &Path, rev: &str) -> Result<String, String> {
     check(&[rev])?;
-    run(repo, &["checkout", "--end-of-options", rev, "--"])
+    // Sin `--end-of-options`: git 2.43 (el de Ubuntu 24.04) lo rompe en checkout y reset
+    // («only one reference expected»). `check` ya rechaza lo que empiece con `-`.
+    run(repo, &["checkout", rev, "--"])
 }
 
 pub(crate) fn create_branch(
@@ -355,10 +357,7 @@ pub(crate) fn create_branch(
 ) -> Result<String, String> {
     check(&[name, at])?;
     if checkout {
-        run(
-            repo,
-            &["checkout", "-b", name, "--end-of-options", at, "--"],
-        )
+        run(repo, &["checkout", "-b", name, at, "--"])
     } else {
         run(repo, &["branch", "--end-of-options", name, at])
     }
@@ -387,16 +386,7 @@ pub(crate) fn deletable(repo: &Path, name: &str) -> bool {
 /// Crea la rama local que sigue a `remote_branch` (`origin/x`) y se cambia a ella.
 pub(crate) fn track(repo: &Path, remote_branch: &str) -> Result<String, String> {
     check(&[remote_branch])?;
-    run(
-        repo,
-        &[
-            "checkout",
-            "--track",
-            "--end-of-options",
-            remote_branch,
-            "--",
-        ],
-    )
+    run(repo, &["checkout", "--track", remote_branch, "--"])
 }
 
 pub(crate) fn merge(repo: &Path, rev: &str) -> Result<String, String> {
@@ -426,7 +416,7 @@ pub(crate) fn reset(repo: &Path, id: &str, mode: ResetMode) -> Result<String, St
         ResetMode::Mixed => "--mixed",
         ResetMode::Hard => "--hard",
     };
-    run(repo, &["reset", flag, "--end-of-options", id, "--"])
+    run(repo, &["reset", flag, id, "--"])
 }
 
 /// Guarda los cambios, incluidos los archivos no rastreados.

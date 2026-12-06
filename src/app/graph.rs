@@ -1468,6 +1468,13 @@ impl GraphTab {
         self.actions.busy() || self.loading.is_some()
     }
 
+    /// Las ramas fusionadas todavía en camino. No es `busy`: la app no las espera, pero al
+    /// llegar puede aparecer «Borrar fusionadas» sobre la lista de ramas y correr las filas.
+    #[cfg(test)]
+    pub(super) fn merging(&self) -> bool {
+        self.merging.is_some()
+    }
+
     /// Cada frame: recarga si la pestaña vuelve a estar a la vista, recoge lo que terminó y,
     /// mientras se ve, cada `FINGERPRINT_EVERY` mira si el repo cambió.
     pub(super) fn poll(&mut self, ctx: &egui::Context, shown: bool) {
