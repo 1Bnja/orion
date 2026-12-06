@@ -271,6 +271,8 @@ pub(super) struct Orchestrate {
     since: HashMap<u64, Instant>,
     /// «Limpiar» pedido: lo que se va a hacer, a la espera de que confirmes.
     cleanup: Option<cleanup::Cleanup>,
+    /// «Limpiar» confirmado y corriendo en un hilo: su resultado llega por acá.
+    cleaning: Option<Receiver<cleanup::Outcome>>,
     /// Los commits y el `diff --stat` de cada rama por revisar, por nombre de rama.
     /// Se calculan una vez por rama, en un hilo (ver `summarizing`).
     reviews: HashMap<String, BranchSummary>,
@@ -307,6 +309,7 @@ impl Default for Orchestrate {
             starting: None,
             since: HashMap::new(),
             cleanup: None,
+            cleaning: None,
             reviews: HashMap::new(),
             summarizing: HashMap::new(),
             integrating: None,
@@ -1053,6 +1056,8 @@ impl Orion {
                     o.set(Step::Writing);
                     (o.expanded, o.linking) = (None, None);
                 }
+                // Con una limpieza en curso, olvidar el plan la dejaría sin su aviso.
+                Intent::Forget if o.cleaning.is_some() => {}
                 Intent::Forget => o.forget(),
                 Intent::Resume => o.paused = false,
                 Intent::Integrate if o.integrating.is_none() => {
@@ -1060,6 +1065,7 @@ impl Orion {
                     self.show_toast(t("Integrando las ramas del plan…"));
                 }
                 Intent::Integrate => {} // ya hay una integración en curso
+                Intent::Clean if o.cleaning.is_some() => {} // ya hay una limpieza en curso
                 Intent::Clean => self.ask_clean_plan(),
                 Intent::CancelClean => o.cleanup = None,
                 Intent::ConfirmClean => self.clean_plan(ctx),
@@ -1250,6 +1256,7 @@ impl Orion {
                     Err(TryRecvError::Disconnected) => o.integrating = None,
                 }
             }
+            mine.extend(o.poll_cleanup());
             if many && !mine.is_empty() {
                 // Con varios proyectos, el aviso dice de cuál es.
                 let name = folder_name(&self.orchestrate.list[k].dir);

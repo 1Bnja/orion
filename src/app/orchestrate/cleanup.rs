@@ -1,12 +1,21 @@
 //! «Limpiar» un plan terminado: cierra las pestañas de sus agentes, borra sus worktrees y las
 //! ramas ya integradas, y olvida el plan. Nunca borra cambios sin commitear ni trabajo sin fusionar.
-//! ponytail: git en el hilo de la ventana; con planes enormes convendría un hilo aparte.
+//! Congelaba la ventana por dos esperas, ambas en su hilo: `kill_shells` (hasta 1 s por shell) y
+//! `git worktree remove` (en Windows borra carpetas enormes, como `target/` o `node_modules/`).
+//! Ahora las pestañas se sacan en el hilo de la ventana (es instantáneo), y matar las shells y
+//! borrar worktrees y ramas va a un hilo aparte que avisa por un canal (`poll_cleanup`, una vez
+//! por frame); mientras tanto la ventana muestra «Limpiando…» y no deja lanzar otra limpieza.
+//! ponytail: calcular qué se limpia (`ask_clean_plan`) sigue en el hilo de la ventana: son unos
+//! pocos `git` cortos por rama; con planes enormes (o un `git status` lento) convendría moverlo
+//! también, con la confirmación esperando un «calculando…».
 
-use super::super::{Orion, same_path_key};
+use super::super::{Dying, Orion, kill_shells, same_path_key};
+use super::Orchestrate;
 use crate::agents;
 use crate::i18n::{t, tf};
 use eframe::egui;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, TryRecvError};
 
 /// La rama de una subtarea y, si sigue ahí, su worktree.
 struct Item {
@@ -148,7 +157,8 @@ impl Orion {
         }
     }
 
-    /// Hace lo confirmado y avisa lo que pasó.
+    /// Hace lo confirmado: cierra las pestañas ya y deja lo lento (matar las shells, borrar
+    /// worktrees y ramas) a un hilo. El aviso llega por `poll_cleanup`.
     pub(super) fn clean_plan(&mut self, ctx: &egui::Context) {
         let Some(o) = self.orchestrate.shown_mut() else {
             return;
@@ -156,57 +166,108 @@ impl Orion {
         let Some(Cleanup { items, .. }) = o.cleanup.take() else {
             return;
         };
+        // Ya hay una limpieza de este repo en curso: no se lanzan dos a la vez.
+        if o.cleaning.is_some() {
+            return;
+        }
         let repo = o.dir.clone();
         let tabs = self.tabs_in(&items);
-        for &i in &tabs {
-            self.remove_tab(ctx, i);
-        }
-        let (mut removed, mut deleted, mut kept) = (0, 0, 0);
-        let mut problems = String::new();
-        for item in &items {
-            let branch = &item.branch;
-            let result = match &item.worktree {
-                Some(path) => {
-                    agents::remove_worktree(&repo, path, branch).inspect(|_| removed += 1)
-                }
-                None => Ok(agents::delete_if_integrated(&repo, branch)),
-            };
-            match result {
-                Ok(true) => deleted += 1,
-                Ok(false) => kept += 1,
-                Err(_) if item.worktree.as_deref().is_some_and(agents::is_dirty) => {
-                    problems += &tf(
-                        " · {branch} se dejó: tiene cambios sin commitear",
-                        &[("branch", branch.as_str())],
-                    );
-                }
-                Err(e) => {
-                    problems += &tf(
-                        " · No pude borrar el worktree de {branch}: {e}",
-                        &[("branch", branch.as_str()), ("e", &e.to_string())],
-                    );
-                }
-            }
-        }
+        let shells: Vec<Dying> = (tabs.iter())
+            .flat_map(|&i| self.detach_tab(ctx, i).2)
+            .collect();
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        let tabs = tabs.len();
+        std::thread::spawn(move || {
+            // Primero las shells: mientras vivan, en Windows bloquean la carpeta del worktree.
+            kill_shells(shells);
+            let _ = tx.send(remove_items(&repo, &items, tabs));
+            ctx.request_repaint();
+        });
         if let Some(o) = self.orchestrate.shown_mut() {
-            o.forget();
+            o.cleaning = Some(rx);
         }
+    }
+}
+
+impl Orchestrate {
+    /// Una vez por frame: si la limpieza terminó, olvida el plan y devuelve el aviso.
+    pub(super) fn poll_cleanup(&mut self) -> Option<String> {
+        let result = match self.cleaning.as_ref()?.try_recv() {
+            Ok(outcome) => outcome.message(),
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => t("La limpieza se interrumpió").into(),
+        };
+        self.cleaning = None;
+        self.forget();
+        Some(result)
+    }
+}
+
+/// Lo que pasó al limpiar.
+pub(super) struct Outcome {
+    tabs: usize,
+    removed: usize,
+    deleted: usize,
+    kept: usize,
+    /// Los problemas, ya escritos y listos para pegar al final del aviso.
+    problems: String,
+}
+
+impl Outcome {
+    /// El aviso de resumen.
+    fn message(&self) -> String {
         let mut text = tf(
             "Plan limpiado. Pestañas cerradas: {tabs}, worktrees borrados: {removed}, ramas borradas: {deleted}",
             &[
-                ("tabs", &tabs.len().to_string()),
-                ("removed", &removed.to_string()),
-                ("deleted", &deleted.to_string()),
+                ("tabs", &self.tabs.to_string()),
+                ("removed", &self.removed.to_string()),
+                ("deleted", &self.deleted.to_string()),
             ],
         );
-        if kept > 0 {
+        if self.kept > 0 {
             text += &tf(
                 ", ramas conservadas: {kept}",
-                &[("kept", &kept.to_string())],
+                &[("kept", &self.kept.to_string())],
             );
         }
-        self.show_toast(text + &problems);
+        text + &self.problems
     }
+}
+
+/// Borra los worktrees y las ramas de `items`. Corre en un hilo: puede tardar.
+fn remove_items(repo: &Path, items: &[Item], tabs: usize) -> Outcome {
+    let mut out = Outcome {
+        tabs,
+        removed: 0,
+        deleted: 0,
+        kept: 0,
+        problems: String::new(),
+    };
+    for item in items {
+        let branch = &item.branch;
+        let result = match &item.worktree {
+            Some(path) => agents::remove_worktree(repo, path, branch).inspect(|_| out.removed += 1),
+            None => Ok(agents::delete_if_integrated(repo, branch)),
+        };
+        match result {
+            Ok(true) => out.deleted += 1,
+            Ok(false) => out.kept += 1,
+            Err(_) if item.worktree.as_deref().is_some_and(agents::is_dirty) => {
+                out.problems += &tf(
+                    " · {branch} se dejó: tiene cambios sin commitear",
+                    &[("branch", branch.as_str())],
+                );
+            }
+            Err(e) => {
+                out.problems += &tf(
+                    " · No pude borrar el worktree de {branch}: {e}",
+                    &[("branch", branch.as_str()), ("e", &e.to_string())],
+                );
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -241,5 +302,37 @@ mod tests {
             "Se cierra 1 pestaña y se borran 0 worktrees; 1 worktree se deja (con su rama) porque \
              tiene cambios sin commitear. El plan deja de seguirse."
         );
+    }
+
+    #[test]
+    fn the_notice_counts_what_was_done() {
+        let mut out = Outcome {
+            tabs: 2,
+            removed: 2,
+            deleted: 1,
+            kept: 0,
+            problems: String::new(),
+        };
+        assert_eq!(
+            out.message(),
+            "Plan limpiado. Pestañas cerradas: 2, worktrees borrados: 2, ramas borradas: 1"
+        );
+        // Las conservadas y los problemas se suman al final.
+        (out.kept, out.problems) = (
+            1,
+            " · orion/a-1 se dejó: tiene cambios sin commitear".into(),
+        );
+        assert_eq!(
+            out.message(),
+            "Plan limpiado. Pestañas cerradas: 2, worktrees borrados: 2, ramas borradas: 1, \
+             ramas conservadas: 1 · orion/a-1 se dejó: tiene cambios sin commitear"
+        );
+    }
+
+    #[test]
+    fn nothing_to_remove_is_an_empty_outcome() {
+        let out = remove_items(Path::new("."), &[], 0);
+        assert_eq!((out.removed, out.deleted, out.kept), (0, 0, 0));
+        assert!(out.problems.is_empty());
     }
 }

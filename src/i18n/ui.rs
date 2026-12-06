@@ -2,6 +2,24 @@
 
 pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
     (
+        "Limpiando…",
+        [
+            "Cleaning up…",
+            "Limpando…",
+            "Nettoyage…",
+            "Wird aufgeräumt…",
+        ],
+    ),
+    (
+        "La limpieza se interrumpió",
+        [
+            "The cleanup was interrupted",
+            "A limpeza foi interrompida",
+            "Le nettoyage a été interrompu",
+            "Das Aufräumen wurde unterbrochen",
+        ],
+    ),
+    (
         "Mostrar la barra lateral",
         [
             "Show sidebar",
