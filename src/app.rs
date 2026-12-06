@@ -119,6 +119,11 @@ struct Tab {
     repo_cwd: Option<PathBuf>,
     /// El repo de ese cwd, que un hilo le está preguntando a git.
     repo_check: Option<Receiver<Option<PathBuf>>>,
+    /// El nombre que le puso la persona: reemplaza al título en la fila. Dura lo que la pestaña
+    /// (no se guarda en disco).
+    custom_title: Option<String>,
+    /// El tinte de su fila en la barra lateral (ver `sidebar::TabColor`). Tampoco se guarda.
+    color: Option<sidebar::TabColor>,
 }
 
 impl Tab {
@@ -160,6 +165,8 @@ impl Tab {
             agent_notified: false,
             repo_cwd: None,
             repo_check: None,
+            custom_title: None,
+            color: None,
             focus,
             content,
         }
@@ -175,6 +182,9 @@ impl Tab {
 
     /// Cómo se llama mientras la arrastras: quién trabaja en ella o su título.
     fn drag_title(&self) -> String {
+        if let Some(name) = &self.custom_title {
+            return name.clone();
+        }
         (self.who()).unwrap_or_else(|| tab_label(None, plain_title(&self.title())))
     }
 
@@ -607,6 +617,10 @@ enum Action {
     Merge(usize),
     /// Borrar el worktree y la rama de esa pestaña, y cerrarla.
     Discard(usize),
+    /// Ponerle ese nombre a la pestaña (None, o vacío: volver al título automático).
+    Rename(usize, Option<String>),
+    /// Teñir la fila de la pestaña (None = sin color).
+    SetColor(usize, Option<sidebar::TabColor>),
 }
 
 /// Un agente esperando su worktree: su panel, por dónde llega la carpeta, y qué lanzar ahí.
@@ -703,6 +717,18 @@ fn plain_title(title: &str) -> &str {
     };
     let rest = title.trim_start_matches(glyph).trim_start();
     if rest.is_empty() { title } else { rest }
+}
+
+/// El nombre que escribió la persona, sin espacios de sobra; None si quedó vacío (= volver al
+/// título automático).
+fn custom_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// Lo que dice la primera línea de la fila: el nombre personalizado, si hay, o el automático.
+fn row_title(custom: Option<&str>, auto: String) -> String {
+    custom.map_or(auto, str::to_string)
 }
 
 /// Lo que dice la fila de una pestaña: el agente y la carpeta, salvo que el título ya nombre al agente
@@ -1730,6 +1756,16 @@ impl Orion {
             Action::UpdateMap(i) => self.update_map(i),
             Action::Merge(i) => self.merge_tab(i),
             Action::Discard(i) => self.discard_tab(ctx, i),
+            Action::Rename(i, name) => {
+                if let Some(tab) = self.tabs.get_mut(i) {
+                    tab.custom_title = name.as_deref().and_then(custom_name);
+                }
+            }
+            Action::SetColor(i, color) => {
+                if let Some(tab) = self.tabs.get_mut(i) {
+                    tab.color = color;
+                }
+            }
             Action::ForgetSaved(i) => {
                 if i < self.saved.len() {
                     self.saved.remove(i);
@@ -2928,6 +2964,19 @@ mod tests {
         view.as_ref()
             .map(|v| v.leaves().into_iter().copied().collect())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_custom_name_replaces_the_automatic_title() {
+        assert_eq!(row_title(Some("Mi API"), "claude · api".into()), "Mi API");
+        assert_eq!(row_title(None, "claude · api".into()), "claude · api");
+    }
+
+    #[test]
+    fn an_empty_name_goes_back_to_the_automatic_title() {
+        assert_eq!(custom_name("  Mi API  "), Some("Mi API".into()));
+        assert_eq!(custom_name(""), None);
+        assert_eq!(custom_name("   "), None);
     }
 
     #[test]
