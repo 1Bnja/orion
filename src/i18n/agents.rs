@@ -1798,6 +1798,15 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "OpenCode no listó ningún modelo: configura un provider en él (`opencode providers`) y vuelve. Mientras tanto, el orquestador usa el modelo que tenga elegido.",
+        [
+            "OpenCode listed no models: set up a provider in it (`opencode providers`) and come back. Meanwhile, the orchestrator uses the model it has selected.",
+            "O OpenCode não listou nenhum modelo: configure um provider nele (`opencode providers`) e volte. Enquanto isso, o orquestrador usa o modelo que ele tiver escolhido.",
+            "OpenCode n'a listé aucun modèle : configurez-y un provider (`opencode providers`) et revenez. En attendant, l'orchestrateur utilise le modèle qu'il a sélectionné.",
+            "OpenCode hat keine Modelle aufgelistet: richte darin einen Provider ein (`opencode providers`) und komm zurück. Bis dahin verwendet der Orchestrator das dort gewählte Modell.",
+        ],
+    ),
+    (
         "Modelos que recibe el orquestador",
         [
             "Models the orchestrator receives",

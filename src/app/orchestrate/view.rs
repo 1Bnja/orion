@@ -131,6 +131,12 @@ pub(in crate::app) fn display_name(id: &str) -> String {
     {
         return model.name;
     }
+    if id.starts_with("opencode-")
+        && let Some(model) = (crate::cli_models::opencode_models().into_iter())
+            .find(|m| crate::cli_models::opencode_executor_id(m) == id)
+    {
+        return model.name;
+    }
     let Some(rest) = id.strip_prefix("claude-") else {
         return id.to_string();
     };

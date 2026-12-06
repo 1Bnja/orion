@@ -210,6 +210,7 @@ pub(crate) fn plan(
     );
     let mut cmd = program(planner_cli)?;
     cmd.args(planner_args(planner_cli, &schema, &prompt));
+    // `opencode run` lee el mensaje de stdin si no hay argumento (probado con 1.19).
     let by_stdin = planner_cli.binary != "agy";
     let mut child = cmd
         .current_dir(dir)
@@ -286,6 +287,16 @@ fn planner_args(p: &PlannerCli, schema: &str, prompt: &str) -> Vec<String> {
                 args.extend(["-m", model]);
             }
             args.extend(["--sandbox", "read-only", "-"]);
+            args
+        }
+        // `--agent plan` es el agente de solo lectura de OpenCode. No hace cumplir el esquema:
+        // va en el texto y se lee con `parse_text_plan`.
+        "opencode" => {
+            let mut args = vec!["run"];
+            if let Some(model) = model {
+                args.extend(["-m", model]);
+            }
+            args.extend(["--agent", "plan"]);
             args
         }
         // agy no documenta leer el prompt por stdin: va como argumento. Es un binario nativo, sin
@@ -725,7 +736,7 @@ mod tests {
             codex_model("gpt-a", "GPT-A"),
             codex_model("gpt-b.1", "GPT-B"),
         ];
-        let all = build_planners(&models);
+        let all = build_planners(&models, &[]);
         let codex: Vec<_> = all.iter().filter(|p| p.group == "Codex").collect();
         let ids: Vec<_> = codex.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["codex", "codex-gpt-a", "codex-gpt-b-1"]);
@@ -736,7 +747,7 @@ mod tests {
         let unique: std::collections::HashSet<_> = all.iter().map(|p| &p.id).collect();
         assert_eq!(unique.len(), all.len());
         // Sin caché de Codex queda la lista de siempre, con Opus primero.
-        let plain = build_planners(&[]);
+        let plain = build_planners(&[], &[]);
         assert_eq!(plain[0].id, "claude-opus-5-5");
         assert_eq!(plain.iter().filter(|p| p.binary == "codex").count(), 1);
     }
@@ -744,8 +755,9 @@ mod tests {
     #[test]
     fn the_team_lists_models_instead_of_the_generic_agents() {
         let models = [codex_model("gpt-a", "GPT-A"), codex_model("gpt-b", "GPT-B")];
+        let opencode = [codex_model("ollama/qwen3:8b", "ollama/qwen3:8b")];
         let ids = |settings: &Settings, models: &[CliModel]| -> Vec<String> {
-            catalog_from(settings, models)
+            catalog_from(settings, models, &opencode)
                 .into_iter()
                 .map(|(e, _)| e.id)
                 .collect()
@@ -763,6 +775,30 @@ mod tests {
             ids(&Settings::default(), &[])
                 .iter()
                 .any(|id| id == "codex")
+        );
+
+        // OpenCode igual: un ejecutor por modelo, con el modelo fijado, y ya no el genérico.
+        assert!(all.iter().any(|id| id == "opencode-ollama-qwen3-8b"));
+        assert!(!all.iter().any(|id| id == "opencode"));
+        assert!(
+            catalog_from(&Settings::default(), &[], &opencode)
+                .iter()
+                .any(|(e, _)| e.command == "opencode -m ollama/qwen3:8b --prompt {prompt}")
+        );
+        let mut off = Settings {
+            disabled_executors: vec!["opencode-ollama-qwen3-8b".into()],
+            ..Settings::default()
+        };
+        assert!(
+            !catalog_from(&off, &[], &opencode)
+                .iter()
+                .any(|(e, _)| e.id.starts_with("opencode"))
+        );
+        off.disabled_executors = vec!["opencode".into()];
+        assert!(
+            !catalog_from(&off, &[], &opencode)
+                .iter()
+                .any(|(e, _)| e.id.starts_with("opencode"))
         );
 
         // Se apaga uno solo, o todos con el id de Codex.
@@ -783,7 +819,10 @@ mod tests {
 
     #[test]
     fn the_planner_passes_its_model_to_the_cli() {
-        let all = build_planners(&[codex_model("gpt-a", "GPT-A")]);
+        let all = build_planners(
+            &[codex_model("gpt-a", "GPT-A")],
+            &[codex_model("ollama/qwen3:8b", "ollama/qwen3:8b")],
+        );
         let args = |id: &str| planner_args(all.iter().find(|p| p.id == id).unwrap(), "{}", "P");
         assert_eq!(args("codex"), ["exec", "--sandbox", "read-only", "-"]);
         assert_eq!(
@@ -797,6 +836,11 @@ mod tests {
         assert_eq!(
             args("gemini"),
             ["--approval-mode", "plan", "-p", "Responde"]
+        );
+        assert_eq!(args("opencode"), ["run", "--agent", "plan"]);
+        assert_eq!(
+            args("opencode-ollama-qwen3-8b"),
+            ["run", "-m", "ollama/qwen3:8b", "--agent", "plan"]
         );
         // El prompt solo va como argumento en Antigravity.
         assert_eq!(args("antigravity").last().map(String::as_str), Some("P"));
