@@ -357,6 +357,7 @@ impl Tab {
             status,
             activity: mine.then(|| self.agent_activity()).flatten(),
             since: working.then(|| self.started.map(|t| t.elapsed())).flatten(),
+            can_finish: false,
         })
     }
 }
@@ -1962,7 +1963,9 @@ impl Orion {
                 let project = tab.repo.as_deref().is_some_and(|repo| {
                     (self.tabs.iter()).any(|t| t.repo.as_deref() == Some(repo) && t.agent.is_some())
                 });
-                Some((id, tab.band(tab.focus, project)?))
+                let mut band = tab.band(tab.focus, project)?;
+                band.can_finish = self.orchestrate.working_subtask(tab.focus).is_some();
+                Some((id, band))
             })
             .collect();
         // The frame goes one pixel under each pane, so no seam shows between them.
@@ -1983,11 +1986,12 @@ impl Orion {
         let several = rects.len() > 1;
         let focus = self.tabs.get(self.active).map(|t| t.id);
         let (mut open_menu, mut split, mut toast) = (false, None, None);
-        let mut close = None;
+        let (mut close, mut finish) = (None, None);
         for &(id, rect) in &rects {
             let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
                 continue;
             };
+            let pane = tab.focus;
             let worktree = tab.worktree.is_some();
             let drag_title = several.then(|| tab.drag_title());
             let Some(session) = tab.focused_mut() else {
@@ -2019,7 +2023,9 @@ impl Orion {
             if let Some(band) = band.filter(|_| head > 0.0) {
                 let strip = rect.with_max_y(rect.min.y + head);
                 let reserve = if several { 50.0 } else { 0.0 };
-                agentbar::draw(ui, strip, band, PANE_RADIUS, id, reserve);
+                if agentbar::draw(ui, strip, band, PANE_RADIUS, id, reserve) {
+                    finish = Some(pane);
+                }
             }
             let dragging = egui::DragAndDrop::has_payload_of_type::<TabDrag>(&ctx);
             if let Some(at) = close_at
@@ -2091,6 +2097,11 @@ impl Orion {
         }
         if let Some(id) = close {
             self.hide(id);
+        }
+        if let Some(pane) = finish
+            && let Some((k, i)) = self.orchestrate.working_subtask(pane)
+        {
+            self.finish_subtask(&ctx, k, i);
         }
         if let Some(text) = toast {
             self.show_toast(text);

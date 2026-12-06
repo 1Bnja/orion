@@ -1992,4 +1992,5 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
     ("Morado", ["Purple", "Roxo", "Violet", "Lila"]),
     ("Naranjo", ["Orange", "Laranja", "Orange", "Orange"]),
     ("Blanco", ["White", "Branco", "Blanc", "Weiß"]),
+    ("Terminar", ["Finish", "Concluir", "Terminer", "Beenden"]),
 ];
