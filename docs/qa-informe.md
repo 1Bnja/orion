@@ -28,6 +28,7 @@ visible o comportamiento engañoso en un flujo normal; **baja** = borde, cosmét
 ### Riesgo de pérdida de datos (worktrees y ramas)
 
 #### H1. «Borrar ramas ya fusionadas» del Grafo borra el worktree de un agente que está trabajando — alta
+- **Arreglado en v1.0.0**: `app` le pasa al Grafo las rutas de worktree en uso (`GraphTab::set_in_use`) y `deletable` en `graph_actions.rs` saca esas y las ramas del plan.
 - `src/agents.rs:768` (`merged_branches`), `src/app/graph_actions.rs:495` (`ask_delete_merged`).
 - `merged_branches` descarta los worktrees con cambios, pero no los que tiene abiertos una
   pestaña. Un worktree recién creado (`orion/x-1` en el mismo commit que `HEAD`) es ancestro de
@@ -43,6 +44,7 @@ visible o comportamiento engañoso en un flujo normal; **baja** = borde, cosmét
   `plan_branches`.
 
 #### H2. «Limpiar worktrees» puede borrar uno que se está creando — media
+- **Arreglado en v1.0.0**: `clean_worktrees` no corre mientras haya `worktree_jobs` o un `starting` del orquestador (`creating_worktrees`); avisa que esperes.
 - `src/app.rs:1196-1244` (`clean_worktrees`), `src/app.rs:961-967` y `src/app.rs:1004`.
 - `in_use` sale solo de `tab.worktree`. Mientras el hilo de `create_worktree` trabaja, la pestaña
   todavía no tiene `worktree`: se pone recién en `finish_worktrees` (`app.rs:1064`). Si «Limpiar
@@ -53,6 +55,7 @@ visible o comportamiento engañoso en un flujo normal; **baja** = borde, cosmét
   orquestador, o sumar las rutas esperadas (`worktree_path(repo, rama)`) a `in_use`.
 
 #### H3. «Borrar…» una rama desde el Grafo quita el worktree aunque una pestaña lo use, y no lo devuelve si falla — media
+- **Arreglado en v1.0.0**: `free_branch` (`worktree.rs`) comprueba que `branch -d` vaya a pasar antes de quitar el worktree y se niega si una pestaña lo tiene abierto.
 - `src/app/graph_actions.rs:1428` (el `ponytail` lo admite a medias).
 - `free_branch` quita el worktree de Orion antes de `branch -d`. Si la rama no está fusionada,
   `-d` falla y el worktree ya no está. Y no mira si hay una pestaña adentro: en macOS/Linux la
@@ -61,6 +64,7 @@ visible o comportamiento engañoso en un flujo normal; **baja** = borde, cosmét
   no tocar el worktree; excluir los worktrees con pestaña abierta (como en H1).
 
 #### H4. «Fusionar en …» no avisa que los cambios sin commitear del worktree se quedan afuera — media
+- **Ya estaba arreglado**: `merge_branch` (`worktree.rs`) se niega con cambios sin commitear o sin commits propios, y `merge_tab` lo muestra en el aviso.
 - `src/app.rs:1380-1398` (`merge_tab`), `src/agents.rs:688` (`merge_branch`).
 - `merge_branch` solo exige limpio el checkout principal. Si el agente dejó cambios sin commit,
   se fusionan solo los commits y el aviso dice «orion/x-1 fusionada en main». Con cero commits, el
@@ -71,6 +75,7 @@ visible o comportamiento engañoso en un flujo normal; **baja** = borde, cosmét
   fusionar y decirlo («el agente tiene cambios sin commitear» / «no hay commits que fusionar»).
 
 #### H5. «Descartar» del orquestador falla si el worktree tiene cambios, y puede marcar error después de haber borrado — media **(archivo en otra tarea)**
+- **Arreglado en v1.0.0**: «Descartar» usa `agents::discard_worktree`, que ahora trata la carpeta o la rama que ya no están como descartadas.
 - `src/app/orchestrate.rs:1428-1462`.
 - Usa `remove_worktree` (sin `--force`): con cambios sin commitear falla, aunque el botón dice
   «Descartar» y el de la pestaña (`discard_tab` → `discard_worktree`, `agents.rs:849`) sí fuerza.
@@ -100,6 +105,7 @@ visible o comportamiento engañoso en un flujo normal; **baja** = borde, cosmét
   `stash_check(repo, 0, &hash)` antes del pop, como en el menú.
 
 #### H8. Cerrar Orion (o una pestaña) con agentes trabajando no pide confirmación — media
+- **Arreglado en v1.0.0**: con un agente en `Starting`/`Running`, cerrar Orion (`CancelClose`) o la pestaña abre «Hay agentes trabajando» con «Cerrar igual».
 - No hay manejo de `close_requested` en `src/app.rs` (solo `settings.rs:288` lo mira, para la
   ventana de configuración); `on_exit` (`app.rs:2365`) solo guarda el tamaño.
 - Cmd/Ctrl+Q o la X de la ventana matan todas las shells: los agentes cortan a mitad de un cambio,

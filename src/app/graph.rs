@@ -1587,6 +1587,11 @@ impl GraphTab {
         self.panels.plan_branches = plans;
     }
 
+    /// Los worktrees en uso (ver `Orion::worktrees_in_use`): sus ramas no se ofrecen para borrar.
+    pub(super) fn set_in_use(&mut self, in_use: Vec<PathBuf>) {
+        self.actions.in_use = in_use;
+    }
+
     /// La segunda línea de su fila en la barra lateral.
     pub(super) fn detail(&self) -> String {
         match (&self.view, &self.error) {

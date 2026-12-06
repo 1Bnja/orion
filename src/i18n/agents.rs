@@ -2870,6 +2870,15 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "una pestaña de Orion tiene abierto su worktree",
+        [
+            "an Orion tab has its worktree open",
+            "uma aba do Orion está com o worktree aberto",
+            "un onglet d'Orion a son worktree ouvert",
+            "ein Orion-Tab hat seinen Worktree geöffnet",
+        ],
+    ),
+    (
         "la rama no tiene commits que fusionar",
         [
             "the branch has no commits to merge",
