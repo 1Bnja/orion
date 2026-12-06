@@ -1794,7 +1794,7 @@ impl Orion {
             }
             Action::Theme(i) => {
                 let mut new = self.settings.clone();
-                new.theme = crate::colors::THEMES[i].name.into();
+                menu::switch_theme(&mut new, crate::colors::THEMES[i].name);
                 self.change_settings(ctx, new);
             }
         }
