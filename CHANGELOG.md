@@ -6,7 +6,7 @@ All notable changes to Orion are documented in this file. The format is based on
 
 The release workflow uses the section for each tag as the GitHub Release notes.
 
-## [1.0.0] - 2026-12-05
+## [1.0.0] - 2026-12-06
 
 First stable release. This section summarizes everything since 0.1.0. Each earlier version has a
 one-line entry below.
@@ -23,6 +23,8 @@ one-line entry below.
   waiting for you as soon as the agent has committed and finished replying (no need to close it),
   and it passes `.orion/check`. A subtask that fails stays up for review and only holds back the
   subtasks that depend on it.
+- **OpenCode models:** each model listed by `opencode models` is its own executor, and OpenCode can
+  plan in read-only mode. Settings → Agents has a switch per model, like Codex.
 - **Shared context:** `.orion/instructions.md` holds rules added to every subtask, and `AGENTS.md`
   holds an up-to-date file map that every agent reads.
 - **Agents and worktrees:** installed CLIs are detected automatically. Agent profiles can open in
@@ -68,6 +70,8 @@ one-line entry below.
 - The Graph's «Delete branch» no longer removes a worktree open in a tab, and only removes it when the branch can be deleted.
 - The orchestrator's «Discard» forces the removal and no longer fails when the branch is already gone.
 - Closing Orion or a tab while an agent is running now asks for confirmation.
+- Switching themes no longer carries over colors edited in the previous theme: edits are saved as a
+  custom theme («<theme> personalizado») and the chosen theme is applied clean.
 
 ## [0.11.0] - 2026-11-25
 
