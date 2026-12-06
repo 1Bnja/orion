@@ -2076,13 +2076,14 @@ mod tests {
                 .map(|(_, p)| *p)
         }
 
-        /// Hasta que `done` se cumple y no queda una operación ni una recarga en curso: un clic
-        /// con git trabajando se ignora, y uno sobre lo de antes de recargar se pierde (así
-        /// fallaba en CI).
+        /// Hasta que `done` se cumple y no queda una operación, una recarga ni el cálculo de las
+        /// ramas fusionadas en curso: un clic con git trabajando se ignora, uno sobre lo de antes
+        /// de recargar se pierde, y si «Borrar fusionadas» aparece entre medio corre las filas y
+        /// el clic cae en otra rama (así fallaba el release 1.0.0 en Linux).
         fn wait(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
             for _ in 0..1500 {
                 self.frame(Vec::new());
-                if done(self) && !self.tab.busy() {
+                if done(self) && !self.tab.busy() && !self.tab.merging() {
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
