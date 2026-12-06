@@ -90,18 +90,21 @@ impl TabColor {
     }
 
     /// El tinte de la fila: el color con poco alfa, más en el tema claro (ahí se diluye más).
+    /// Bajo el mouse (`hover`) sube un escalón, para que se note sin salirse del color.
     /// «Blanco» sobre un tema claro no se vería: ahí tiñe con el color del texto.
-    fn tint(self, light: bool, fg: Color32) -> Color32 {
-        let alpha = if light { 0.22 } else { 0.14 };
-        let [r, g, b] = match self {
-            Self::White if light => [fg.r(), fg.g(), fg.b()],
-            _ => self.rgb(),
-        };
-        let alpha = if self == Self::White && light {
-            0.08
+    fn tint(self, light: bool, fg: Color32, hover: bool) -> Color32 {
+        let white_on_light = self == Self::White && light;
+        let [r, g, b] = if white_on_light {
+            [fg.r(), fg.g(), fg.b()]
         } else {
-            alpha
+            self.rgb()
         };
+        let alpha = match (white_on_light, light) {
+            (true, _) => 0.08,
+            (_, true) => 0.22,
+            _ => 0.14,
+        };
+        let alpha = if hover { alpha * 1.9 } else { alpha };
         Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0) as u8)
     }
 }
@@ -114,6 +117,11 @@ struct RenameEdit {
     text: String,
     /// Todavía no se le dio el foco al campo.
     fresh: bool,
+}
+
+/// Si se está escribiendo el nombre de una fila: el teclado es del campo, no de la shell.
+pub(super) fn renaming(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<RenameEdit>(rename_key()).is_some())
 }
 
 fn rename_key() -> egui::Id {
@@ -598,20 +606,23 @@ impl Orion {
         // Las otras que se ven ahora, al lado de la activa: con su borde, sin el fondo.
         let in_view =
             (self.view.as_ref()).is_some_and(|v| v.leaves().len() > 1 && v.get(tab.id).is_some());
-        let tint = tab.color.map(|c| c.tint(theme().is_light(), theme().fg));
+        let tint = |hover| {
+            tab.color
+                .map(|c| c.tint(theme().is_light(), theme().fg, hover))
+        };
         let painter = ui.painter();
         if active {
             // The active tab has the color of the terminal: it reads as part of it.
             let line = Stroke::new(1.0, theme().line());
             painter.rect(rect, RADIUS, theme().bg, line, egui::StrokeKind::Inside);
-            if let Some(tint) = tint {
+            if let Some(tint) = tint(hovered) {
                 painter.rect_filled(rect, RADIUS, tint);
             }
         } else {
-            if let Some(tint) = tint {
+            // Con color, el hover es un escalón más fuerte del mismo color, no el gris.
+            if let Some(tint) = tint(hovered) {
                 painter.rect_filled(rect, RADIUS, tint);
-            }
-            if hovered {
+            } else if hovered {
                 painter.rect_filled(rect, RADIUS, theme().hover());
             }
             if in_view {
@@ -1000,16 +1011,27 @@ mod tests {
         let fg = Color32::WHITE;
         for color in TabColor::ALL {
             for light in [false, true] {
-                let alpha = color.tint(light, fg).a();
+                let alpha = color.tint(light, fg, false).a();
                 assert!((10..=60).contains(&alpha), "{color:?} {light}: {alpha}");
             }
         }
     }
 
     #[test]
+    fn hover_is_a_stronger_step_of_the_same_color() {
+        for color in TabColor::ALL {
+            let (rest, hover) = (
+                color.tint(false, Color32::WHITE, false),
+                color.tint(false, Color32::WHITE, true),
+            );
+            assert!(hover.a() > rest.a());
+        }
+    }
+
+    #[test]
     fn white_tints_with_the_text_color_on_a_light_theme() {
         let dark_text = Color32::from_rgb(20, 20, 20);
-        let tint = TabColor::White.tint(true, dark_text);
+        let tint = TabColor::White.tint(true, dark_text, false);
         assert!(tint.r() < 60, "{tint:?}");
     }
 

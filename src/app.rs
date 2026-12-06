@@ -2795,6 +2795,7 @@ impl eframe::App for Orion {
             && !self.orchestrate.open
             && !self.project.open
             && self.close_ask.is_none()
+            && !sidebar::renaming(&ctx)
             && !toggle
             && let Some(session) = self.session()
         {
