@@ -1,335 +1,267 @@
-# Informe de QA: bugs, gaps y mejoras
+# QA report: bugs, gaps and improvements
 
-Revisión del código en `6dec151` (rama `orion/qa-y-gaps-funcionales-1`). Es una lectura de punta a
-punta de los flujos principales, no un refactor: no se tocó código fuente. Las líneas son las de ese
-commit.
+Review of the code at `6dec151` (branch `orion/qa-y-gaps-funcionales-1`). It is a read-through of the
+main flows from start to finish, not a refactor: no source code was touched. The line numbers are the
+ones from that commit.
 
-Fuera de alcance, porque hay otros agentes trabajando ahí: el lag al cerrar una pestaña
-(`App::close_tab`/`App::remove_tab` en `src/app.rs`, y `src/app/orchestrate.rs` y
-`src/app/orchestrate/cleanup.rs`). Igual se nombran abajo los hallazgos que caen en esos archivos,
-marcados **(archivo en otra tarea)**, para que los tome quien corresponda.
+Out of scope, because other agents are working there: the lag when closing a tab
+(`App::close_tab`/`App::remove_tab` in `src/app.rs`, and `src/app/orchestrate.rs` and
+`src/app/orchestrate/cleanup.rs`). The findings that fall in those files are still named below, marked
+**(file in another task)**, so that whoever owns them can pick them up.
 
-## 1. Chequeos automáticos
+## 1. Automatic checks
 
-| Comando | Resultado |
+| Command | Result |
 |---|---|
-| `cargo fmt --check` | sin diferencias |
-| `cargo clippy --all-targets -- -D warnings` | sin advertencias |
-| `cargo test` | `361 passed; 0 failed; 10 ignored` (los ignorados son los que dependen de red, de un CLI instalado o escriben archivos: `real_plan`, `real_release_downloads_and_verifies`, `write_map`, etc.) |
+| `cargo fmt --check` | no differences |
+| `cargo clippy --all-targets -- -D warnings` | no warnings |
+| `cargo test` | `361 passed; 0 failed; 10 ignored` (the ignored ones are those that depend on the network, on an installed CLI, or write files: `real_plan`, `real_release_downloads_and_verifies`, `write_map`, etc.) |
 
-Sin fallos que anotar. Corrido en Windows 11; los tests de `session.rs` con PowerShell real solo
-corren en Windows (`#[cfg(all(test, windows))]`).
+No failures to note. Run on Windows 11; the `session.rs` tests with real PowerShell only run on Windows
+(`#[cfg(all(test, windows))]`).
 
-## 2. Hallazgos
+## 2. Findings
 
-Severidad: **alta** = puede perder trabajo o dejar la app en un estado roto; **media** = falla
-visible o comportamiento engañoso en un flujo normal; **baja** = borde, cosmético o deuda.
+Severity: **high** = can lose work or leave the app in a broken state; **medium** = visible failure or
+misleading behavior in a normal flow; **low** = edge case, cosmetic or debt.
 
-### Riesgo de pérdida de datos (worktrees y ramas)
+### Data loss risk (worktrees and branches)
 
-#### H1. «Borrar ramas ya fusionadas» del Grafo borra el worktree de un agente que está trabajando — alta
-- **Arreglado en v1.0.0**: `app` le pasa al Grafo las rutas de worktree en uso (`GraphTab::set_in_use`) y `deletable` en `graph_actions.rs` saca esas y las ramas del plan.
+#### H1. The Graph's «Borrar ramas ya fusionadas» («Delete merged branches») deletes the worktree of an agent that is working — high
+- **Fixed in v1.0.0**: `app` passes the Graph the worktree paths in use (`GraphTab::set_in_use`), and `deletable` in `graph_actions.rs` removes those and the plan's branches.
 - `src/agents.rs:768` (`merged_branches`), `src/app/graph_actions.rs:495` (`ask_delete_merged`).
-- `merged_branches` descarta los worktrees con cambios, pero no los que tiene abiertos una
-  pestaña. Un worktree recién creado (`orion/x-1` en el mismo commit que `HEAD`) es ancestro de
-  `HEAD`, así que `integrated` da true y aparece en la lista. También aparecen las ramas de un plan
-  en curso: `graph_panels.rs:478` solo les agrega un tooltip («De un plan del orquestador en
-  curso»), no las saca de la lista.
-- Cómo reproducirlo: abrir un agente con worktree, dejarlo pensando antes de que toque un archivo,
-  ir a la pestaña Grafo → «Borrar ramas ya fusionadas» → Borrar. `remove_worktree` quita la
-  carpeta (en Windows, si la shell la bloquea, cae en el `remove_dir_all` de `agents.rs:588`) y el
-  agente queda en una carpeta que ya no existe. Su pestaña sigue creyendo que tiene worktree.
-- Arreglo: pasarle a la pestaña Grafo las rutas en uso (como ya le pasa `set_plan_branches` en
-  `app.rs:2558`) y excluirlas en `ask_delete_merged`/`delete_merged`; excluir también las ramas de
-  `plan_branches`.
+- `merged_branches` discards the worktrees with changes, but not the ones an open tab is using. A newly
+  created worktree (`orion/x-1` at the same commit as `HEAD`) is an ancestor of `HEAD`, so `integrated`
+  returns true and it appears in the list. The branches of an ongoing plan also appear:
+  `graph_panels.rs:478` only adds a tooltip to them («De un plan del orquestador en curso» — "From an
+  orchestrator plan in progress"), it does not remove them from the list.
+- How to reproduce: open an agent with a worktree, leave it thinking before it touches a file, go to the
+  Graph tab → «Borrar ramas ya fusionadas» → Borrar (Delete). `remove_worktree` removes the folder (on
+  Windows, if the shell blocks it, it falls back to the `remove_dir_all` at `agents.rs:588`) and the agent
+  is left in a folder that no longer exists. Its tab still believes it has a worktree.
+- Fix: pass the Graph tab the paths in use (as `set_plan_branches` already does in `app.rs:2558`) and
+  exclude them in `ask_delete_merged`/`delete_merged`; also exclude the branches in `plan_branches`.
 
-#### H2. «Limpiar worktrees» puede borrar uno que se está creando — media
-- **Arreglado en v1.0.0**: `clean_worktrees` no corre mientras haya `worktree_jobs` o un `starting` del orquestador (`creating_worktrees`); avisa que esperes.
-- `src/app.rs:1196-1244` (`clean_worktrees`), `src/app.rs:961-967` y `src/app.rs:1004`.
-- `in_use` sale solo de `tab.worktree`. Mientras el hilo de `create_worktree` trabaja, la pestaña
-  todavía no tiene `worktree`: se pone recién en `finish_worktrees` (`app.rs:1064`). Si «Limpiar
-  worktrees» corre en ese momento, el worktree nuevo (limpio y con la rama en `HEAD`, o sea
-  «integrada») se borra con su rama; después `finish_worktrees` escribe `cd` a una carpeta que ya no
-  existe. Lo mismo pasa con los worktrees que prepara el orquestador (`orchestrate.rs:1240`).
-- Arreglo: que `clean_worktrees` no corra mientras haya `worktree_jobs` o un `starting` del
-  orquestador, o sumar las rutas esperadas (`worktree_path(repo, rama)`) a `in_use`.
+#### H2. «Limpiar worktrees» («Clean worktrees») can delete one that is being created — medium
+- **Fixed in v1.0.0**: `clean_worktrees` does not run while there are `worktree_jobs` or an orchestrator `starting` (`creating_worktrees`); it warns you to wait.
+- `src/app.rs:1196-1244` (`clean_worktrees`), `src/app.rs:961-967` and `src/app.rs:1004`.
+- `in_use` comes only from `tab.worktree`. While the `create_worktree` thread works, the tab does not yet
+  have a `worktree`: it is only set in `finish_worktrees` (`app.rs:1064`). If «Limpiar worktrees» runs at
+  that moment, the new worktree (clean and with the branch at `HEAD`, that is, «integrated») is deleted
+  along with its branch; then `finish_worktrees` writes `cd` to a folder that no longer exists. The same
+  happens with the worktrees the orchestrator prepares (`orchestrate.rs:1240`).
+- Fix: make `clean_worktrees` not run while there are `worktree_jobs` or an orchestrator `starting`, or add
+  the expected paths (`worktree_path(repo, rama)`) to `in_use`.
 
-#### H3. «Borrar…» una rama desde el Grafo quita el worktree aunque una pestaña lo use, y no lo devuelve si falla — media
-- **Arreglado en v1.0.0**: `free_branch` (`worktree.rs`) comprueba que `branch -d` vaya a pasar antes de quitar el worktree y se niega si una pestaña lo tiene abierto.
-- `src/app/graph_actions.rs:1428` (el `ponytail` lo admite a medias).
-- `free_branch` quita el worktree de Orion antes de `branch -d`. Si la rama no está fusionada,
-  `-d` falla y el worktree ya no está. Y no mira si hay una pestaña adentro: en macOS/Linux la
-  carpeta se va con el agente corriendo.
-- Arreglo: comprobar antes si `-d` va a pasar (`integrated`, o `git branch --merged`) y, si no,
-  no tocar el worktree; excluir los worktrees con pestaña abierta (como en H1).
+#### H3. «Borrar…» («Delete…») a branch from the Graph removes the worktree even if a tab uses it, and does not restore it if it fails — medium
+- **Fixed in v1.0.0**: `free_branch` (`worktree.rs`) checks that `branch -d` is going to pass before removing the worktree, and refuses if a tab has it open.
+- `src/app/graph_actions.rs:1428` (the `ponytail` admits it only partly).
+- `free_branch` removes Orion's worktree before `branch -d`. If the branch is not merged, `-d` fails and the
+  worktree is already gone. And it does not check whether there is a tab inside: on macOS/Linux the folder
+  disappears with the agent still running.
+- Fix: check beforehand whether `-d` is going to pass (`integrated`, or `git branch --merged`) and, if not,
+  do not touch the worktree; exclude worktrees with an open tab (as in H1).
 
-#### H4. «Fusionar en …» no avisa que los cambios sin commitear del worktree se quedan afuera — media
-- **Ya estaba arreglado**: `merge_branch` (`worktree.rs`) se niega con cambios sin commitear o sin commits propios, y `merge_tab` lo muestra en el aviso.
+#### H4. «Fusionar en …» («Merge into …») does not warn that uncommitted changes in the worktree are left out — medium
+- **Already fixed**: `merge_branch` (`worktree.rs`) refuses with uncommitted changes or with no commits of its own, and `merge_tab` shows that in the notice.
 - `src/app.rs:1380-1398` (`merge_tab`), `src/agents.rs:688` (`merge_branch`).
-- `merge_branch` solo exige limpio el checkout principal. Si el agente dejó cambios sin commit,
-  se fusionan solo los commits y el aviso dice «orion/x-1 fusionada en main». Con cero commits, el
-  merge es un no-op («Already up to date») y el aviso igual dice «fusionada». La ventana «Ver
-  cambios» muestra el aviso amarillo (`review.rs:104`), pero el menú de la barra lateral
-  (`sidebar.rs:649`) fusiona sin abrirla.
-- Arreglo: en `merge_tab`, si `is_dirty(worktree)` o `branch_summary.commits` está vacío, no
-  fusionar y decirlo («el agente tiene cambios sin commitear» / «no hay commits que fusionar»).
+- `merge_branch` only requires the main checkout to be clean. If the agent left uncommitted changes, only
+  the commits are merged, and the notice says «orion/x-1 fusionada en main» («orion/x-1 merged into main»).
+  With zero commits, the merge is a no-op («Already up to date») and the notice still says «fusionada».
+  The «Ver cambios» («View changes») window shows the yellow notice (`review.rs:104`), but the sidebar menu
+  (`sidebar.rs:649`) merges without opening it.
+- Fix: in `merge_tab`, if `is_dirty(worktree)` or `branch_summary.commits` is empty, do not merge and say
+  so («el agente tiene cambios sin commitear» — "the agent has uncommitted changes" / «no hay commits que
+  fusionar» — "there are no commits to merge").
 
-#### H5. «Descartar» del orquestador falla si el worktree tiene cambios, y puede marcar error después de haber borrado — media **(archivo en otra tarea)**
-- **Arreglado en v1.0.0**: «Descartar» usa `agents::discard_worktree`, que ahora trata la carpeta o la rama que ya no están como descartadas.
+#### H5. The orchestrator's «Descartar» («Discard») fails if the worktree has changes, and can report an error after having deleted — medium **(file in another task)**
+- **Fixed in v1.0.0**: «Descartar» uses `agents::discard_worktree`, which now treats a folder or branch that is already gone as discarded.
 - `src/app/orchestrate.rs:1428-1462`.
-- Usa `remove_worktree` (sin `--force`): con cambios sin commitear falla, aunque el botón dice
-  «Descartar» y el de la pestaña (`discard_tab` → `discard_worktree`, `agents.rs:849`) sí fuerza.
-  Además, `remove_worktree` ya borra la rama si está integrada; el `branch -D` que sigue falla
-  («branch not found»), el `match` cae en `Err`, avisa «No pude descartar» y la subtarea no pasa a
-  `Blocked`, aunque el worktree y la rama ya no están.
-- Arreglo: usar `agents::discard_worktree` (el mismo que la pestaña) y tratar «la rama ya no
-  existe» como éxito.
+- It uses `remove_worktree` (without `--force`): with uncommitted changes it fails, even though the button
+  says «Descartar» and the tab's button (`discard_tab` → `discard_worktree`, `agents.rs:849`) does force it.
+  In addition, `remove_worktree` already deletes the branch if it is integrated; the `branch -D` that follows
+  fails («branch not found»), the `match` falls into `Err`, it warns «No pude descartar» («I couldn't discard»)
+  and the subtask does not move to `Blocked`, even though the worktree and the branch are already gone.
+- Fix: use `agents::discard_worktree` (the same one the tab uses) and treat «the branch no longer exists» as
+  success.
 
-#### H6. Dos `git worktree add` en paralelo pueden elegir el mismo nombre — baja
-- `src/agents.rs:451-470` (`create_worktree`), llamado desde hilos en `app.rs:964` y
-  `orchestrator.rs:988`.
-- Busca el primer `slug-N` libre y después crea: entre las dos cosas no hay lock. El orquestador
-  serializa los suyos por proyecto (`orchestrate.rs:1226`), pero `launch_agent` no. Abrir dos veces
-  seguidas un perfil con `worktree = true`, o un perfil `[[agent]]` con el mismo nombre que un
-  proveedor (`project.rs:581` lanza los dos), hace que el segundo falle con «already exists».
-- Arreglo: si `git worktree add` falla porque la rama o la carpeta ya existen, seguir con el
-  siguiente `n` en vez de devolver el error.
+#### H6. Two `git worktree add` at the same time can pick the same name — low
+- `src/agents.rs:451-470` (`create_worktree`), called from threads in `app.rs:964` and `orchestrator.rs:988`.
+- It looks for the first free `slug-N` and then creates it: there is no lock between the two steps. The
+  orchestrator serializes its own per project (`orchestrate.rs:1226`), but `launch_agent` does not. Opening
+  a profile with `worktree = true` twice in a row, or a `[[agent]]` profile with the same name as a provider
+  (`project.rs:581` launches both), makes the second one fail with «already exists».
+- Fix: if `git worktree add` fails because the branch or the folder already exists, continue with the next `n`
+  instead of returning the error.
 
-#### H7. `Pop` de la barra del Grafo saca siempre `stash@{0}`, sin comprobar cuál es — media
+#### H7. The Graph bar's `Pop` always takes `stash@{0}`, without checking which one it is — medium
 - `src/app/graph_actions.rs:771`.
-- La pila de stashes es una sola para todos los worktrees (lo dice `git_ops.rs:444`), y el menú
-  contextual del stash ya usa `stash_check` (`graph_actions.rs:1477`). El botón de la barra no: si
-  un agente hizo `stash push` en su worktree entre que se pintó la barra y el clic, se aplica y se
-  borra su stash en el repo principal.
-- Arreglo: guardar el hash de `stash@{0}` con el que se pintó la barra y pasar por
-  `stash_check(repo, 0, &hash)` antes del pop, como en el menú.
+- The stash stack is a single one shared by all worktrees (`git_ops.rs:444` says so), and the stash context
+  menu already uses `stash_check` (`graph_actions.rs:1477`). The bar's button does not: if an agent ran
+  `stash push` in its worktree between the moment the bar was painted and the click, its stash is applied
+  and deleted in the main repo.
+- Fix: store the hash of `stash@{0}` that the bar was painted with and go through `stash_check(repo, 0, &hash)`
+  before the pop, as the menu does.
 
-#### H8. Cerrar Orion (o una pestaña) con agentes trabajando no pide confirmación — media
-- **Arreglado en v1.0.0**: con un agente en `Starting`/`Running`, cerrar Orion (`CancelClose`) o la pestaña abre «Hay agentes trabajando» con «Cerrar igual».
-- No hay manejo de `close_requested` en `src/app.rs` (solo `settings.rs:288` lo mira, para la
-  ventana de configuración); `on_exit` (`app.rs:2365`) solo guarda el tamaño.
-- Cmd/Ctrl+Q o la X de la ventana matan todas las shells: los agentes cortan a mitad de un cambio,
-  sin commit. En el orquestador, sus subtareas quedan `Closed` al volver a abrir. Lo mismo con
-  `CloseTab` de una pestaña con `AgentStatus::Running`.
-- Arreglo: si alguna pestaña tiene `agent_status() == Some(Running)`, cancelar el cierre
-  (`ViewportCommand::CancelClose`) y mostrar un aviso con «Cerrar igual».
+#### H8. Closing Orion (or a tab) with agents working does not ask for confirmation — medium
+- **Fixed in v1.0.0**: with an agent in `Starting`/`Running`, closing Orion (`CancelClose`) or the tab opens «Hay agentes trabajando» («There are agents working») with «Cerrar igual» («Close anyway»).
+- There is no handling of `close_requested` in `src/app.rs` (only `settings.rs:288` looks at it, for the settings window); `on_exit` (`app.rs:2365`) only saves the size.
+- Cmd/Ctrl+Q or the window's X kills all the shells: the agents are cut off in the middle of a change, without a commit. In the orchestrator, their subtasks are left `Closed` when reopening. The same happens with `CloseTab` on a tab with `AgentStatus::Running`.
+- Fix: if any tab has `agent_status() == Some(Running)`, cancel the close (`ViewportCommand::CancelClose`) and show a warning with «Cerrar igual».
 
-#### H9. Guardar desde la UI borra los comentarios de `config.toml` — media
-- `src/config.rs:44` (`ponytail` vigente), disparado por `Action::FontSize` (`app.rs:1723`),
-  `Action::Theme`, `Action::Backdrop` y cualquier cambio en Configuración.
-- El `ponytail` lo tiene asumido, pero el disparador es demasiado fácil: un Ctrl+= reescribe el
-  archivo entero y borra los comentarios que el usuario dejó en sus `[[agent]]`/`[[executor]]`.
-- Arreglo: `toml_edit` (ya lo sugiere el `ponytail`; es dependencia nueva, hay que preguntar) o,
-  sin dependencia, no guardar el tamaño de fuente de Ctrl+=/− en `config.toml` y dejarlo en
-  `window.json`.
+#### H9. Saving from the UI erases the comments in `config.toml` — medium
+- `src/config.rs:44` (the `ponytail` in force), triggered by `Action::FontSize` (`app.rs:1723`), `Action::Theme`, `Action::Backdrop` and any change in Settings.
+- The `ponytail` assumes it, but the trigger is too easy: Ctrl+= rewrites the whole file and deletes the comments the user left in their `[[agent]]`/`[[executor]]` sections.
+- Fix: `toml_edit` (the `ponytail` already suggests it; it is a new dependency, so ask first) or, without a dependency, do not save the font size from Ctrl+=/− in `config.toml` and leave it in `window.json`.
 
-### Trabajo pesado en el hilo de la ventana
+### Heavy work on the window thread
 
-Los `ponytail` dicen «git tarda poco», pero estos casos corren procesos que pueden tardar
-segundos y congelan la ventana:
+The `ponytail` comments say «git tarda poco» («git is quick»), but these cases run processes that can take
+seconds and freeze the window:
 
-#### H10. «Fusionar» corre `git merge` en el hilo de la ventana — media
+#### H10. «Fusionar» («Merge») runs `git merge` on the window thread — medium
 - `src/app.rs:1380` (`merge_tab`), `src/agents.rs:688`.
-- Un merge corre hooks (`post-merge`, LFS) y, con ramas grandes, tarda. El `ponytail` de
-  `agents.rs:687` no se sostiene para este caso: el orquestador ya manda `integrate` a un hilo
-  (`orchestrate.rs:386`) justo por eso.
-- Arreglo: mismo patrón que `integrate_plan`, con un `Receiver<String>` y el aviso al llegar.
+- A merge runs hooks (`post-merge`, LFS) and, with large branches, it takes time. The `ponytail` at
+  `agents.rs:687` does not hold for this case: the orchestrator already sends `integrate` to a thread
+  (`orchestrate.rs:386`) precisely for this reason.
+- Fix: same pattern as `integrate_plan`, with a `Receiver<String>` and the notice when it arrives.
 
-#### H11. «Descartar rama» corre `git worktree remove --force` en el hilo de la ventana — media
+#### H11. «Descartar rama» («Discard branch») runs `git worktree remove --force` on the window thread — medium
 - `src/app.rs:1402-1429` (`discard_tab`), `src/agents.rs:849`.
-- Borrar un worktree con `node_modules` o `target/` son miles de archivos. Además, antes llama a
-  `close_tab`/`remove_tab`, que esperan hasta 1 s por panel (eso lo arregla la otra tarea).
-- Arreglo: matar las shells en el hilo de la ventana y mandar `discard_worktree` a un hilo.
+- Deleting a worktree with `node_modules` or `target/` means thousands of files. In addition, it first calls
+  `close_tab`/`remove_tab`, which wait up to 1 s per pane (the other task fixes that).
+- Fix: kill the shells on the window thread and send `discard_worktree` to a thread.
 
-#### H12. «Ver cambios» arma el resumen de la rama en el hilo de la ventana — media
+#### H12. «Ver cambios» («View changes») builds the branch summary on the window thread — medium
 - `src/app/review.rs:24` (`ponytail`), `src/agents.rs:670`.
-- El doc de `branch_summary` dice «Es lento con ramas grandes: el orquestador lo llama desde un
-  hilo», y el `ponytail` de `review.rs` dice lo contrario. `git diff --stat` de una rama grande no
-  tarda poco. Además, el resumen no se refresca: si el agente hace commit con la ventana abierta,
-  se fusiona algo distinto de lo que se ve.
-- Arreglo: abrir la ventana con «Cargando…» y llenar el resumen desde un hilo; volver a leerlo al
-  apretar «Fusionar».
+- The doc of `branch_summary` says «Es lento con ramas grandes: el orquestador lo llama desde un hilo» («It is
+  slow with large branches: the orchestrator calls it from a thread»), and the `ponytail` in `review.rs` says the
+  opposite. `git diff --stat` on a large branch does not take little time. In addition, the summary is not
+  refreshed: if the agent commits while the window is open, what gets merged is different from what is shown.
+- Fix: open the window with «Cargando…» («Loading…») and fill the summary from a thread; read it again when «Fusionar» is pressed.
 
-#### H13. Otros git/IO cortos en el hilo de la ventana — baja
-- `src/app/project.rs:96` (`set_dir`): `rev-parse` + `branch --show-current` + `read_dir` de la
-  carpeta madre, en cada carpeta elegida o escrita (`project.rs:326`).
-- `src/app/sidebar.rs:647`: `current_branch` en cada frame mientras el menú está abierto (el
-  `ponytail` lo dice y se sostiene).
-- `src/app.rs:1247` → `project_map::update` lee el repo entero (`project_map.rs:81`, `ponytail`
-  vigente).
-- `src/app/orchestrate.rs:1389` (`check_agent`): un `has_commits` por agente que termina.
-- `src/app/orchestrate/view.rs:1292`: lee `.orion/instructions.md` en cada frame (`ponytail`
-  vigente; es chico).
-- `src/app/orchestrate/cleanup.rs:3` **(archivo en otra tarea)**: git y borrado de carpetas en el
-  hilo de la ventana.
-- Arreglo: ninguno urgente; si se mueven H10–H12 a hilos, `cleanup` debería seguir el mismo
-  camino.
+#### H13. Other short git/IO calls on the window thread — low
+- `src/app/project.rs:96` (`set_dir`): `rev-parse` + `branch --show-current` + `read_dir` of the parent folder, on every folder picked or typed (`project.rs:326`).
+- `src/app/sidebar.rs:647`: `current_branch` on every frame while the menu is open (the `ponytail` says so, and it holds).
+- `src/app.rs:1247` → `project_map::update` reads the whole repo (`project_map.rs:81`, `ponytail` in force).
+- `src/app/orchestrate.rs:1389` (`check_agent`): a `has_commits` for each agent that finishes.
+- `src/app/orchestrate/view.rs:1292`: reads `.orion/instructions.md` on every frame (`ponytail` in force; it is small).
+- `src/app/orchestrate/cleanup.rs:3` **(file in another task)**: git and folder deletion on the window thread.
+- Fix: none urgent; if H10–H12 are moved to threads, `cleanup` should follow the same path.
 
-### Errores tragados o mal informados
+### Swallowed or misreported errors
 
-#### H14. Cancelar la planificación en Windows deja corriendo el CLI — media
+#### H14. Cancelling the planning on Windows leaves the CLI running — medium
 - `src/orchestrator.rs:457-462` (`cancel`).
-- `claude`/`gemini`/`codex` son shims `.cmd` en Windows: `child.kill()` mata `cmd.exe` y el
-  `node` que lanzó sigue vivo, gastando uso. Además, el hilo de `plan` queda bloqueado en
-  `out.read_to_string` (línea 517) hasta que ese `node` termina, porque tiene el pipe abierto. Ya
-  existe `kill_tree` (línea 1114) con `taskkill /T`, que usa la comprobación del proyecto.
-- Arreglo: `cancel` con `kill_tree`. Se suma al `ponytail` de `orchestrate.rs:1084` (cancelar
-  justo antes de que arranque deja el proceso corriendo).
+- `claude`/`gemini`/`codex` are `.cmd` shims on Windows: `child.kill()` kills `cmd.exe`, and the `node` it launched stays alive, using up usage. In addition, the `plan` thread stays blocked in `out.read_to_string` (line 517) until that `node` finishes, because it keeps the pipe open. `kill_tree` already exists (line 1114) with `taskkill /T`, and the project check uses it.
+- Fix: `cancel` with `kill_tree`. It adds to the `ponytail` at `orchestrate.rs:1084` (cancelling right before it starts leaves the process running).
 
-#### H15. Si falla escribir el prompt al planificador, el proceso queda huérfano — baja
+#### H15. If writing the prompt to the planner fails, the process is left orphaned — low
 - `src/orchestrator.rs:501-505`.
-- El `?` de `write_all` sale antes de guardar `child` en `planner`: nadie lo mata ni lo espera.
-- Arreglo: guardar `child` en `planner` antes de escribir, o `kill`+`wait` en ese error.
+- The `?` on `write_all` exits before `child` is saved in `planner`: nobody kills or waits for it.
+- Fix: save `child` in `planner` before writing, or `kill`+`wait` on that error.
 
-#### H16. `.orion/.gitignore` puede no escribirse y nadie se entera — baja
+#### H16. `.orion/.gitignore` may not be written and nobody finds out — low
 - `src/agents.rs:446`.
-- Si falla (permisos, disco), los worktrees aparecen como archivos sin seguimiento en el
-  `git status` del repo principal, y `merge_branch` (`agents.rs:689`) se niega a fusionar porque
-  el checkout «tiene cambios sin guardar».
-- Arreglo: devolver el error de `create_worktree` (sin ese archivo, el resto del flujo se rompe).
+- If it fails (permissions, disk), the worktrees appear as untracked files in the main repo's `git status`, and `merge_branch` (`agents.rs:689`) refuses to merge because the checkout «tiene cambios sin guardar» («has unsaved changes»).
+- Fix: return the error from `create_worktree` (without that file, the rest of the flow breaks).
 
-#### H17. Al cerrar una pestaña de worktree con el repo en HEAD suelto, el aviso es falso — baja **(archivo en otra tarea)**
+#### H17. When closing a worktree tab with the repo on a loose HEAD, the notice is false — low **(file in another task)**
 - `src/app.rs:1274-1286` (`close_tab`).
-- `branch_summary` llama a `current_branch(repo)`, que falla con HEAD suelto (un rebase a medias,
-  un checkout de un commit). El `match` cae en `_` y avisa «El worktree tiene trabajo», aunque esté
-  vacío, y el worktree queda.
-- Arreglo: distinguir el `Err` (avisar el error real) del caso con trabajo.
+- `branch_summary` calls `current_branch(repo)`, which fails with a loose HEAD (a rebase in progress, a checkout of a commit). The `match` falls into `_` and warns «El worktree tiene trabajo» («The worktree has work»), even if it is empty, and the worktree stays.
+- Fix: distinguish the `Err` (show the real error) from the case with work.
 
-#### H18. Lanzar varios agentes desde «Nuevo proyecto»: un fallo a mitad duplica los que ya arrancaron — media
-- `src/app.rs:2723-2726` y `src/app.rs:1143-1173` (`launch_project`).
-- El bucle sigue después de un fallo. El primero que sale bien pone `project.open = false`, el que
-  falla vuelve a poner `project.error`, y la ventana queda cerrada con un error que no se ve. Si el
-  primero falla y el segundo sale bien, la ventana se cierra igual. Si se reabre y se aprieta
-  «Abrir» otra vez, los que ya arrancaron se lanzan de nuevo.
-- Arreglo: juntar los resultados, cerrar solo si salieron todos, y en el error decir cuáles
-  fallaron y desmarcar los que ya abrieron.
+#### H18. Launching several agents from «Nuevo proyecto» («New project»): a failure in the middle duplicates the ones that already started — medium
+- `src/app.rs:2723-2726` and `src/app.rs:1143-1173` (`launch_project`).
+- The loop continues after a failure. The first one that succeeds sets `project.open = false`, the one that fails sets `project.error` again, and the window is closed with an error that is not visible. If the first fails and the second succeeds, the window closes anyway. If it is reopened and «Abrir» is pressed again, the ones that already started are launched again.
+- Fix: collect the results, close only if all of them succeeded, and on error say which ones failed and unmark the ones that already opened.
 
-#### H19. Con varios agentes se puede apagar el worktree y quedan todos en el mismo checkout — media
-- `src/app/project.rs:575-577` y `project_blocker` (`project.rs:397`).
-- `refresh_worktree` lo prende con más de un agente, pero el interruptor lo deja apagar y nada lo
-  bloquea: dos agentes editando la misma carpeta y la misma rama.
-- Arreglo: en `project_blocker`, `picked.len() > 1 && !worktree` → «Con varios agentes, cada uno
-  necesita su rama».
+#### H19. With several agents you can turn off the worktree and they all end up in the same checkout — medium
+- `src/app/project.rs:575-577` and `project_blocker` (`project.rs:397`).
+- `refresh_worktree` turns it on with more than one agent, but the switch lets it be turned off and nothing blocks it: two agents edit the same folder and the same branch.
+- Fix: in `project_blocker`, `picked.len() > 1 && !worktree` → «Con varios agentes, cada uno necesita su rama» («With several agents, each one needs its own branch»).
 
-### Funciones a medias o faltantes
+### Partial or missing features
 
-#### H20. Un proyecto guardado recuerda un solo agente — media
+#### H20. A saved project remembers only one agent — medium
 - `src/app/project.rs:28` (`Saved::upsert`).
-- `retain(|s| s.dir != saved.dir)`: al abrir un proyecto con Claude + Codex, el guardado queda con
-  el último que se lanzó. Reabrirlo desde la barra lateral abre solo ese. Además compara
-  `PathBuf` crudo: `C:\repo` y `c:\repo\` cuentan como dos proyectos en Windows.
-- Arreglo: `agents: Vec<String>` en `Saved` (leyendo también el `agent` viejo) y comparar con
-  `same_path_key`.
+- `retain(|s| s.dir != saved.dir)`: when opening a project with Claude + Codex, the saved entry keeps only the last one launched. Reopening it from the sidebar opens only that one. It also compares the raw `PathBuf`: `C:\repo` and `c:\repo\` count as two projects on Windows.
+- Fix: `agents: Vec<String>` in `Saved` (also reading the old `agent` field) and compare with `same_path_key`.
 
-#### H21. En Linux no hay actualizador aunque la release publica Linux — media
-- `src/update.rs:71-75` y `asset_name` (`update.rs:115`); `.github/workflows/release.yml:76`
-  arma `orion-<v>-linux-x64.tar.gz` (`scripts/package-linux.sh`).
-- «Buscar actualizaciones» en Linux contesta «en este sistema no se actualiza solo». La cabecera
-  de `update.rs` habla solo de Windows y macOS.
-- Arreglo: el asset `linux-x64.tar.gz`, `sha256sum` y `tar -xzf`, y reemplazar el binario igual
-  que en Windows (en Linux se puede renombrar un ejecutable en uso).
+#### H21. On Linux there is no updater even though the release publishes Linux — medium
+- `src/update.rs:71-75` and `asset_name` (`update.rs:115`); `.github/workflows/release.yml:76` builds `orion-<v>-linux-x64.tar.gz` (`scripts/package-linux.sh`).
+- «Buscar actualizaciones» («Check for updates») on Linux answers «en este sistema no se actualiza solo» («on this system it does not update itself»). The header of `update.rs` only talks about Windows and macOS.
+- Fix: the `linux-x64.tar.gz` asset, `sha256sum` and `tar -xzf`, and replace the binary the same way as on Windows (on Linux a running executable can be renamed).
 
-#### H22. En Linux con bash o fish, Orion no sabe cuándo termina un agente — media
-- `src/pty.rs:61-64` y `SHELLS` (`pty.rs:71-100`); `src/app/orchestrate.rs:1470`.
-- La integración (bloques, OSC 133) existe para PowerShell y zsh. En una distro sin zsh, la
-  primera shell instalada es bash: no hay bloques, `AgentWatch` nunca ve `Done` y las subtareas
-  del orquestador no pasan solas a revisión; hay que «Marcar terminada» cada una.
-- Arreglo: un `shell_integration.bash` (con `PROMPT_COMMAND` + `PS0`, o `bash-preexec`) cargado
-  con `--rcfile`, como el ZDOTDIR de zsh. Mientras tanto, decirlo en la UI cuando la shell no
-  tiene integración.
+#### H22. On Linux with bash or fish, Orion does not know when an agent finishes — medium
+- `src/pty.rs:61-64` and `SHELLS` (`pty.rs:71-100`); `src/app/orchestrate.rs:1470`.
+- The integration (blocks, OSC 133) exists for PowerShell and zsh. On a distro without zsh, the first shell installed is bash: there are no blocks, `AgentWatch` never sees `Done`, and the orchestrator's subtasks do not move to review on their own; each one has to be «Marcada terminada» («Marked as finished») by hand.
+- Fix: a `shell_integration.bash` (with `PROMPT_COMMAND` + `PS0`, or `bash-preexec`) loaded with `--rcfile`, like the ZDOTDIR for zsh. Meanwhile, say so in the UI when the shell has no integration.
 
-#### H23. Los mensajes de error del backend no se traducen — media
-- `src/agents.rs:652` («el repo no está en ninguna rama (HEAD suelto)»), `agents.rs:691`,
-  `agents.rs:708`, `agents.rs:443`; `src/config.rs:884-913` (todos los errores de
-  `parse_settings`); `src/orchestrator.rs:530` («cancelado») y los de `run_check_for`
-  (`orchestrator.rs:1092`).
-- Llegan a la UI dentro de un `tf` traducido: en inglés se ve «Not merged: el repo principal tiene
-  cambios sin guardar: guárdalos antes de fusionar». `update.rs` y `git_ops.rs` ya usan `t` en sus
-  errores; `agents.rs`, `config.rs` y `orchestrator.rs` no.
-- Arreglo: pasar por `t`/`tf` los `Err` que terminan en la UI (en `src/i18n/agents.rs` y
-  `settings.rs`), empezando por `merge_branch`, `integrate`, `current_branch` y `parse_settings`.
+#### H23. Backend error messages are not translated — medium
+- `src/agents.rs:652` («el repo no está en ninguna rama (HEAD suelto)» — "the repo is not on any branch (loose HEAD)"), `agents.rs:691`, `agents.rs:708`, `agents.rs:443`; `src/config.rs:884-913` (all the errors of `parse_settings`); `src/orchestrator.rs:530` («cancelado» — "cancelled") and those of `run_check_for` (`orchestrator.rs:1092`).
+- They reach the UI inside a translated `tf`: in English you see «Not merged: el repo principal tiene cambios sin guardar: guárdalos antes de fusionar» («Not merged: the main repo has unsaved changes: save them before merging»). `update.rs` and `git_ops.rs` already use `t` for their errors; `agents.rs`, `config.rs` and `orchestrator.rs` do not.
+- Fix: pass through `t`/`tf` the `Err`s that end up in the UI (in `src/i18n/agents.rs` and `settings.rs`), starting with `merge_branch`, `integrate`, `current_branch` and `parse_settings`.
 
-Lo demás de i18n está bien: un script que compara cada literal de `t(`/`tf(`/`tr(` con las tablas
-de `src/i18n/` encontró las 889 claves traducidas. El único texto de UI fuera de `t` es
-`ui.button("Hoy")` en `usage_panel.rs:752`, y está dentro de un test. Hay 75 claves en las tablas
-que no aparecen como literal en el código; varias se usan por constante (`t(FULL_VIEW)`,
-`t(provider.about)`), así que no son necesariamente claves muertas. Falta un test que falle si una
-clave nueva no tiene traducción: hoy cae en silencio al español.
+The rest of i18n is fine: a script that compares each literal of `t(`/`tf(`/`tr(` with the tables in `src/i18n/` found the 889 keys translated. The only UI text outside `t` is `ui.button("Hoy")` in `usage_panel.rs:752`, and it is inside a test. There are 75 keys in the tables that do not appear as a literal in the code; several are used through a constant (`t(FULL_VIEW)`, `t(provider.about)`), so they are not necessarily dead keys. A test that fails when a new key has no translation is missing: today it silently falls back to Spanish.
 
-#### H24. Pestañas y splits no se recuerdan al reabrir — baja
-- `src/app.rs:741` (`Orion::new`) arranca siempre con una pestaña; solo se guardan proyectos
-  (`projects.json`), planes (`orchestrate.json`) y el tamaño (`window.json`).
-- Un usuario que cierra con 6 pestañas de agentes en sus worktrees vuelve a una sola terminal; los
-  worktrees quedan huérfanos hasta «Limpiar worktrees».
-- Arreglo: guardar al salir `(cwd, repo, worktree, agent)` de cada pestaña y ofrecer «Reabrir las
-  pestañas de la última vez» en el inicio, sin relanzar los agentes solos.
+#### H24. Tabs and splits are not remembered when reopening — low
+- `src/app.rs:741` (`Orion::new`) always starts with one tab; only projects (`projects.json`), plans (`orchestrate.json`) and the size (`window.json`) are saved.
+- A user who closes with 6 agent tabs in their worktrees comes back to a single terminal; the worktrees are left orphaned until «Limpiar worktrees».
+- Fix: on exit, save `(cwd, repo, worktree, agent)` for each tab and offer «Reabrir las pestañas de la última vez» («Reopen the tabs from last time») on the home screen, without relaunching the agents on their own.
 
-### Diferencias entre sistemas
+### Differences between systems
 
-#### H25. `same_path_key` pasa a minúsculas también en macOS y Linux — baja
+#### H25. `same_path_key` also lowercases on macOS and Linux — low
 - `src/app.rs:727`.
-- En Linux (y en volúmenes APFS case-sensitive) `~/Repo` y `~/repo` son carpetas distintas, y
-  esta función las iguala: `close_tab` y `discard_tab` creerían que un worktree está compartido o
-  cerrarían pestañas de otro.
-- Arreglo: `to_lowercase` solo con `cfg!(windows)` (en macOS por defecto también es
-  case-insensitive; ahí se puede dejar como está).
+- On Linux (and on case-sensitive APFS volumes) `~/Repo` and `~/repo` are different folders, and this function makes them equal: `close_tab` and `discard_tab` would think a worktree is shared, or would close tabs of another one.
+- Fix: `to_lowercase` only with `cfg!(windows)` (on macOS by default it is also case-insensitive, so there it can stay as it is).
 
-#### H26. `write_atomic` usa un temporal con nombre fijo — baja
+#### H26. `write_atomic` uses a temporary file with a fixed name — low
 - `src/config.rs:289-291`.
-- Dos Orion abiertos que guardan `projects.json` a la vez escriben el mismo `projects.json.tmp`;
-  uno puede renombrar el temporal a medio escribir del otro.
-- Arreglo: sumar el pid al nombre del temporal (`.{pid}.tmp`).
+- Two open Orion instances that save `projects.json` at the same time write the same `projects.json.tmp`; one can rename the other's temporary file while it is half written.
+- Fix: add the pid to the temporary file name (`.{pid}.tmp`).
 
-### Menores
+### Minor
 
-- **H27. Sugerencia del asistente con índice viejo tras `cls`** — baja. `src/app/assist.rs:105`
-  guarda `Assist::Failed(index)`; `blocks.rs:347` vacía la lista con `cls` sin resetear `assist`.
-  Con comandos nuevos, `get(index)` (`assist.rs:138`) apunta a otro bloque y se pregunta por el
-  comando equivocado. Arreglo: poner `assist = Idle` cuando `after_output` vacía la lista.
-- **H28. `integrate` deja el checkout principal en `feat/…` aunque falle a mitad** — baja.
-  `src/agents.rs:719`. Es lo documentado, pero la terminal del repo cambia de rama sin aviso
-  mientras el usuario trabaja ahí. Arreglo: en el error, decir en qué rama quedó y cómo volver
-  (`git checkout <la de antes>`).
+- **H27. Assistant suggestion with a stale index after `cls`** — low. `src/app/assist.rs:105` stores `Assist::Failed(index)`; `blocks.rs:347` empties the list with `cls` without resetting `assist`. With new commands, `get(index)` (`assist.rs:138`) points to another block and asks about the wrong command. Fix: set `assist = Idle` when `after_output` empties the list.
+- **H28. `integrate` leaves the main checkout on `feat/…` even if it fails halfway** — low. `src/agents.rs:719`. It is the documented behavior, but the repo's terminal changes branch without warning while the user is working there. Fix: on error, say which branch it was left on and how to go back (`git checkout <la de antes>` — "the previous one").
 
-## 3. Los `ponytail:` que ya no se sostienen
+## 3. The `ponytail:` notes that no longer hold
 
-Hay 61 en `src/`. Estos están desactualizados o se contradicen con el código:
+There are 61 in `src/`. These are out of date or contradict the code:
 
-| Dónde | Qué dice | Qué pasa hoy |
+| Where | What it says | What happens today |
 |---|---|---|
-| `src/agents.rs:432` | `create_worktree` «corre en el hilo de la ventana» | Ya no: se llama solo desde hilos (`app.rs:964`, `orchestrate.rs:1245`). Hay que borrarlo y anotar en su lugar la carrera de H6. |
-| `src/pty.rs:61` | «solo PowerShell; cmd y WSL andan … sin bloques» | zsh también tiene integración (`zsh: bool`, `shell_integration.zsh`). Lo que falta es bash y fish (H22). |
-| `src/app/graph.rs:172` | «el contrato solo trae el nombre», por eso `is_remote` mira `origin/`/`upstream/` | `git_graph` ya lee `refs/remotes` (`git_graph.rs:280-303`, `Refs::remote`). Con otro nombre de remoto (`fork/`, `gitlab/`) los chips salen como ramas locales, y eso se puede resolver con datos que ya están cargados. |
-| `src/usage.rs:13` | «cada refresco vuelve a leer enteros los archivos» | Para Claude Code ya no: `ClaudeCache` (`usage.rs:587`) lee solo lo nuevo. Sigue siendo cierto para Codex (`usage.rs:714-717`). |
-| `src/app/review.rs:24` | «en el hilo de la ventana (git tarda poco)» | Lo contradice el doc de `branch_summary` (`agents.rs:669`: «Es lento con ramas grandes»). Ver H12. |
-| `src/agents.rs:687` | `merge_branch` «corre en el hilo de la ventana (git tarda poco)» | Desde `integrate` corre en un hilo; desde `merge_tab`, en la ventana y no siempre tarda poco (H10). |
-| `src/agents.rs:848` | `discard_worktree` «git tarda poco» | `worktree remove --force` sobre un `node_modules` tarda segundos (H11). |
-| `src/app/orchestrate.rs:370` **(archivo en otra tarea)** | «el plan no guarda un nombre» | En memoria está `o.task` (la tarea escrita); lo que no se persiste es eso en `Stored`. Se podría usar `task` para el nombre de `feat/…` y guardarlo. |
+| `src/agents.rs:432` | `create_worktree` «corre en el hilo de la ventana» («runs on the window thread») | No longer: it is only called from threads (`app.rs:964`, `orchestrate.rs:1245`). It should be deleted and the race of H6 noted in its place. |
+| `src/pty.rs:61` | «solo PowerShell; cmd y WSL andan … sin bloques» («only PowerShell; cmd and WSL work … without blocks») | zsh also has integration (`zsh: bool`, `shell_integration.zsh`). What is missing is bash and fish (H22). |
+| `src/app/graph.rs:172` | «el contrato solo trae el nombre», so `is_remote` looks at `origin/`/`upstream/` («the contract only carries the name») | `git_graph` already reads `refs/remotes` (`git_graph.rs:280-303`, `Refs::remote`). With another remote name (`fork/`, `gitlab/`) the chips show up as local branches, and that can be fixed with data that is already loaded. |
+| `src/usage.rs:13` | «cada refresco vuelve a leer enteros los archivos» («each refresh reads the files in full again») | For Claude Code it no longer does: `ClaudeCache` (`usage.rs:587`) reads only what is new. It is still true for Codex (`usage.rs:714-717`). |
+| `src/app/review.rs:24` | «en el hilo de la ventana (git tarda poco)» («on the window thread (git is quick)») | Contradicted by the doc of `branch_summary` (`agents.rs:669`: «Es lento con ramas grandes» — "It is slow with large branches"). See H12. |
+| `src/agents.rs:687` | `merge_branch` «corre en el hilo de la ventana (git tarda poco)» | From `integrate` it runs on a thread; from `merge_tab`, on the window, and it does not always take little time (H10). |
+| `src/agents.rs:848` | `discard_worktree` «git tarda poco» («git is quick») | `worktree remove --force` on a `node_modules` takes seconds (H11). |
+| `src/app/orchestrate.rs:370` **(file in another task)** | «el plan no guarda un nombre» («the plan does not store a name») | In memory there is `o.task` (the task that was written); what is not persisted is that in `Stored`. It could be used for the name of `feat/…` and stored. |
 
-Los demás se sostienen. Algunos que conviene revisar pronto porque el límite ya se nota:
-`config.rs:44` (comentarios perdidos, H9), `app/graph_actions.rs:1428` (H3) y
-`orchestrate.rs:1084` (H14).
+The others hold. Some to review soon because the limit already shows: `config.rs:44` (lost comments, H9),
+`app/graph_actions.rs:1428` (H3) and `orchestrate.rs:1084` (H14).
 
-## 4. Lista priorizada de mejoras y gaps
+## 4. Prioritized list of improvements and gaps
 
-1. **H1 + H3**: que el Grafo no borre worktrees con pestaña abierta ni ramas de un plan en curso.
-   Es la única forma de perder trabajo con dos clics.
-2. **H8**: confirmar antes de cerrar Orion o una pestaña con un agente corriendo.
-3. **H2**: «Limpiar worktrees» no debe correr mientras se crea un worktree.
-4. **H4**: no decir «fusionada» si quedaron cambios sin commitear o no había commits.
-5. **H14**: cancelar la planificación con `kill_tree` (en Windows hoy no corta nada).
-6. **H5** (otra tarea): «Descartar» del orquestador con `discard_worktree`.
-7. **H7**: `stash_check` también en el botón Pop.
-8. **H10–H12**: fusionar, descartar y «Ver cambios» en un hilo, como ya hacen `integrate` y la
-   pestaña Grafo.
-9. **H18 + H19**: el lanzamiento de varios agentes desde «Nuevo proyecto» (fallos parciales,
-   worktree obligatorio).
-10. **H23**: traducir los errores de `agents.rs`, `config.rs` y `orchestrator.rs`, y sumar un test
-    que falle si una clave de `t` no está en ninguna tabla.
-11. **H22**: integración para bash (Linux) para que el orquestador funcione sin «Marcar terminada».
-12. **H21**: actualizador en Linux.
-13. **H20**: proyectos guardados con varios agentes.
-14. **H9**: no reescribir `config.toml` por un Ctrl+=.
-15. **H24**: reabrir las pestañas de la última vez.
-16. Actualizar los `ponytail` de la sección 3.
-17. Lo de severidad baja: H6, H13, H15, H16, H17, H25–H28.
+1. **H1 + H3**: the Graph should not delete worktrees with an open tab or branches of a plan in progress.
+   It is the only way to lose work with two clicks.
+2. **H8**: ask for confirmation before closing Orion or a tab with an agent running.
+3. **H2**: «Limpiar worktrees» must not run while a worktree is being created.
+4. **H4**: do not say «fusionada» (merged) if uncommitted changes were left or there were no commits.
+5. **H14**: cancel the planning with `kill_tree` (on Windows today it stops nothing).
+6. **H5** (other task): the orchestrator's «Descartar» with `discard_worktree`.
+7. **H7**: `stash_check` also on the Pop button.
+8. **H10–H12**: merge, discard and «Ver cambios» on a thread, as `integrate` and the Graph tab already do.
+9. **H18 + H19**: launching several agents from «Nuevo proyecto» (partial failures, mandatory worktree).
+10. **H23**: translate the errors of `agents.rs`, `config.rs` and `orchestrator.rs`, and add a test that fails if a `t` key is not in any table.
+11. **H22**: bash integration (Linux) so the orchestrator works without «Marcar terminada».
+12. **H21**: updater on Linux.
+13. **H20**: saved projects with several agents.
+14. **H9**: do not rewrite `config.toml` because of a Ctrl+=.
+15. **H24**: reopen the tabs from last time.
+16. Update the `ponytail` notes in section 3.
+17. The low-severity items: H6, H13, H15, H16, H17, H25–H28.
