@@ -1,3 +1,3 @@
 # CLAUDE.md
 
-Ver [AGENTS.md](AGENTS.md): es el mismo mapa del proyecto para todos los agentes.
+See [AGENTS.md](AGENTS.md): the same project map for every agent.
