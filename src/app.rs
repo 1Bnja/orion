@@ -1920,9 +1920,15 @@ impl Orion {
     fn draw_panes(&mut self, ui: &mut egui::Ui, area: egui::Rect) -> bool {
         self.sync_view();
         let ctx = ui.ctx().clone();
-        // Con el menú o la paleta abiertos, la rueda y el mouse son para ellos.
-        let menu_open =
-            self.menu.open || self.palette.open || self.orchestrate.open || self.project.open;
+        // Con el menú o la paleta abiertos, la rueda y el mouse son para ellos. Mientras se
+        // renombra una pestaña, tampoco: la terminal activa pide el foco en cada frame y se lo
+        // quitaría al campo del nombre.
+        let renaming = sidebar::renaming(&ctx);
+        let menu_open = self.menu.open
+            || self.palette.open
+            || self.orchestrate.open
+            || self.project.open
+            || renaming;
         // The panes float inside the frame: a gap on the right, below and between them. The
         // title bar and the sidebar already frame the other two sides.
         let left = if self.sidebar_hidden { PANE_GAP } else { 0.0 };
@@ -1935,7 +1941,8 @@ impl Orion {
             || self.palette.open
             || self.orchestrate.open
             || self.project.open
-            || self.review.is_some());
+            || self.review.is_some()
+            || renaming);
         let Some(view) = &self.view else {
             return false;
         };
@@ -2808,6 +2815,7 @@ impl eframe::App for Orion {
             && !self.orchestrate.open
             && !self.project.open
             && self.close_ask.is_none()
+            && !sidebar::renaming(&ctx)
             && !toggle
             && let Some(session) = self.session()
         {
