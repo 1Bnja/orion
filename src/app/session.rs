@@ -19,14 +19,17 @@ use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 use eframe::egui;
 use std::cell::{Cell, RefCell};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 pub(super) struct Session {
     pub(super) shell: Shell,
     rx: Receiver<Vec<u8>>,
+    /// Imágenes pegadas: un hilo las guarda como PNG y devuelve su ruta por aquí (ver `paste_image`).
+    pasted: (Sender<PathBuf>, Receiver<PathBuf>),
     /// Parser VT: convierte bytes en acciones (escribir, mover cursor, borrar…) que aplica sobre el Term.
     /// Guarda estado entre trozos: una secuencia o un carácter UTF-8 puede llegar partido en dos lecturas.
     processor: Processor,
@@ -184,6 +187,11 @@ impl Pulse {
 pub(super) const OUTPUT_BUDGET: Duration = Duration::from_millis(10);
 
 /// Próximo `id` de panel.
+/// Dónde se guarda una imagen pegada: nombre único por fecha y contador (dos pegados en el mismo segundo).
+fn paste_image_path(dir: &Path, secs: u64, n: u64) -> PathBuf {
+    dir.join(format!("imagen-{secs}-{n}.png"))
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 impl super::panes::Leaf for Session {
@@ -227,6 +235,7 @@ impl Session {
         Ok(Self {
             shell,
             rx,
+            pasted: channel(),
             processor: Processor::new(),
             term,
             grid,
@@ -460,11 +469,44 @@ impl Session {
         }
     }
 
+    /// Guarda la imagen pegada como PNG en una carpeta temporal y avisa por `pasted` con su ruta.
+    /// Va en un hilo: codificar una captura de pantalla grande tarda y no debe congelar la ventana.
+    /// ponytail: los PNG quedan en la carpeta temporal del sistema; no se borran (el SO la limpia).
+    fn paste_image(&self, ctx: &egui::Context, image: std::sync::Arc<egui::ColorImage>) {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let dir = std::env::temp_dir().join("orion-paste");
+        let path = paste_image_path(&dir, secs, COUNTER.fetch_add(1, Ordering::Relaxed));
+        let (tx, ctx) = (self.pasted.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            // egui guarda alfa premultiplicado; el PNG lo quiere sin multiplicar.
+            let bytes: Vec<u8> = image
+                .pixels
+                .iter()
+                .flat_map(|c| c.to_srgba_unmultiplied())
+                .collect();
+            let [w, h] = image.size;
+            let saved = std::fs::create_dir_all(&dir).is_ok()
+                && image::RgbaImage::from_raw(w as u32, h as u32, bytes)
+                    .is_some_and(|img| img.save(&path).is_ok());
+            if saved && tx.send(path).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+    }
+
     /// Teclado y portapapeles → shell.
     pub(super) fn send_input(&mut self, ui: &egui::Ui) {
         let bracketed = self.term.mode().contains(TermMode::BRACKETED_PASTE);
         let app_cursor = self.term.mode().contains(TermMode::APP_CURSOR);
         let alt = ui.input(|i| i.modifiers.alt);
+        // Una imagen pegada ya guardada: su ruta se pega como texto.
+        while let Ok(path) = self.pasted.1.try_recv() {
+            let quoted = SHELLS[self.kind].quote_path(&path.to_string_lossy());
+            self.write(&paste_bytes(&format!("{quoted} "), bracketed));
+        }
         // En apps de pantalla completa (vim, micro) no hay bloques: Ctrl+↑/↓ siguen yendo a la app.
         let alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
         // El teclado va en ui y no en logic: con la ventana oculta, logic vería otra vez los eventos del último frame.
@@ -528,6 +570,14 @@ impl Session {
                 }
                 egui::Event::Text(t) => t.into_bytes(),
                 egui::Event::Paste(t) => paste_bytes(&t, bracketed),
+                // El portapapeles tiene una imagen y no texto (egui-winit ya lo decidió, también
+                // para el «Pegar» del menú). Los agentes (Claude Code, Codex) adjuntan una ruta
+                // a imagen pegada, que es lo más parejo entre CLIs; reenviar Ctrl+V (0x16) dependería
+                // de que cada CLI sepa leer el portapapeles del sistema (no en SSH, WSL ni Linux sin X).
+                egui::Event::PasteImage(image) => {
+                    self.paste_image(ui.ctx(), image);
+                    continue;
+                }
                 // egui convierte Ctrl+C (Cmd+C en Mac) en Copy. Si hay selección (o un bloque
                 // marcado) copia; si no, en Windows es la interrupción de siempre (ETX).
                 // En Mac, Cmd+C solo copia: Ctrl+C llega como tecla e interrumpe por key_bytes.
