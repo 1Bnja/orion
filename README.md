@@ -56,8 +56,8 @@ ships as a single binary with no server and no telemetry.
 
 ### Orchestrator
 
-- Plans with any supported CLI you have installed: Claude Code, Codex, Gemini CLI, Qwen Code or
-  Antigravity.
+- Plans with any supported CLI you have installed: Claude Code, Codex, Gemini CLI, Qwen Code,
+  Antigravity or OpenCode.
 - Assigns each subtask the most cost-effective executor that fits it, and lets you switch it per
   subtask before launching.
 - An editable plan: rename subtasks, rewrite prompts, add or remove them, and edit the dependency
@@ -65,6 +65,8 @@ ships as a single binary with no server and no telemetry.
 - Live progress for every agent: its round, elapsed time and latest line of activity.
 - Team-wide rules (such as "run the tests" or "commit on your branch") written once in
   `.orion/instructions.md` and added to every subtask.
+- A **Test** button on each subtask opens a terminal in its worktree and types the command from
+  `.orion/run`. An optional `.orion/check` runs before a subtask goes to review.
 
 ### Any agent, any provider
 
@@ -80,6 +82,8 @@ ships as a single binary with no server and no telemetry.
 - Every agent can run in a dedicated `git worktree` and branch, created in `.orion/worktrees/`.
 - Git-ignored files such as `.env` are copied into new worktrees when listed in
   `.worktreeinclude`.
+- `.orion/setup` runs once in each new worktree to prepare it, such as installing dependencies. If
+  it fails, its output is saved in `.orion/setup.log`.
 - A review window shows what an agent changed on its branch, ready to merge or discard.
 - Worktrees are never deleted behind your back. Cleanup skips anything with uncommitted changes
   and only removes branches that are already merged.
@@ -108,7 +112,8 @@ ships as a single binary with no server and no telemetry.
   `✓ 120 ms`. Failed commands stand out in red. Copy, collapse, and jump between blocks with
   `Ctrl+↑` / `Ctrl+↓`.
 - Tabs live in a sidebar grouped by repository, with split panes and a command palette
-  (`Ctrl+Shift+P`) for every action.
+  (`Ctrl+Shift+P`) for every action. Right-click a tab to rename it or to tint its row with one of
+  seven colors.
 - Suggestions from your history appear as you type, and `→` accepts them.
 
 ### Terminal assistant (optional)
@@ -207,8 +212,9 @@ On macOS, use `Cmd` wherever the table says `Ctrl`, except for `Ctrl+C` (interru
 | `Ctrl+Shift+D` / `Ctrl+Shift+E` | Split right / down |
 | `Ctrl+Alt+Arrow` | Move focus to the neighboring pane |
 | `Ctrl+Shift+W` | Remove the pane from the view (its tab stays open) |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom the interface in / out / back to the default size |
 | `Ctrl+↑` / `Ctrl+↓` | Previous / next command block |
-| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste (`Cmd+C` / `Cmd+V` on macOS) |
 | `Ctrl+Shift+I` | Ask the assistant about the last failed command (`Cmd+I` on macOS) |
 | `→` | Accept the suggestion; on an empty line, insert the assistant's fix |
 | `Shift+Enter` | New line without running the command |
@@ -240,7 +246,7 @@ profiles, orchestrator executors, the terminal assistant and usage budgets.
 ### Shell support
 
 Command blocks and folder-aware tab titles require shell integration, which Orion currently
-provides for **PowerShell** and **zsh**. Other shells work as a regular terminal.
+provides for **PowerShell**, **zsh** and **bash**. Other shells work as a regular terminal.
 
 ## Privacy
 
@@ -264,8 +270,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-[`AGENTS.md`](AGENTS.md) describes the project structure and conventions (in Spanish). Every
-source file starts with a header comment explaining what it does and why.
+[`AGENTS.md`](AGENTS.md) describes the project structure and conventions. Every source file starts
+with a header comment explaining what it does and why.
 
 ## License
 
