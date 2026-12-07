@@ -119,6 +119,11 @@ struct Tab {
     repo_cwd: Option<PathBuf>,
     /// El repo de ese cwd, que un hilo le está preguntando a git.
     repo_check: Option<Receiver<Option<PathBuf>>>,
+    /// El nombre que le puso la persona: reemplaza al título en la fila. Dura lo que la pestaña
+    /// (no se guarda en disco).
+    custom_title: Option<String>,
+    /// El tinte de su fila en la barra lateral (ver `sidebar::TabColor`). Tampoco se guarda.
+    color: Option<sidebar::TabColor>,
 }
 
 impl Tab {
@@ -160,6 +165,8 @@ impl Tab {
             agent_notified: false,
             repo_cwd: None,
             repo_check: None,
+            custom_title: None,
+            color: None,
             focus,
             content,
         }
@@ -175,6 +182,9 @@ impl Tab {
 
     /// Cómo se llama mientras la arrastras: quién trabaja en ella o su título.
     fn drag_title(&self) -> String {
+        if let Some(name) = &self.custom_title {
+            return name.clone();
+        }
         (self.who()).unwrap_or_else(|| tab_label(None, plain_title(&self.title())))
     }
 
@@ -347,6 +357,7 @@ impl Tab {
             status,
             activity: mine.then(|| self.agent_activity()).flatten(),
             since: working.then(|| self.started.map(|t| t.elapsed())).flatten(),
+            can_finish: false,
         })
     }
 }
@@ -607,6 +618,10 @@ enum Action {
     Merge(usize),
     /// Borrar el worktree y la rama de esa pestaña, y cerrarla.
     Discard(usize),
+    /// Ponerle ese nombre a la pestaña (None, o vacío: volver al título automático).
+    Rename(usize, Option<String>),
+    /// Teñir la fila de la pestaña (None = sin color).
+    SetColor(usize, Option<sidebar::TabColor>),
 }
 
 /// Un agente esperando su worktree: su panel, por dónde llega la carpeta, y qué lanzar ahí.
@@ -703,6 +718,18 @@ fn plain_title(title: &str) -> &str {
     };
     let rest = title.trim_start_matches(glyph).trim_start();
     if rest.is_empty() { title } else { rest }
+}
+
+/// El nombre que escribió la persona, sin espacios de sobra; None si quedó vacío (= volver al
+/// título automático).
+fn custom_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// Lo que dice la primera línea de la fila: el nombre personalizado, si hay, o el automático.
+fn row_title(custom: Option<&str>, auto: String) -> String {
+    custom.map_or(auto, str::to_string)
 }
 
 /// Lo que dice la fila de una pestaña: el agente y la carpeta, salvo que el título ya nombre al agente
@@ -1730,6 +1757,16 @@ impl Orion {
             Action::UpdateMap(i) => self.update_map(i),
             Action::Merge(i) => self.merge_tab(i),
             Action::Discard(i) => self.discard_tab(ctx, i),
+            Action::Rename(i, name) => {
+                if let Some(tab) = self.tabs.get_mut(i) {
+                    tab.custom_title = name.as_deref().and_then(custom_name);
+                }
+            }
+            Action::SetColor(i, color) => {
+                if let Some(tab) = self.tabs.get_mut(i) {
+                    tab.color = color;
+                }
+            }
             Action::ForgetSaved(i) => {
                 if i < self.saved.len() {
                     self.saved.remove(i);
@@ -1883,9 +1920,15 @@ impl Orion {
     fn draw_panes(&mut self, ui: &mut egui::Ui, area: egui::Rect) -> bool {
         self.sync_view();
         let ctx = ui.ctx().clone();
-        // Con el menú o la paleta abiertos, la rueda y el mouse son para ellos.
-        let menu_open =
-            self.menu.open || self.palette.open || self.orchestrate.open || self.project.open;
+        // Con el menú o la paleta abiertos, la rueda y el mouse son para ellos. Mientras se
+        // renombra una pestaña, tampoco: la terminal activa pide el foco en cada frame y se lo
+        // quitaría al campo del nombre.
+        let renaming = sidebar::renaming(&ctx);
+        let menu_open = self.menu.open
+            || self.palette.open
+            || self.orchestrate.open
+            || self.project.open
+            || renaming;
         // The panes float inside the frame: a gap on the right, below and between them. The
         // title bar and the sidebar already frame the other two sides.
         let left = if self.sidebar_hidden { PANE_GAP } else { 0.0 };
@@ -1898,7 +1941,8 @@ impl Orion {
             || self.palette.open
             || self.orchestrate.open
             || self.project.open
-            || self.review.is_some());
+            || self.review.is_some()
+            || renaming);
         let Some(view) = &self.view else {
             return false;
         };
@@ -1926,7 +1970,9 @@ impl Orion {
                 let project = tab.repo.as_deref().is_some_and(|repo| {
                     (self.tabs.iter()).any(|t| t.repo.as_deref() == Some(repo) && t.agent.is_some())
                 });
-                Some((id, tab.band(tab.focus, project)?))
+                let mut band = tab.band(tab.focus, project)?;
+                band.can_finish = self.orchestrate.working_subtask(tab.focus).is_some();
+                Some((id, band))
             })
             .collect();
         // The frame goes one pixel under each pane, so no seam shows between them.
@@ -1947,11 +1993,12 @@ impl Orion {
         let several = rects.len() > 1;
         let focus = self.tabs.get(self.active).map(|t| t.id);
         let (mut open_menu, mut split, mut toast) = (false, None, None);
-        let mut close = None;
+        let (mut close, mut finish) = (None, None);
         for &(id, rect) in &rects {
             let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
                 continue;
             };
+            let pane = tab.focus;
             let worktree = tab.worktree.is_some();
             let drag_title = several.then(|| tab.drag_title());
             let Some(session) = tab.focused_mut() else {
@@ -1983,7 +2030,9 @@ impl Orion {
             if let Some(band) = band.filter(|_| head > 0.0) {
                 let strip = rect.with_max_y(rect.min.y + head);
                 let reserve = if several { 50.0 } else { 0.0 };
-                agentbar::draw(ui, strip, band, PANE_RADIUS, id, reserve);
+                if agentbar::draw(ui, strip, band, PANE_RADIUS, id, reserve) {
+                    finish = Some(pane);
+                }
             }
             let dragging = egui::DragAndDrop::has_payload_of_type::<TabDrag>(&ctx);
             if let Some(at) = close_at
@@ -2055,6 +2104,12 @@ impl Orion {
         }
         if let Some(id) = close {
             self.hide(id);
+        }
+        if let Some(pane) = finish
+            && let Some((k, i)) = self.orchestrate.working_subtask(pane)
+        {
+            self.finish_subtask(&ctx, k, i);
+            self.orchestrate.open_plan(k);
         }
         if let Some(text) = toast {
             self.show_toast(text);
@@ -2737,6 +2792,7 @@ impl eframe::App for Orion {
         } else {
             self.shortcuts(ui)
         };
+        titlebar::resize_borders(&ctx);
         let bar = self.title_bar(ui);
         let (menu_bar, menu_toggle) = self.menu_bar(&ctx);
         if let Some(action) = menu_bar.or(self.tab_sidebar(ui)).or(bar).or(shortcut) {
@@ -2759,6 +2815,7 @@ impl eframe::App for Orion {
             && !self.orchestrate.open
             && !self.project.open
             && self.close_ask.is_none()
+            && !sidebar::renaming(&ctx)
             && !toggle
             && let Some(session) = self.session()
         {
@@ -2778,8 +2835,11 @@ impl eframe::App for Orion {
         if let Some(alert) = usage_alert {
             self.show_toast(alert);
         }
-        if let Some(toast) = &self.toast {
-            render::draw_toast(ui, area, toast, self.settings.font.size);
+        // El aviso se dibuja en una capa alta; su X lo borra.
+        let closed =
+            (self.toast.as_ref()).is_some_and(|toast| render::draw_toast(&ctx, area, toast));
+        if closed {
+            self.toast = None;
         }
         if let Some(perf) = &mut self.perf {
             // cpu_usage es del frame anterior (este todavía no terminó).
@@ -2928,6 +2988,19 @@ mod tests {
         view.as_ref()
             .map(|v| v.leaves().into_iter().copied().collect())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_custom_name_replaces_the_automatic_title() {
+        assert_eq!(row_title(Some("Mi API"), "claude · api".into()), "Mi API");
+        assert_eq!(row_title(None, "claude · api".into()), "claude · api");
+    }
+
+    #[test]
+    fn an_empty_name_goes_back_to_the_automatic_title() {
+        assert_eq!(custom_name("  Mi API  "), Some("Mi API".into()));
+        assert_eq!(custom_name(""), None);
+        assert_eq!(custom_name("   "), None);
     }
 
     #[test]

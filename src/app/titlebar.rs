@@ -11,7 +11,10 @@ use super::{Action, Content, MAC, Orion};
 use crate::colors::{surface, theme};
 use crate::i18n::t;
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, ViewportCommand, vec2};
+use eframe::egui::{
+    self, Color32, CursorIcon, FontId, Pos2, Rect, ResizeDirection, Sense, Stroke, ViewportCommand,
+    vec2,
+};
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 const HEIGHT: f32 = 34.0;
@@ -427,6 +430,93 @@ fn windows_buttons(ui: &egui::Ui, bar: Rect, maximized: bool) {
     }
 }
 
+/// Grosor de la zona de redimensión en cada borde, en puntos.
+const EDGE: f32 = 5.0;
+/// Lado de la zona de cada esquina: más grande que el borde, para acertarle sin puntería.
+const CORNER: f32 = 12.0;
+
+/// Las zonas de redimensión de una ventana, esquinas primero (ganan donde se solapan con los bordes).
+fn resize_zones(window: Rect) -> [(ResizeDirection, Rect); 8] {
+    use ResizeDirection::*;
+    let (min, max) = (window.min, window.max);
+    let corner = |x: f32, y: f32| Rect::from_min_size(Pos2::new(x, y), vec2(CORNER, CORNER));
+    [
+        (NorthWest, corner(min.x, min.y)),
+        (NorthEast, corner(max.x - CORNER, min.y)),
+        (SouthWest, corner(min.x, max.y - CORNER)),
+        (SouthEast, corner(max.x - CORNER, max.y - CORNER)),
+        (
+            North,
+            Rect::from_min_max(min, Pos2::new(max.x, min.y + EDGE)),
+        ),
+        (
+            South,
+            Rect::from_min_max(Pos2::new(min.x, max.y - EDGE), max),
+        ),
+        (
+            West,
+            Rect::from_min_max(min, Pos2::new(min.x + EDGE, max.y)),
+        ),
+        (
+            East,
+            Rect::from_min_max(Pos2::new(max.x - EDGE, min.y), max),
+        ),
+    ]
+}
+
+/// Qué lado o esquina de `window` se redimensiona desde `pos`, si el puntero está en el borde.
+fn resize_direction(window: Rect, pos: Pos2) -> Option<ResizeDirection> {
+    resize_zones(window)
+        .into_iter()
+        .find(|(_, zone)| zone.contains(pos))
+        .map(|(direction, _)| direction)
+}
+
+fn resize_cursor(direction: ResizeDirection) -> CursorIcon {
+    use ResizeDirection::*;
+    match direction {
+        North | South => CursorIcon::ResizeVertical,
+        East | West => CursorIcon::ResizeHorizontal,
+        NorthWest | SouthEast => CursorIcon::ResizeNwSe,
+        NorthEast | SouthWest => CursorIcon::ResizeNeSw,
+    }
+}
+
+/// Redimensionar con el mouse desde los cuatro bordes y las cuatro esquinas. Sin la barra del
+/// sistema (`with_decorations(false)`) winit no da zonas de redimensión en todos los lados, así que
+/// las ponemos nosotros: ocho áreas encima de todo (por eso ganan sobre la terminal y el sidebar)
+/// que al presionar piden al sistema empezar el redimensionado. En Mac la ventana conserva sus
+/// bordes nativos y no hace falta.
+/// ponytail: las zonas comen 5 px del borde de la terminal y del sidebar (12 px en las esquinas).
+pub(super) fn resize_borders(ctx: &egui::Context) {
+    let (maximized, fullscreen) = ctx.input(|i| {
+        let v = i.viewport();
+        (v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false))
+    });
+    if MAC || maximized || fullscreen {
+        return;
+    }
+    // El cursor sale de la posición del puntero, también mientras se arrastra.
+    let pointer = ctx.input(|i| i.pointer.latest_pos());
+    if let Some(direction) = pointer.and_then(|pos| resize_direction(ctx.content_rect(), pos)) {
+        ctx.set_cursor_icon(resize_cursor(direction));
+    }
+    for (direction, zone) in resize_zones(ctx.content_rect()) {
+        let response = egui::Area::new(egui::Id::unique(("redimensionar", direction as u8)))
+            .order(egui::Order::Debug)
+            .fixed_pos(zone.min)
+            .constrain(false)
+            .show(ctx, |ui| {
+                ui.allocate_exact_size(zone.size(), Sense::click_and_drag())
+                    .1
+            })
+            .inner;
+        if response.drag_started() {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,5 +587,34 @@ mod tests {
         assert_eq!(head_branch(&tree), Some("orion/otra-1".into()));
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn el_borde_y_las_esquinas_dicen_hacia_donde_redimensionar() {
+        use ResizeDirection::*;
+        let window = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let at = |x: f32, y: f32| resize_direction(window, Pos2::new(x, y));
+        assert_eq!(at(1.0, 1.0), Some(NorthWest));
+        assert_eq!(at(799.0, 1.0), Some(NorthEast));
+        assert_eq!(at(1.0, 599.0), Some(SouthWest));
+        assert_eq!(at(799.0, 599.0), Some(SouthEast));
+        assert_eq!(at(400.0, 1.0), Some(North));
+        assert_eq!(at(400.0, 599.0), Some(South));
+        assert_eq!(at(1.0, 300.0), Some(West));
+        assert_eq!(at(799.0, 300.0), Some(East));
+        // La esquina es más generosa que el borde.
+        assert_eq!(at(10.0, 599.0), Some(SouthWest));
+        assert_eq!(at(400.0, 590.0), None);
+        assert_eq!(at(400.0, 300.0), None);
+        assert_eq!(at(-5.0, 300.0), None);
+    }
+
+    #[test]
+    fn cada_direccion_tiene_su_cursor() {
+        use ResizeDirection::*;
+        assert_eq!(resize_cursor(SouthEast), CursorIcon::ResizeNwSe);
+        assert_eq!(resize_cursor(SouthWest), CursorIcon::ResizeNeSw);
+        assert_eq!(resize_cursor(North), CursorIcon::ResizeVertical);
+        assert_eq!(resize_cursor(West), CursorIcon::ResizeHorizontal);
     }
 }

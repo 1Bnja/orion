@@ -271,6 +271,8 @@ pub(super) struct Orchestrate {
     since: HashMap<u64, Instant>,
     /// «Limpiar» pedido: lo que se va a hacer, a la espera de que confirmes.
     cleanup: Option<cleanup::Cleanup>,
+    /// «Limpiar» confirmado y corriendo en un hilo: su resultado llega por acá.
+    cleaning: Option<Receiver<cleanup::Outcome>>,
     /// Los commits y el `diff --stat` de cada rama por revisar, por nombre de rama.
     /// Se calculan una vez por rama, en un hilo (ver `summarizing`).
     reviews: HashMap<String, BranchSummary>,
@@ -307,6 +309,7 @@ impl Default for Orchestrate {
             starting: None,
             since: HashMap::new(),
             cleanup: None,
+            cleaning: None,
             reviews: HashMap::new(),
             summarizing: HashMap::new(),
             integrating: None,
@@ -458,6 +461,25 @@ impl Orchestrators {
     /// Si algún plan está armando el worktree de una subtarea (todavía sin pestaña).
     pub(super) fn starting(&self) -> bool {
         self.list.iter().any(|o| o.starting.is_some())
+    }
+
+    /// Si `pane` es el panel de una subtarea en marcha (`Run::Working`), devuelve `(k, i)`
+    /// en `list[k].plan[i]` para poder marcarla terminada desde su propia pestaña.
+    pub(super) fn working_subtask(&self, pane: u64) -> Option<(usize, usize)> {
+        self.list.iter().enumerate().find_map(|(k, o)| {
+            o.plan
+                .iter()
+                .position(|(_, run)| matches!(run, Run::Working { pane: p, .. } if *p == pane))
+                .map(|i| (k, i))
+        })
+    }
+
+    /// Abre la ventana del orquestador mostrando el proyecto `k`.
+    pub(super) fn open_plan(&mut self, k: usize) {
+        if k < self.list.len() {
+            self.shown = k;
+        }
+        self.open = true;
     }
 
     /// Las preferencias de cada repo y los planes que quedaron sin terminar la última vez, cada
@@ -1034,6 +1056,8 @@ impl Orion {
                     o.set(Step::Writing);
                     (o.expanded, o.linking) = (None, None);
                 }
+                // Con una limpieza en curso, olvidar el plan la dejaría sin su aviso.
+                Intent::Forget if o.cleaning.is_some() => {}
                 Intent::Forget => o.forget(),
                 Intent::Resume => o.paused = false,
                 Intent::Integrate if o.integrating.is_none() => {
@@ -1041,6 +1065,7 @@ impl Orion {
                     self.show_toast(t("Integrando las ramas del plan…"));
                 }
                 Intent::Integrate => {} // ya hay una integración en curso
+                Intent::Clean if o.cleaning.is_some() => {} // ya hay una limpieza en curso
                 Intent::Clean => self.ask_clean_plan(),
                 Intent::CancelClean => o.cleanup = None,
                 Intent::ConfirmClean => self.clean_plan(ctx),
@@ -1061,17 +1086,7 @@ impl Orion {
                 | Intent::Add
                 | Intent::Remove(_)
                 | Intent::Link(..)) => o.edit(edit),
-                Intent::Finish(i) => {
-                    if let Some((_, run)) = o.plan.get_mut(i)
-                        && let Run::Working { pane, branch, base } = run
-                    {
-                        let commits = has_commits(&o.dir, base, branch);
-                        let (branch, base) = (std::mem::take(branch), std::mem::take(base));
-                        *run = Run::finished(*pane, branch, base, None, commits);
-                        // Si hay `.orion/check`, la comprobación va antes de la revisión.
-                        o.start_check(ctx, i);
-                    }
-                }
+                Intent::Finish(i) => self.finish_subtask(ctx, k, i),
                 Intent::Retry(i) => {
                     // Reintentar una bloqueada también vuelve a mirar las que terminaron y la bloquearon:
                     // si no, volvería a bloquearse en el próximo frame. Primero ellas, después la pedida.
@@ -1126,6 +1141,23 @@ impl Orion {
             }
         }
         launch
+    }
+
+    /// Marca como terminada una subtarea en marcha (`Run::Working`): comprueba si dejó commits y
+    /// lanza `.orion/check` si el repo lo tiene (plan B desde el orquestador o desde la banda).
+    pub(super) fn finish_subtask(&mut self, ctx: &egui::Context, k: usize, i: usize) {
+        let Some(o) = self.orchestrate.list.get_mut(k) else {
+            return;
+        };
+        if let Some((_, run)) = o.plan.get_mut(i)
+            && let Run::Working { pane, branch, base } = run
+        {
+            let commits = has_commits(&o.dir, base, branch);
+            let (branch, base) = (std::mem::take(branch), std::mem::take(base));
+            *run = Run::finished(*pane, branch, base, None, commits);
+            // Si hay `.orion/check`, la comprobación va antes de la revisión.
+            o.start_check(ctx, i);
+        }
     }
 
     /// Pide el plan del proyecto que se ve en un hilo aparte, con el planificador y el equipo
@@ -1224,6 +1256,7 @@ impl Orion {
                     Err(TryRecvError::Disconnected) => o.integrating = None,
                 }
             }
+            mine.extend(o.poll_cleanup());
             if many && !mine.is_empty() {
                 // Con varios proyectos, el aviso dice de cuál es.
                 let name = folder_name(&self.orchestrate.list[k].dir);
@@ -2101,5 +2134,44 @@ mod tests {
         // Desconocido o sin instalar: el primero disponible.
         assert_eq!(planner_index(b.chosen.as_deref(), &[1, gemini]), 1);
         assert_eq!(planner_index(a.chosen.as_deref(), &[2]), 2);
+    }
+
+    #[test]
+    fn working_subtask_finds_only_running_panes() {
+        let os = Orchestrators {
+            list: vec![
+                Orchestrate {
+                    dir: PathBuf::from("a"),
+                    plan: vec![
+                        (subtask("espera"), Run::Waiting),
+                        (
+                            subtask("en-marcha"),
+                            Run::Working {
+                                pane: 42,
+                                branch: "orion/a-2".into(),
+                                base: "HEAD".into(),
+                            },
+                        ),
+                    ],
+                    ..Orchestrate::default()
+                },
+                Orchestrate {
+                    dir: PathBuf::from("b"),
+                    plan: vec![(
+                        subtask("revision"),
+                        Run::Review {
+                            pane: Some(7),
+                            branch: "orion/b-1".into(),
+                            base: "HEAD".into(),
+                        },
+                    )],
+                    ..Orchestrate::default()
+                },
+            ],
+            ..Orchestrators::default()
+        };
+        assert_eq!(os.working_subtask(42), Some((0, 1)));
+        assert_eq!(os.working_subtask(7), None);
+        assert_eq!(os.working_subtask(99), None);
     }
 }

@@ -2,6 +2,24 @@
 
 pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
     (
+        "Limpiando…",
+        [
+            "Cleaning up…",
+            "Limpando…",
+            "Nettoyage…",
+            "Wird aufgeräumt…",
+        ],
+    ),
+    (
+        "La limpieza se interrumpió",
+        [
+            "The cleanup was interrupted",
+            "A limpeza foi interrompida",
+            "Le nettoyage a été interrompu",
+            "Das Aufräumen wurde unterbrochen",
+        ],
+    ),
+    (
         "Mostrar la barra lateral",
         [
             "Show sidebar",
@@ -1971,4 +1989,26 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Bis zu 4 Felder passen: Entferne eins über sein × oder ziehe das Terminal in die Mitte eines anderen",
         ],
     ),
+    (
+        "Restaurar nombre",
+        [
+            "Restore name",
+            "Restaurar nome",
+            "Rétablir le nom",
+            "Namen zurücksetzen",
+        ],
+    ),
+    ("Color", ["Color", "Cor", "Couleur", "Farbe"]),
+    (
+        "Sin color",
+        ["No color", "Sem cor", "Aucune couleur", "Keine Farbe"],
+    ),
+    ("Rojo", ["Red", "Vermelho", "Rouge", "Rot"]),
+    ("Azul", ["Blue", "Azul", "Bleu", "Blau"]),
+    ("Verde", ["Green", "Verde", "Vert", "Grün"]),
+    ("Amarillo", ["Yellow", "Amarelo", "Jaune", "Gelb"]),
+    ("Morado", ["Purple", "Roxo", "Violet", "Lila"]),
+    ("Naranjo", ["Orange", "Laranja", "Orange", "Orange"]),
+    ("Blanco", ["White", "Branco", "Blanc", "Weiß"]),
+    ("Terminar", ["Finish", "Concluir", "Terminer", "Beenden"]),
 ];

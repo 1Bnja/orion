@@ -7,8 +7,8 @@ use super::chrome::{
     self, Icon, LOGO_SPACE, RADIUS, draw_icon, draw_logo, icon_button, label, logo_image, medium,
 };
 use super::{
-    Action, Content, MAC, Orion, Tab, TabDrag, default_shell, folder_name, plain_title, render,
-    tab_label,
+    Action, Content, MAC, Orion, Tab, TabDrag, custom_name, default_shell, folder_name,
+    plain_title, render, row_title, tab_label,
 };
 use crate::blocks::Status;
 use crate::colors::{surface, theme};
@@ -34,6 +34,99 @@ const ROW: f32 = 26.0;
 const TEXT_X: f32 = 26.0;
 /// Una vuelta del destello de la fila de un agente que trabaja (la misma que la banda).
 const SWEEP: f32 = 1.6;
+
+/// El color con que una pestaña tiñe su fila: pasteles que no compiten con el texto.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum TabColor {
+    Red,
+    Blue,
+    Green,
+    Yellow,
+    Purple,
+    Orange,
+    White,
+}
+
+impl TabColor {
+    pub(super) const ALL: [Self; 7] = [
+        Self::Red,
+        Self::Blue,
+        Self::Green,
+        Self::Yellow,
+        Self::Purple,
+        Self::Orange,
+        Self::White,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Red => t("Rojo"),
+            Self::Blue => t("Azul"),
+            Self::Green => t("Verde"),
+            Self::Yellow => t("Amarillo"),
+            Self::Purple => t("Morado"),
+            Self::Orange => t("Naranjo"),
+            Self::White => t("Blanco"),
+        }
+    }
+
+    /// El tono, desaturado a propósito (a ojo: ningún chillón sobre fondos oscuros ni claros).
+    fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Red => [214, 110, 118],
+            Self::Blue => [100, 148, 214],
+            Self::Green => [110, 180, 130],
+            Self::Yellow => [214, 190, 100],
+            Self::Purple => [160, 130, 205],
+            Self::Orange => [222, 150, 92],
+            Self::White => [235, 235, 235],
+        }
+    }
+
+    /// El color de la muestra del menú.
+    fn swatch(self) -> Color32 {
+        let [r, g, b] = self.rgb();
+        Color32::from_rgb(r, g, b)
+    }
+
+    /// El tinte de la fila: el color con poco alfa, más en el tema claro (ahí se diluye más).
+    /// Bajo el mouse (`hover`) sube un escalón, para que se note sin salirse del color.
+    /// «Blanco» sobre un tema claro no se vería: ahí tiñe con el color del texto.
+    fn tint(self, light: bool, fg: Color32, hover: bool) -> Color32 {
+        let white_on_light = self == Self::White && light;
+        let [r, g, b] = if white_on_light {
+            [fg.r(), fg.g(), fg.b()]
+        } else {
+            self.rgb()
+        };
+        let alpha = match (white_on_light, light) {
+            (true, _) => 0.08,
+            (_, true) => 0.22,
+            _ => 0.14,
+        };
+        let alpha = if hover { alpha * 1.9 } else { alpha };
+        Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0) as u8)
+    }
+}
+
+/// La edición del nombre de una fila, mientras dura (en la memoria de egui: la barra lateral
+/// se dibuja con `&self`).
+#[derive(Clone, Default)]
+struct RenameEdit {
+    tab: u64,
+    text: String,
+    /// Todavía no se le dio el foco al campo.
+    fresh: bool,
+}
+
+/// Si se está escribiendo el nombre de una fila: el teclado es del campo, no de la shell.
+pub(super) fn renaming(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<RenameEdit>(rename_key()).is_some())
+}
+
+fn rename_key() -> egui::Id {
+    egui::Id::unique("renombrar-pestana")
+}
 
 /// La rama de un worktree sin el `orion/` de adelante: en la barra lateral, angosta, lo que
 /// importa es el nombre de la tarea.
@@ -450,6 +543,38 @@ impl Orion {
         });
     }
 
+    /// El campo para escribir el nombre de la fila `i`, sobre su primera línea: Enter confirma,
+    /// Escape cancela y, al perder el foco de otra forma (un clic afuera), también confirma.
+    fn rename_field(&self, ui: &mut egui::Ui, at: Rect, i: usize, action: &mut Option<Action>) {
+        let Some(mut edit) = ui.data(|d| d.get_temp::<RenameEdit>(rename_key())) else {
+            return;
+        };
+        // Con id fijo: el automático cambia entre frames (depende de cuántos widgets se dibujaron
+        // antes, ej. el botón de cerrar al pasar el mouse) y el campo perdía el foco al instante.
+        // `place` y no `put`: `put` avanza el cursor del ScrollArea y corría las filas de abajo.
+        // El campo ocupa justo la línea del título (con un margen chico para que no crezca).
+        let field = egui::TextEdit::singleline(&mut edit.text)
+            .id(rename_key().with("campo"))
+            .font(FontId::proportional(13.0))
+            .margin(vec2(4.0, 1.0))
+            .desired_width(f32::INFINITY);
+        let at = at.expand2(vec2(4.0, 1.0));
+        let response = ui.place(at, field);
+        if edit.fresh {
+            response.request_focus();
+            edit.fresh = false;
+        }
+        let cancel = ui.input(|s| s.key_pressed(egui::Key::Escape));
+        if cancel {
+            ui.data_mut(|d| d.remove_temp::<RenameEdit>(rename_key()));
+        } else if response.lost_focus() {
+            *action = Some(Action::Rename(i, custom_name(&edit.text)));
+            ui.data_mut(|d| d.remove_temp::<RenameEdit>(rename_key()));
+        } else {
+            ui.data_mut(|d| d.insert_temp(rename_key(), edit));
+        }
+    }
+
     /// The row of tab `i`, which is in that `place` of the sidebar.
     fn tab_row(&self, ui: &mut egui::Ui, i: usize, place: usize, action: &mut Option<Action>) {
         let tab = &self.tabs[i];
@@ -488,13 +613,23 @@ impl Orion {
         // Las otras que se ven ahora, al lado de la activa: con su borde, sin el fondo.
         let in_view =
             (self.view.as_ref()).is_some_and(|v| v.leaves().len() > 1 && v.get(tab.id).is_some());
+        let tint = |hover| {
+            tab.color
+                .map(|c| c.tint(theme().is_light(), theme().fg, hover))
+        };
         let painter = ui.painter();
         if active {
             // The active tab has the color of the terminal: it reads as part of it.
             let line = Stroke::new(1.0, theme().line());
             painter.rect(rect, RADIUS, theme().bg, line, egui::StrokeKind::Inside);
+            if let Some(tint) = tint(hovered) {
+                painter.rect_filled(rect, RADIUS, tint);
+            }
         } else {
-            if hovered {
+            // Con color, el hover es un escalón más fuerte del mismo color, no el gris.
+            if let Some(tint) = tint(hovered) {
+                painter.rect_filled(rect, RADIUS, tint);
+            } else if hovered {
                 painter.rect_filled(rect, RADIUS, theme().hover());
             }
             if in_view {
@@ -560,11 +695,17 @@ impl Orion {
         }
         // Una pestaña de agente dice arriba solo quién trabaja (el agente, o su modelo en las de
         // un plan): la carpeta ya está en su grupo y la tarea, en su propia línea.
-        let title = match tab.who() {
+        let auto = match tab.who() {
             Some(who) => who,
             None => tab_label(tab.agent.as_deref(), &title),
         };
-        label(painter, title_line, title, font, color);
+        let title = row_title(tab.custom_title.as_deref(), auto);
+        let editing = ui
+            .data(|d| d.get_temp::<RenameEdit>(rename_key()))
+            .is_some_and(|e| e.tab == tab.id);
+        if !editing {
+            label(painter, title_line, title.clone(), font.clone(), color);
+        }
 
         let detail = tab_detail(tab);
         let mut y = DETAIL_Y;
@@ -637,9 +778,42 @@ impl Orion {
             );
         }
         let row = row.on_hover_text(tip);
-        // Right click on a tab with a worktree: see, merge or discard the agent's work.
-        if let (Some(_), Some(repo)) = (&tab.worktree, &tab.repo) {
-            row.context_menu(|ui| {
+        // Clic derecho: renombrar y colorear (todas) y, con worktree, ver, fusionar o descartar.
+        row.context_menu(|ui| {
+            if ui.button(t("Renombrar…")).clicked() {
+                let text = title.clone();
+                let edit = RenameEdit {
+                    tab: tab.id,
+                    text,
+                    fresh: true,
+                };
+                ui.data_mut(|d| d.insert_temp(rename_key(), edit));
+                ui.close();
+            }
+            if tab.custom_title.is_some() && ui.button(t("Restaurar nombre")).clicked() {
+                *action = Some(Action::Rename(i, None));
+                ui.close();
+            }
+            ui.menu_button(t("Color"), |ui| {
+                for color in TabColor::ALL {
+                    let text = format!("      {}", color.name());
+                    let item = ui.add(egui::Button::new(text).selected(tab.color == Some(color)));
+                    let dot = item.rect.left_center() + vec2(14.0, 0.0);
+                    ui.painter().circle_filled(dot, 5.0, color.swatch());
+                    let ring = Stroke::new(1.0, theme().line());
+                    ui.painter().circle_stroke(dot, 5.0, ring);
+                    if item.clicked() {
+                        *action = Some(Action::SetColor(i, Some(color)));
+                        ui.close();
+                    }
+                }
+                if ui.button(t("Sin color")).clicked() {
+                    *action = Some(Action::SetColor(i, None));
+                    ui.close();
+                }
+            });
+            if let (Some(_), Some(repo)) = (&tab.worktree, &tab.repo) {
+                ui.separator();
                 if ui.button(t("Ver cambios")).clicked() {
                     *action = Some(Action::Review(i));
                     ui.close();
@@ -657,7 +831,10 @@ impl Orion {
                     *action = Some(Action::Review(i));
                     ui.close();
                 }
-            });
+            }
+        });
+        if editing {
+            self.rename_field(ui, title_line, i, action);
         }
         if row.clicked() {
             *action = Some(Action::SelectTab(i));
@@ -834,6 +1011,35 @@ mod tests {
             "arreglar-el-test-1"
         );
         assert_eq!(short_branch("main"), "main");
+    }
+
+    #[test]
+    fn color_tints_are_faint_in_both_themes() {
+        let fg = Color32::WHITE;
+        for color in TabColor::ALL {
+            for light in [false, true] {
+                let alpha = color.tint(light, fg, false).a();
+                assert!((10..=60).contains(&alpha), "{color:?} {light}: {alpha}");
+            }
+        }
+    }
+
+    #[test]
+    fn hover_is_a_stronger_step_of_the_same_color() {
+        for color in TabColor::ALL {
+            let (rest, hover) = (
+                color.tint(false, Color32::WHITE, false),
+                color.tint(false, Color32::WHITE, true),
+            );
+            assert!(hover.a() > rest.a());
+        }
+    }
+
+    #[test]
+    fn white_tints_with_the_text_color_on_a_light_theme() {
+        let dark_text = Color32::from_rgb(20, 20, 20);
+        let tint = TabColor::White.tint(true, dark_text, false);
+        assert!(tint.r() < 60, "{tint:?}");
     }
 
     #[test]

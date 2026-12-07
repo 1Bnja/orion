@@ -1861,8 +1861,10 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                     {
                         out.push(Intent::Integrate);
                     }
+                    let cleaning = o.cleaning.is_some();
                     if finished
                         && Button::new(t("Limpiar"), Kind::Secondary)
+                            .enabled(!cleaning)
                             .show(ui)
                             .on_hover_text(t(
                                 "Cierra las pestañas del plan, borra sus worktrees y las ramas ya integradas. Antes pide confirmación.",
@@ -1871,7 +1873,14 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                     {
                         out.push(Intent::Clean);
                     }
+                    if cleaning {
+                        ui.spinner();
+                        ui.label(RichText::new(t("Limpiando…")).size(12.5).color(theme().fg));
+                        // El hilo avisa al terminar; esto es por si el spinner no pidiera otro frame.
+                        ui.ctx().request_repaint_after(SPINNER_FRAME);
+                    }
                     if Button::new(t("Dejar de seguir"), Kind::Danger)
+                        .enabled(!cleaning)
                         .icon(Icon::Trash)
                         .show(ui)
                         .on_hover_text(t(

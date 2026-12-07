@@ -108,6 +108,8 @@ pub(super) struct Band {
     pub(super) activity: Option<Activity>,
     /// Desde cuándo trabaja.
     pub(super) since: Option<Duration>,
+    /// Si corresponde a una subtarea del orquestador en `Run::Working`: muestra «Terminar».
+    pub(super) can_finish: bool,
 }
 
 impl Band {
@@ -185,7 +187,15 @@ fn chip(ui: &egui::Ui, at: Pos2, icon: Option<Icon>, text: &str, color: Color32)
 /// `radius` es el redondeo del panel: la banda redondea sus esquinas de arriba igual.
 /// `pane` es el id del panel, para que cada banda tenga el suyo en egui. `reserve` es lo que
 /// queda libre a la derecha (para la × de cerrar el panel).
-pub(super) fn draw(ui: &egui::Ui, rect: Rect, band: &Band, radius: f32, pane: u64, reserve: f32) {
+/// Devuelve `true` si se hizo clic en el botón «Terminar» de la subtarea.
+pub(super) fn draw(
+    ui: &egui::Ui,
+    rect: Rect,
+    band: &Band,
+    radius: f32,
+    pane: u64,
+    reserve: f32,
+) -> bool {
     let edge = band.place.color();
     let painter = ui.painter();
     let corner = CornerRadius {
@@ -211,8 +221,23 @@ pub(super) fn draw(ui: &egui::Ui, rect: Rect, band: &Band, radius: f32, pane: u6
 
     // Arriba, de izquierda a derecha y en este orden: quién, cómo va, dónde, con qué modelo y
     // desde cuándo. Lo que no entra se cae por la derecha, empezando por lo menos importante.
-    let mid = rect.min.y + PAD + HEAD / 2.0;
-    let end = rect.max.x - 10.0 - reserve;
+    let mid = first_line_y(rect);
+    let mut end = rect.max.x - 10.0 - reserve;
+    let finish_btn = band
+        .can_finish
+        .then(|| {
+            let font = medium(11.5);
+            let text = t("Terminar");
+            let galley = ui
+                .painter()
+                .layout_no_wrap(text.to_string(), font.clone(), theme().fg);
+            let width = galley.size().x + 30.0;
+            Rect::from_min_size(pos2(end - width, mid - 10.0), vec2(width, 20.0))
+        })
+        .filter(|r| r.min.x > rect.min.x + LEFT + 40.0);
+    if let Some(btn_rect) = finish_btn {
+        end = btn_rect.min.x - GAP;
+    }
     let mut x = rect.min.x + LEFT;
     if let Some(logo) = band.logo {
         draw_logo(ui, logo, pos2(x, mid), edge);
@@ -265,6 +290,39 @@ pub(super) fn draw(ui: &egui::Ui, rect: Rect, band: &Band, radius: f32, pane: u6
         egui::Sense::hover(),
     )
     .on_hover_text(format!("{}\n{}", band.place.hint(), band.place.text()));
+    if let Some(btn_rect) = finish_btn {
+        let id = ui.scope_id().with(("terminar-subtarea", pane));
+        let response = ui.interact(btn_rect, id, egui::Sense::click());
+        let hovered = response.hovered();
+        let fill = if hovered {
+            theme().hover()
+        } else {
+            theme().fg.gamma_multiply(0.06)
+        };
+        let color = if hovered {
+            theme().fg
+        } else {
+            theme().secondary()
+        };
+        ui.painter().rect_filled(btn_rect, 6.0, fill);
+        draw_icon_size(
+            ui,
+            Icon::Check,
+            pos2(btn_rect.min.x + 12.0, mid),
+            color,
+            12.0,
+        );
+        let galley = ui
+            .painter()
+            .layout_no_wrap(t("Terminar").to_string(), medium(11.5), color);
+        let text_pos = pos2(btn_rect.min.x + 22.0, mid - galley.size().y / 2.0);
+        ui.painter().galley(text_pos, galley, color);
+        let tip = t(
+            "Úsalo si Orion no detectó que el agente cerró (cmd, WSL). Se comprueban sus commits.",
+        );
+        return response.on_hover_text(tip).clicked();
+    }
+    false
 }
 
 #[cfg(test)]
@@ -282,6 +340,7 @@ mod tests {
             summary: summary.map(str::to_string),
             status,
             since: None,
+            can_finish: false,
         }
     }
 
@@ -368,5 +427,32 @@ mod tests {
         assert_eq!(label(running, Some(Activity::Answered)), "Terminó");
         assert_eq!(label(AgentStatus::Done(Some(0)), None), "Terminó");
         assert_eq!(label(AgentStatus::Done(Some(2)), None), "Falló (código 2)");
+    }
+
+    #[test]
+    fn finish_button_appears_on_the_right_and_respects_reserve() {
+        let mut band = band(Some(AgentStatus::Running), Some("Arreglar"));
+        band.can_finish = true;
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(900.0, band.height(400.0)));
+        let reserve = 50.0;
+        let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+            assert!(!draw(ui, rect, &band, 10.0, 1, reserve));
+        });
+        output.textures_delta.clear();
+        let finish_x = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Terminar" => {
+                    Some(text.pos.x + text.galley.size().x)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("falta el botón «Terminar»");
+        assert!(
+            finish_x <= rect.max.x - 10.0 - reserve,
+            "el botón ({finish_x}) invadió el espacio reservado"
+        );
     }
 }
