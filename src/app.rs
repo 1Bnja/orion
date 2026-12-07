@@ -407,22 +407,6 @@ fn without_folder<'a>(title: &'a str, cwd: Option<&std::path::Path>) -> &'a str 
     }
 }
 
-/// Si una fila de una terminal dice algo: no solo blancos ni dibujo de cajas.
-fn meaningful_row(row: &str) -> bool {
-    row.chars()
-        .any(|c| !c.is_whitespace() && !('\u{2500}'..='\u{257F}').contains(&c))
-}
-
-/// La última fila con texto de una terminal: lo que su agente muestra ahora mismo.
-fn last_row(session: &Session) -> Option<String> {
-    let rows = crate::grid::visible_rows(&session.term);
-    rows.iter().rev().find_map(|row| {
-        let cells = row.iter().filter(|c| !crate::grid::is_spacer(c));
-        let text: String = cells.map(|c| c.c).collect();
-        meaningful_row(&text).then(|| text.trim_end().to_string())
-    })
-}
-
 pub(crate) struct Orion {
     /// Las pestañas abiertas, de arriba abajo.
     tabs: Vec<Tab>,
@@ -3213,15 +3197,6 @@ mod tests {
         // Solo si lo de atrás es la carpeta: una barra en medio de la tarea no se toca.
         assert_eq!(without_folder("Arregla a | b", cwd), "Arregla a | b");
         assert_eq!(without_folder("Saluda | code", None), "Saluda | code");
-    }
-
-    #[test]
-    fn rows_with_only_blanks_or_box_drawing_say_nothing() {
-        assert!(!meaningful_row(""));
-        assert!(!meaningful_row("    "));
-        assert!(!meaningful_row("  ─│┌┐  "));
-        assert!(meaningful_row("│ Leyendo src/app.rs │"));
-        assert!(meaningful_row("cargo test"));
     }
 
     #[test]

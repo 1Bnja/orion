@@ -1003,7 +1003,6 @@ impl Orion {
             .map(|e| (e.clone(), crate::orchestrator::problem(e)))
             .filter(|(_, problem)| problem.is_none())
             .collect();
-        let activity = self.last_activity();
         let spend = view::Spend {
             report: &self.usage.report,
             prices: &self.settings.prices,
@@ -1024,7 +1023,7 @@ impl Orion {
         };
         let shown = overlay::show(ctx, "orquestador", open, width, view::TOP, |ui| {
             view::project_tabs(ui, &tabs, k, &mut intents);
-            view::panel(ui, o, &step, &team, &activity, &spend, &mut intents);
+            view::panel(ui, o, &step, &team, &spend, &mut intents);
         })?;
         // Saliendo: se ve, pero ya no hace nada.
         if !open {
@@ -1568,24 +1567,6 @@ impl Orion {
             .find(|t| t.agent_run == Some(pane))
             .and_then(Tab::agent_activity)
             == Some(super::agentbar::Activity::Answered)
-    }
-
-    /// La última fila con texto de la terminal de cada agente que trabaja en el proyecto que se
-    /// ve, por id de panel.
-    fn last_activity(&self) -> HashMap<u64, String> {
-        let Some(o) = self.orchestrate.shown() else {
-            return HashMap::new();
-        };
-        (o.plan.iter())
-            .filter_map(|(_, run)| {
-                let &Run::Working { pane, .. } = run else {
-                    return None;
-                };
-                let tab = self.tabs.iter().find(|t| t.agent_run == Some(pane))?;
-                let session = tab.panes()?.get(pane)?;
-                Some((pane, super::last_row(session)?))
-            })
-            .collect()
     }
 
     /// «Descartar»: borra el worktree y la rama de la subtarea `i` (aunque no esté fusionada: la
