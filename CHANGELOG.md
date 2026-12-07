@@ -6,6 +6,20 @@ All notable changes to Orion are documented in this file. The format is based on
 
 The release workflow uses the section for each tag as the GitHub Release notes.
 
+## [1.2.0] - 2026-12-07
+
+### Added
+
+- **Paste images into agent tabs:** when the clipboard holds an image, `Ctrl+V` (or «Paste») saves it
+  as a PNG in a temp folder and types its path, which Claude Code and Codex attach.
+- **File map:** drag a node to pin it in place.
+- A folder icon next to each project name in the sidebar.
+
+### Changed
+
+- «Test» on an orchestrator subtask opens its terminal as a child tab under the agent's tab instead of
+  a split, so the agent's view is no longer squeezed. A second «Test» reuses it.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added
