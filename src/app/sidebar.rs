@@ -551,11 +551,15 @@ impl Orion {
         };
         // Con id fijo: el automático cambia entre frames (depende de cuántos widgets se dibujaron
         // antes, ej. el botón de cerrar al pasar el mouse) y el campo perdía el foco al instante.
+        // `place` y no `put`: `put` avanza el cursor del ScrollArea y corría las filas de abajo.
+        // El campo ocupa justo la línea del título (con un margen chico para que no crezca).
         let field = egui::TextEdit::singleline(&mut edit.text)
             .id(rename_key().with("campo"))
             .font(FontId::proportional(13.0))
-            .desired_width(at.width());
-        let response = ui.put(at.expand2(vec2(0.0, 3.0)), field);
+            .margin(vec2(4.0, 1.0))
+            .desired_width(f32::INFINITY);
+        let at = at.expand2(vec2(4.0, 1.0));
+        let response = ui.place(at, field);
         if edit.fresh {
             response.request_focus();
             edit.fresh = false;
