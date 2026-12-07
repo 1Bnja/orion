@@ -221,7 +221,8 @@ struct HeaderButtons {
     orchestrate: egui::Response,
 }
 
-/// El nombre de un grupo de pestañas y los accesos del repo a su derecha.
+/// El nombre de un grupo de pestañas (con la carpeta delante, si es un proyecto) y los accesos del
+/// repo a su derecha.
 fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<HeaderButtons> {
     ui.add_space(6.0);
     let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
@@ -234,8 +235,21 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<He
     } else {
         plus_rect
     };
+    // La carpeta va solo en un proyecto real (no en «Terminales» ni en «Ramas de agentes») y
+    // antes de `repo?`, para que se vea siempre y no solo con el mouse encima. El texto corre a
+    // su derecha lo justo para no pisarla.
+    let mut start = 10.0;
+    if repo.is_some() {
+        draw_icon(
+            ui,
+            Icon::Folder,
+            pos2(rect.min.x + 18.0, rect.center().y),
+            theme().muted(),
+        );
+        start += 18.0;
+    }
     let text = Rect::from_min_max(
-        rect.min + vec2(10.0, 0.0),
+        rect.min + vec2(start, 0.0),
         pos2(end.min.x - 4.0, rect.max.y),
     );
     label(ui.painter(), text, name, medium(11.5), theme().muted());
