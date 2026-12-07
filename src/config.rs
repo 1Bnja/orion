@@ -210,6 +210,8 @@ line_height = {:.2}
 # en una rama nueva (orion/nombre-1, -2…): así varios agentes trabajan en paralelo sin pisarse.
 # Para que lleve tu .env y similares, lístalos en un archivo .worktreeinclude en la raíz del repo
 # (una ruta relativa por línea, archivos o carpetas).
+# Para preparar cada worktree recién creado (instalar dependencias, copiar un .env con lógica…),
+# escribe ese comando en .orion/setup; corre una sola vez, justo después de crear el worktree.
 # Para usar el mismo perfil en el orquestador, agrega use_for y executor (plantilla interactiva
 # con {{prompt}}). id es opcional: por defecto se deriva del nombre ("Mi agente" → "mi-agente").
 # Un perfil sin ambos campos sigue siendo solo un acceso en la paleta.

@@ -8,6 +8,10 @@ use crate::git_graph::joined;
 use crate::i18n::{t, tf};
 use std::path::{Path, PathBuf};
 
+/// El comando que prepara un worktree recién creado (instalar dependencias, copiar un `.env`…),
+/// relativo a la raíz del repo. Corre una sola vez, justo después de crear el worktree.
+pub(crate) const SETUP_FILE: &str = ".orion/setup";
+
 /// La carpeta raíz del repo git que contiene a `dir` (error si no está en uno).
 pub(crate) fn repo_root(dir: &Path) -> Result<PathBuf, String> {
     git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
@@ -16,7 +20,8 @@ pub(crate) fn repo_root(dir: &Path) -> Result<PathBuf, String> {
 /// Crea un worktree en `<raíz del repo>/.orion/worktrees/agente-N`, en una rama nueva `orion/agente-N`.
 /// `.orion/.gitignore` (con `*`) lo mantiene fuera del `git status` sin tocar el `.gitignore` del usuario.
 /// Parte de `from` (una rama o commit) o, sin base, del HEAD del repo.
-/// Después copia lo que liste `.worktreeinclude` (por ejemplo `.env`); si esa copia falla, el worktree queda igual.
+/// Después copia lo que liste `.worktreeinclude` (por ejemplo `.env`) y, si existe, corre
+/// `<raíz>/.orion/setup` en el worktree (ver `run_setup`); si algo de eso falla, el worktree queda igual.
 /// Es lento en repos grandes: se llama desde un hilo.
 pub(crate) fn create_worktree(
     dir: &Path,
@@ -75,6 +80,7 @@ pub(crate) fn create_worktree(
             return Err(e);
         }
         copy_included(&root, &path);
+        run_setup(&root, &path);
         return Ok(path);
     }
     unreachable!()
@@ -127,6 +133,33 @@ fn copy_recursive(from: &Path, to: &Path) -> std::io::Result<()> {
         std::fs::copy(from, to)?;
     }
     Ok(())
+}
+
+/// Corre `<root>/.orion/setup` en el worktree recién creado: prepara su entorno (instalar
+/// dependencias, copiar un `.env` con lógica, `cargo fetch`…) para que la primera compilación del
+/// agente no arranque de cero. Sin archivo, o con el comando vacío, no hace nada.
+/// ponytail: si falla no se le avisa al usuario: el agente arranca igual. Avisarle pediría
+/// devolver un mensaje en la firma de `create_worktree` (para un toast); mientras tanto el final
+/// del error queda en `<worktree>/.orion/setup.log` para poder mirarlo.
+fn run_setup(root: &Path, worktree: &Path) {
+    let Ok(text) = std::fs::read_to_string(root.join(SETUP_FILE)) else {
+        return;
+    };
+    // El Bloc de notas puede dejar un BOM, que `trim` no quita.
+    let command = text.trim_start_matches('\u{feff}').trim();
+    if command.is_empty() {
+        return;
+    }
+    if let Err(e) = crate::orchestrator::run_check(worktree, command) {
+        let log = worktree.join(SETUP_FILE).with_extension("log");
+        if let Some(dir) = log.parent() {
+            // Sin un `.gitignore`, git vería el log como un archivo sin seguimiento y el worktree
+            // quedaría sucio: no se podría fusionar la rama ni borrarlo.
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(dir.join(".gitignore"), "*\n");
+        }
+        let _ = std::fs::write(log, e);
+    }
 }
 
 /// Los worktrees que Orion creó en `repo` (los de ramas `orion/…`): su carpeta y su rama.
@@ -619,6 +652,39 @@ no-existe
         // Nada se escribió fuera del worktree ni con la ruta absoluta.
         assert_eq!(std::fs::read_dir(&wt).unwrap().count(), 2);
         assert!(!wt.join("afuera.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn setup_runs_in_the_new_worktree() {
+        let base = std::env::temp_dir().join(format!("orion-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("proyecto");
+        std::fs::create_dir_all(repo.join(".orion")).unwrap();
+        let run = |args: &[&str]| git(&repo, args).unwrap();
+        run(&["init", "-q"]);
+        run(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ]);
+        // Sirve en cmd y en sh: crea un archivo en la carpeta donde corre.
+        std::fs::write(repo.join(SETUP_FILE), "echo ok> listo.txt\n").unwrap();
+
+        let wt = create_worktree(&repo, "con setup", None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(wt.join("listo.txt"))
+                .unwrap()
+                .trim(),
+            "ok"
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
