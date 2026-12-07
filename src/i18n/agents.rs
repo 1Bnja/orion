@@ -3206,4 +3206,13 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "«{title}» wurde automatisch genehmigt (automatische Runde)",
         ],
     ),
+    (
+        "Abre una terminal en su worktree y escribe el comando de .orion/run",
+        [
+            "Opens a terminal in its worktree and types the command from .orion/run",
+            "Abre um terminal no seu worktree e digita o comando de .orion/run",
+            "Ouvre un terminal dans son worktree et saisit la commande de .orion/run",
+            "Öffnet ein Terminal in seinem Worktree und gibt den Befehl aus .orion/run ein",
+        ],
+    ),
 ];

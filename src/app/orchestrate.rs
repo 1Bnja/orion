@@ -26,7 +26,8 @@ use crate::i18n::{t, tf};
 use crate::orchestrator::{
     Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, add_subtask, agent_command, conflict_note,
     forbid_parallel, gate, has_commits, launch_blocker, map_files, prepare_worktree, project_check,
-    project_instructions, remove_subtask, run_check, suggest_executors, toggle_dependency,
+    project_instructions, project_run, remove_subtask, run_check, suggest_executors,
+    toggle_dependency,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -203,6 +204,17 @@ impl Run {
             | Run::Checking { branch, .. }
             | Run::CheckFailed { branch, .. } => Some(branch),
             Run::Waiting | Run::Blocked(_) => None,
+        }
+    }
+
+    /// La pestaña del agente de esta subtarea, si sigue asociada.
+    fn pane(&self) -> Option<u64> {
+        match self {
+            Run::Working { pane, .. } => Some(*pane),
+            Run::Review { pane, .. }
+            | Run::Checking { pane, .. }
+            | Run::CheckFailed { pane, .. } => *pane,
+            Run::Done { .. } | Run::Closed { .. } | Run::Waiting | Run::Blocked(_) => None,
         }
     }
 
@@ -1132,6 +1144,38 @@ impl Orion {
                     let found = self.tabs.iter().position(|t| t.agent_run == Some(pane));
                     if let Some(tab) = found {
                         (self.active, self.orchestrate.open) = (tab, false);
+                    }
+                }
+                Intent::Try(i) => {
+                    let info = o.plan.get(i).and_then(|(_, run)| {
+                        let branch = run.branch()?.to_owned();
+                        Some((o.dir.clone(), branch, run.pane()))
+                    });
+                    if let Some((repo, branch, pane)) = info {
+                        let worktree = crate::agents::worktree_path(&repo, &branch);
+                        let command = project_run(&worktree).or_else(|| project_run(&repo));
+                        let found = pane
+                            .and_then(|id| self.tabs.iter().position(|t| t.agent_run == Some(id)));
+                        self.orchestrate.open = false;
+                        let new_idx = if let Some(tab) = found {
+                            self.active = tab;
+                            self.split_in(ctx, true, Some(&worktree))
+                        } else {
+                            let idx = self.new_tab_in(ctx, None, Some(&worktree));
+                            if let Some(tab) = idx.and_then(|j| self.tabs.get_mut(j)) {
+                                tab.repo = Some(repo);
+                                tab.worktree = Some(worktree);
+                                tab.branch = Some(branch);
+                            }
+                            idx
+                        };
+                        if let Some(command) = command
+                            && let Some(session) = new_idx.and_then(|j| self.tabs.get(j)?.focused())
+                        {
+                            let shell = &crate::pty::SHELLS[session.kind];
+                            let input = crate::agents::launch_input(shell, None, &command);
+                            session.write(input.as_bytes());
+                        }
                     }
                 }
                 Intent::EditConfig => {

@@ -72,6 +72,8 @@ pub(super) enum Intent {
     Auto(usize, bool),
     /// Ir a la pestaña del panel con ese id.
     Reveal(u64),
+    /// Abrir una terminal en el worktree de esa subtarea para probarla.
+    Try(usize),
     /// Abrir Configuración → Agentes para agregar ejecutores.
     EditConfig,
     /// Ver el orquestador del proyecto con ese índice (una pestaña de arriba).
@@ -1523,6 +1525,17 @@ fn review_actions(ui: &mut Ui, i: usize, failed: bool, out: &mut Vec<Intent>) {
         {
             out.push(Intent::Approve(i));
         }
+        if Button::new(t("Probar"), Kind::Secondary)
+            .icon(Icon::Terminal)
+            .small()
+            .show(ui)
+            .on_hover_text(t(
+                "Abre una terminal en su worktree y escribe el comando de .orion/run",
+            ))
+            .clicked()
+        {
+            out.push(Intent::Try(i));
+        }
         if Button::new(t("Descartar"), Kind::Danger)
             .small()
             .show(ui)
@@ -1727,6 +1740,19 @@ fn running(
                                 .clicked()
                         {
                             out.push(Intent::Retry(i));
+                        }
+                        if run.branch().is_some()
+                            && !matches!(run, Run::Review { .. } | Run::CheckFailed { .. })
+                            && Button::new(t("Probar"), Kind::Secondary)
+                                .icon(Icon::Terminal)
+                                .small()
+                                .show(ui)
+                                .on_hover_text(t(
+                                    "Abre una terminal en su worktree y escribe el comando de .orion/run",
+                                ))
+                                .clicked()
+                        {
+                            out.push(Intent::Try(i));
                         }
                         if let Run::Working { pane, .. } = run {
                             // Plan B si la shell no avisa cuándo termina el agente (cmd, WSL).
