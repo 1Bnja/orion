@@ -33,6 +33,8 @@ const MAX_ZOOM: f32 = 4.0;
 const DIM_ALPHA: f32 = 0.18;
 /// Umbral de `zoom * radius` para dibujar la etiqueta debajo de un nodo sin foco.
 const LABEL_THRESHOLD: f32 = 9.0;
+/// Desplazamiento mínimo en puntos de pantalla para distinguir un arrastre real de un clic simple.
+const DRAG_PIN_THRESHOLD: f32 = 3.0;
 
 /// Geometría del panel inspector derecho.
 const INSPECTOR_DEFAULT_W: f32 = 270.0;
@@ -297,6 +299,8 @@ struct FileGraphView {
     selected: Option<usize>,
     hovered: Option<usize>,
     dragged: Option<usize>,
+    drag_origin: Option<Pos2>,
+    drag_moved: bool,
     panning: bool,
     /// Encuadra los nodos visibles en el primer frame en que conocemos el tamaño del lienzo.
     needs_fit: bool,
@@ -320,6 +324,8 @@ impl FileGraphView {
             selected: None,
             hovered: None,
             dragged: None,
+            drag_origin: None,
+            drag_moved: false,
             panning: false,
             needs_fit: true,
             inspector_w: INSPECTOR_DEFAULT_W,
@@ -346,6 +352,8 @@ impl FileGraphView {
         self.sim = sim;
         self.hovered = None;
         self.dragged = None;
+        self.drag_origin = None;
+        self.drag_moved = false;
         self.panning = false;
         self.needs_fit = true;
     }
@@ -455,6 +463,14 @@ impl FileGraphView {
                 self.needs_fit = true;
             }
 
+            if self.sim.has_pinned()
+                && icon_text_button(ui, Icon::ArrowBackUp, t("Soltar fijados"), true)
+                    .on_hover_text(t("Liberar todos los nodos fijados"))
+                    .clicked()
+            {
+                self.sim.unpin_all();
+            }
+
             if icon_text_button(ui, Icon::Refresh, t("Recargar"), !busy).clicked() && !busy {
                 reload = true;
             }
@@ -495,6 +511,8 @@ impl FileGraphView {
         let mut close = false;
         let mut jump_to: Option<usize> = None;
         let mut open_selected = false;
+        let mut unpin_selected = false;
+        let is_pinned = self.sim.is_pinned(idx);
 
         let node = &self.graph.nodes[idx];
         let name = node.name.clone();
@@ -558,9 +576,19 @@ impl FileGraphView {
                 path_resp.on_hover_text(&path);
 
                 ui.add_space(6.0);
-                if icon_text_button(ui, Icon::ExternalLink, t("Abrir archivo"), true).clicked() {
-                    open_selected = true;
-                }
+                ui.horizontal_wrapped(|ui| {
+                    if icon_text_button(ui, Icon::ExternalLink, t("Abrir archivo"), true).clicked()
+                    {
+                        open_selected = true;
+                    }
+                    if is_pinned
+                        && icon_text_button(ui, Icon::ArrowBackUp, t("Soltar nodo"), true)
+                            .on_hover_text(t("Volver a mover este nodo con la física"))
+                            .clicked()
+                    {
+                        unpin_selected = true;
+                    }
+                });
 
                 ui.add_space(6.0);
                 ui.separator();
@@ -636,6 +664,9 @@ impl FileGraphView {
         }
         if open_selected {
             open_node(&self.graph.root, &path);
+        }
+        if unpin_selected {
+            self.sim.unpin(idx);
         }
         if close {
             self.selected = None;
@@ -761,10 +792,13 @@ impl FileGraphView {
                 )
             {
                 self.dragged = Some(idx);
+                self.drag_origin = Some(pos);
+                self.drag_moved = false;
                 self.panning = false;
-                self.sim.wake_drag();
             } else {
                 self.dragged = None;
+                self.drag_origin = None;
+                self.drag_moved = false;
                 self.panning = true;
             }
         }
@@ -772,10 +806,19 @@ impl FileGraphView {
         if response.dragged_by(PointerButton::Primary) {
             if let Some(idx) = self.dragged {
                 if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                    self.sim.pos[idx] =
-                        screen_to_world(pointer, center, self.camera.pan, self.camera.zoom);
-                    self.sim.vel[idx] = Vec2::ZERO;
-                    self.sim.wake_drag();
+                    if !self.drag_moved
+                        && self
+                            .drag_origin
+                            .is_some_and(|start| (pointer - start).length() >= DRAG_PIN_THRESHOLD)
+                    {
+                        self.drag_moved = true;
+                    }
+                    if self.drag_moved {
+                        self.sim.pos[idx] =
+                            screen_to_world(pointer, center, self.camera.pan, self.camera.zoom);
+                        self.sim.vel[idx] = Vec2::ZERO;
+                        self.sim.wake_drag();
+                    }
                 }
             } else if self.panning {
                 self.camera.pan += response.drag_delta();
@@ -783,13 +826,22 @@ impl FileGraphView {
         }
 
         if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
-            self.dragged = None;
+            if let Some(idx) = self.dragged.take()
+                && self.drag_moved
+            {
+                let world = self.sim.pos[idx];
+                self.sim.pin(idx, world);
+            }
+            self.drag_origin = None;
+            self.drag_moved = false;
             self.panning = false;
         }
 
-        // Hover, clic y doble clic.
+        let active_drag = self.dragged.filter(|_| self.drag_moved);
+
+        // Hover, clic, clic derecho (soltar fijado) y doble clic.
         let pointer_pos = ui.input(|i| i.pointer.hover_pos());
-        self.hovered = self.dragged.or_else(|| {
+        self.hovered = active_drag.or_else(|| {
             pointer_pos.filter(|p| rect.contains(*p)).and_then(|p| {
                 hit_test(
                     p,
@@ -831,9 +883,26 @@ impl FileGraphView {
                 )
             });
             self.selected = hit;
+        } else if response.clicked_by(PointerButton::Secondary) {
+            let hit = response.interact_pointer_pos().and_then(|p| {
+                hit_test(
+                    p,
+                    center,
+                    self.camera.pan,
+                    self.camera.zoom,
+                    &self.graph,
+                    &self.sim.pos,
+                    self.show_orphans,
+                )
+            });
+            if let Some(idx) = hit
+                && self.sim.is_pinned(idx)
+            {
+                self.sim.unpin(idx);
+            }
         }
 
-        if self.dragged.is_some() || self.panning {
+        if active_drag.is_some() || self.panning {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         } else if self.hovered.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -843,8 +912,8 @@ impl FileGraphView {
 
         // Paso de simulación física: pide repintado solo mientras sigue despierta o se arrastra.
         self.sim
-            .step(&self.graph, &self.forces, self.show_orphans, self.dragged);
-        if !self.sim.sleeping || self.dragged.is_some() {
+            .step(&self.graph, &self.forces, self.show_orphans, active_drag);
+        if !self.sim.sleeping || active_drag.is_some() {
             ui.ctx().request_repaint();
         }
 
@@ -1015,6 +1084,23 @@ impl FileGraphView {
                 } else if !dimmed {
                     painter.circle_stroke(screen, r, Stroke::new(0.8, mix(th.bg, fill, 0.55)));
                 }
+
+                if self.sim.is_pinned(i) {
+                    let pin_alpha = if dimmed { DIM_ALPHA } else { 0.85 };
+                    let ring_r = if is_primary { r + 2.8 } else { r + 2.4 };
+                    painter.circle_stroke(
+                        screen,
+                        ring_r,
+                        Stroke::new(1.2, th.fg.gamma_multiply(pin_alpha)),
+                    );
+                    if r >= 4.0 {
+                        painter.circle_filled(
+                            screen,
+                            (r * 0.28).clamp(1.5, 2.8),
+                            th.bg.gamma_multiply(pin_alpha),
+                        );
+                    }
+                }
             }
         }
 
@@ -1069,14 +1155,24 @@ impl FileGraphView {
         // Tooltip discreto en la esquina inferior izquierda cuando se apunta un nodo.
         if let Some(idx) = self.hovered {
             let n = &self.graph.nodes[idx];
-            let info = tf(
-                "{path} · {incoming} entrantes · {outgoing} salientes",
-                &[
-                    ("path", &n.path),
-                    ("incoming", &n.incoming.to_string()),
-                    ("outgoing", &n.outgoing.to_string()),
-                ],
-            );
+            let incoming_s = n.incoming.to_string();
+            let outgoing_s = n.outgoing.to_string();
+            let args = [
+                ("path", n.path.as_str()),
+                ("incoming", incoming_s.as_str()),
+                ("outgoing", outgoing_s.as_str()),
+            ];
+            let info = if self.sim.is_pinned(idx) {
+                tf(
+                    "{path} · {incoming} entrantes · {outgoing} salientes · fijado (clic derecho para soltar)",
+                    &args,
+                )
+            } else {
+                tf(
+                    "{path} · {incoming} entrantes · {outgoing} salientes",
+                    &args,
+                )
+            };
             let galley = painter.layout_no_wrap(info, FontId::proportional(11.5), th.fg);
             let pad = vec2(8.0, 4.0);
             let badge = Rect::from_min_size(
@@ -1604,5 +1700,213 @@ mod tests {
         assert_eq!(view.graph.nodes[sel].path, "src/a.rs");
         assert!(view.needs_fit);
         assert!(!view.sim.sleeping);
+    }
+
+    #[test]
+    fn pinned_node_stays_fixed_and_pulls_neighbors_to_rest() {
+        let graph = build_from_sources(
+            PathBuf::from("/repo"),
+            &[
+                ("src/main.rs", "mod a;\nmod c;"),
+                ("src/a.rs", "mod b;"),
+                ("src/b.rs", ""),
+                ("src/c.rs", ""),
+                ("docs/orphan.md", ""),
+            ],
+        );
+        let main_idx = graph
+            .nodes
+            .iter()
+            .position(|n| n.path == "src/main.rs")
+            .unwrap();
+        let a_idx = graph
+            .nodes
+            .iter()
+            .position(|n| n.path == "src/a.rs")
+            .unwrap();
+        let c_idx = graph
+            .nodes
+            .iter()
+            .position(|n| n.path == "src/c.rs")
+            .unwrap();
+
+        let mut sim = Simulation::new(&graph);
+        let forces = Forces::default();
+        for _ in 0..1000 {
+            sim.step(&graph, &forces, true, None);
+            if sim.sleeping {
+                break;
+            }
+        }
+        assert!(sim.sleeping);
+
+        let target = pos2(450.0, -300.0);
+        let before_a = (sim.pos[a_idx] - target).length();
+        let before_c = (sim.pos[c_idx] - target).length();
+
+        sim.pin(main_idx, target);
+        assert!(sim.is_pinned(main_idx));
+        assert!(sim.has_pinned());
+        assert!(!sim.sleeping);
+
+        for _ in 0..1200 {
+            sim.step(&graph, &forces, true, None);
+            assert_eq!(sim.pos[main_idx], target);
+            assert_eq!(sim.vel[main_idx], Vec2::ZERO);
+            if sim.sleeping {
+                break;
+            }
+        }
+
+        assert!(
+            sim.sleeping,
+            "la simulación debería volver a dormir alrededor del nodo fijado (energía={})",
+            sim.energy
+        );
+        for (p, v) in sim.pos.iter().zip(&sim.vel) {
+            assert!(p.x.is_finite() && p.y.is_finite(), "posición no finita");
+            assert!(v.x.is_finite() && v.y.is_finite(), "velocidad no finita");
+        }
+        let after_a = (sim.pos[a_idx] - target).length();
+        let after_c = (sim.pos[c_idx] - target).length();
+        assert!(
+            after_a < before_a * 0.5,
+            "a.rs debería seguir al nodo fijado (antes={before_a}, después={after_a})"
+        );
+        assert!(
+            after_c < before_c * 0.5,
+            "c.rs debería seguir al nodo fijado (antes={before_c}, después={after_c})"
+        );
+    }
+
+    #[test]
+    fn pinned_node_works_with_barnes_hut_large_graph() {
+        let graph = synthetic_graph(220);
+        assert!(graph.nodes.len() > BARNES_HUT_THRESHOLD);
+
+        let mut sim = Simulation::new(&graph);
+        let forces = Forces::default();
+        for _ in 0..1200 {
+            sim.step(&graph, &forces, true, None);
+            if sim.sleeping {
+                break;
+            }
+        }
+        assert!(sim.sleeping);
+
+        // El nodo 0 es el centro del primer cluster, conectado a los nodos 1..10.
+        let target = pos2(800.0, 600.0);
+        let before_avg: f32 = (1..10).map(|i| (sim.pos[i] - target).length()).sum::<f32>() / 9.0;
+
+        sim.pin(0, target);
+        for _ in 0..1500 {
+            sim.step(&graph, &forces, true, None);
+            assert_eq!(sim.pos[0], target);
+            assert_eq!(sim.vel[0], Vec2::ZERO);
+            if sim.sleeping {
+                break;
+            }
+        }
+
+        assert!(
+            sim.sleeping,
+            "Barnes-Hut debería dormir tras fijar un nodo (energía={})",
+            sim.energy
+        );
+        for (p, v) in sim.pos.iter().zip(&sim.vel) {
+            assert!(p.x.is_finite() && p.y.is_finite(), "posición no finita");
+            assert!(v.x.is_finite() && v.y.is_finite(), "velocidad no finita");
+        }
+
+        let after_avg: f32 = (1..10).map(|i| (sim.pos[i] - target).length()).sum::<f32>() / 9.0;
+        assert!(
+            after_avg < before_avg * 0.5,
+            "vecinos en Barnes-Hut deberían seguir al nodo fijado (antes={before_avg}, después={after_avg})"
+        );
+    }
+
+    #[test]
+    fn unpin_and_unpin_all_release_nodes_and_wake_simulation() {
+        let graph = build_from_sources(
+            PathBuf::from("/repo"),
+            &[
+                ("src/main.rs", "mod a;"),
+                ("src/a.rs", ""),
+                ("src/b.rs", ""),
+            ],
+        );
+        let main_idx = graph
+            .nodes
+            .iter()
+            .position(|n| n.path == "src/main.rs")
+            .unwrap();
+        let b_idx = graph
+            .nodes
+            .iter()
+            .position(|n| n.path == "src/b.rs")
+            .unwrap();
+
+        let mut sim = Simulation::new(&graph);
+        let forces = Forces::default();
+        let p_main = pos2(400.0, 0.0);
+        let p_b = pos2(-400.0, 0.0);
+        sim.pin(main_idx, p_main);
+        sim.pin(b_idx, p_b);
+
+        for _ in 0..1200 {
+            sim.step(&graph, &forces, true, None);
+            if sim.sleeping {
+                break;
+            }
+        }
+        assert!(sim.sleeping);
+
+        // Soltar solo `main` debe despertar la simulación y moverlo, manteniendo `b` fijo.
+        sim.unpin(main_idx);
+        assert!(!sim.is_pinned(main_idx));
+        assert!(sim.is_pinned(b_idx));
+        assert!(sim.has_pinned());
+        assert!(!sim.sleeping);
+
+        for _ in 0..30 {
+            sim.step(&graph, &forces, true, None);
+        }
+        assert!(
+            (sim.pos[main_idx] - p_main).length() > 1.0,
+            "el nodo liberado debería responder a las fuerzas"
+        );
+        assert_eq!(sim.pos[b_idx], p_b);
+        assert_eq!(sim.vel[b_idx], Vec2::ZERO);
+
+        for _ in 0..1200 {
+            sim.step(&graph, &forces, true, None);
+            if sim.sleeping {
+                break;
+            }
+        }
+        assert!(sim.sleeping);
+
+        // Soltar todos libera `b` y vuelve a despertar la simulación.
+        sim.unpin_all();
+        assert!(!sim.has_pinned());
+        assert!(!sim.is_pinned(b_idx));
+        assert!(!sim.sleeping);
+
+        for _ in 0..30 {
+            sim.step(&graph, &forces, true, None);
+        }
+        assert!(
+            (sim.pos[b_idx] - p_b).length() > 1.0,
+            "b.rs debería moverse tras unpin_all"
+        );
+
+        // Reemplazar por un grafo más chico mantiene el estado de fijados consistente y en rango.
+        let mut view = FileGraphView::new(graph);
+        view.sim.pin(2, pos2(100.0, 100.0));
+        assert!(view.sim.has_pinned());
+        let smaller = build_from_sources(PathBuf::from("/repo"), &[("src/only.rs", "")]);
+        view.replace(smaller);
+        assert!(!view.sim.has_pinned());
+        assert!(!view.sim.is_pinned(2));
     }
 }
