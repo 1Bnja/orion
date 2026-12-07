@@ -1,7 +1,8 @@
 # Configuration reference
 
 Every setting can be changed from the Settings window (`Ctrl+,`, or `Cmd+,` on macOS) or by
-editing `config.toml` directly. Changes apply as soon as the file is saved, with no restart needed.
+editing `config.toml` directly. Changes apply as soon as the file is saved, with no restart needed,
+except `renderer`, which applies on restart.
 
 | Platform | Location |
 |---|---|
@@ -25,8 +26,10 @@ Orion also stores two files next to `config.toml`:
 language = "en"         # en, es, pt, fr, de; omit it to follow the system language
 theme = "Orion"         # Orion, Vercel, Tokyo Night, Catppuccin Mocha, Dracula, Gruvbox, Catppuccin Latte
 shell = "PowerShell"    # the shell used for new tabs
-backdrop = "Mica"       # Ninguno, Mica or Acrílico
+backdrop = "Mica"       # Ninguno, Mica or Acrílico (none, Mica, acrylic): the values the file takes
 check_updates = true    # check GitHub Releases for a new version on launch
+ui_scale = 1.0          # size of the whole interface, text included; 1.0 = the system scale
+renderer = "Automático" # Automático, DirectX 12, Vulkan, Metal or OpenGL (those available); on restart
 
 [font]
 family = "Cascadia Mono"  # an installed font, or the path to a .ttf / .otf file
@@ -39,6 +42,9 @@ of `theme`; **Settings → Colors** writes it. They are edits to the current the
 theme in Settings or the palette first saves them as your own theme (`[[custom_theme]]`, named
 "<theme> custom") and switches to the new one clean. A hand-written `theme` + `[colors]` still
 applies those colors on top of that theme.
+
+`Ctrl+=`, `Ctrl+-` and `Ctrl+0` zoom the whole interface (`Cmd` on macOS); the result is saved as
+`ui_scale`.
 
 `Ctrl+click` on a file path opens it in your editor (`code`, if installed) or in the default
 application.
@@ -60,10 +66,14 @@ worktree = true
 | `name` | How the agent appears in menus and on its tab. Required. |
 | `command` | What is typed into the shell to launch it. Anything you can run in a terminal works. Required. |
 | `worktree` | Optional, `false` by default. When `true`, Orion first creates a git worktree in `.orion/worktrees/` on a new branch (`orion/<name>-1`, `orion/<name>-2`, and so on) so several agents can work in parallel. |
+| `id` | Optional, for the orchestrator only. The id the profile has in the catalog; by default it comes from `name` (`"My agent"` → `my-agent`). |
+| `use_for` | For the orchestrator. A sentence telling the planner when to choose this profile. Needs `executor`. |
+| `executor` | For the orchestrator. The interactive command with `{prompt}`, which runs each subtask. Needs `use_for`. |
 
 Installed CLIs such as Claude Code, Codex, Gemini CLI, OpenCode and Aider are detected
-automatically and need no profile. Add one only to pass options (a model, a flag) or to enable
-`worktree`. A profile with the same `command` as a detected agent replaces it in the menu.
+automatically and need no profile. Add one only to pass options (a model, a flag), to enable
+`worktree`, or to use it in the orchestrator. A profile with the same `command` as a detected agent
+replaces it in the menu.
 
 ### Worktrees
 
@@ -71,6 +81,13 @@ Worktrees live in `.orion/worktrees/` inside the repository, which Orion git-ign
 Files that git ignores, such as `.env`, are not present in a new worktree. To copy them over, list
 them in a `.worktreeinclude` file at the repository root: one relative path per line, files or
 folders. Absolute paths and `..` are skipped.
+
+Then, in each new worktree, Orion runs the command in `.orion/setup` at the repository root, once,
+after the `.worktreeinclude` files are copied. Use it to prepare the worktree: install dependencies,
+copy a `.env` that needs some logic, fetch packages. It runs as a shell command in the worktree
+(`cmd /C` on Windows, `sh -c` elsewhere) and is stopped after 30 minutes. If it fails, the worktree
+is kept as it is and the output is saved in `.orion/setup.log` inside the worktree. Orion does not
+show an error message for it.
 
 Worktrees are never deleted automatically. Palette → **Clean up Orion worktrees** removes those
 no tab is using, skipping any with uncommitted changes. A branch is deleted only once its work is
@@ -89,13 +106,35 @@ are grouped into rounds by their dependencies, and each card shows the agent's e
 latest line of activity.
 
 Planning requires at least one supported CLI installed and signed in: Claude Code, Gemini CLI,
-Codex, Qwen Code or Antigravity.
+Codex, Qwen Code, Antigravity or OpenCode (with at least one model listed by `opencode models`).
 
 ### Shared instructions
 
 Rules that apply to every subtask ("run the tests", "commit on your branch") go once in
 `.orion/instructions.md` at the repository root. Orion appends that text to each subtask's prompt.
 Commit the file to share those rules with your team.
+
+### Test and check commands
+
+Two optional files at the repository root add commands to the subtask flow:
+
+- `.orion/run` is the command that the **Test** button types into a terminal opened in the
+  subtask's worktree, such as `npm run dev` or `cargo run`. If the worktree has no `.orion/run`, Orion
+  uses the repository's. If the subtask already has an agent tab, the terminal opens beside it.
+- `.orion/check` runs in the subtask's worktree when its agent finishes, before its changes go to
+  review. The subtask shows "checking" while it runs (stopped after 30 minutes). If the command fails,
+  the subtask is flagged, and its output goes back to the agent when you ask it for changes.
+
+### Choosing executors
+
+- `auto_executors` (default `true`) offers the installed CLIs that have a verified interactive
+  template (Codex, OpenCode, Gemini CLI and others) as executors. With `false`, only the Claude
+  models, your profiles and your `[[executor]]` blocks are offered.
+- `disabled_executors` is a list of the ids of detected CLIs to leave out, for example
+  `["codex"]`. Settings → Agents writes it.
+- `simple_executor` and `complex_executor` are the executors the orchestrator preselects for simple
+  and complex subtasks (defaults: `claude-haiku-5-5` and `claude-opus-5-5`). An empty value lets the
+  planner choose.
 
 ### Executors: `[[executor]]`
 
@@ -138,8 +177,8 @@ Requirements and behavior:
 To test a command, replace `{prompt}` with a short text and run it in a regular Orion tab: it
 should open the agent with that text already submitted.
 
-See [`agent-providers.md`](agent-providers.md) (in Spanish) for the list of supported CLIs and
-the source of each command template.
+See [`agent-providers.md`](agent-providers.md) for the list of supported CLIs and the source of
+each command template.
 
 ## Project map: `AGENTS.md`
 

@@ -1,108 +1,107 @@
-# Agentes y ejecutores
+# Agents and executors
 
-`src/agents.rs::PROVIDERS` es un slice: agregar un CLI requiere un bloque `Provider`.
-`binary` sirve para detectarlo y `command` abre su sesión desde la paleta.
-`install` contiene una URL oficial de instalación; Orion no instala agentes automáticamente.
-`executor` solo se define si existe una forma verificada de enviar el prompt inicial y
-mantener una sesión interactiva. `use_for` describe su utilidad al planificador.
+`src/agents.rs::PROVIDERS` is a slice: adding a CLI requires a `Provider` block.
+`binary` is used to detect it and `command` opens its session from the palette.
+`install` holds an official installation URL; Orion does not install agents automatically.
+`executor` is only defined if there is a verified way to send the initial prompt and keep an
+interactive session. `use_for` describes its usefulness to the planner.
 
-El catálogo incluye los providers con plantilla y filtra los binarios disponibles antes
-de planificar, con la misma detección de instalaciones rotas que la paleta. La presencia
-del binario no comprueba credenciales, modelos ni la configuración propia del CLI.
-Para planificar sirve cualquiera de estos CLIs instalados; la ventana muestra solo los que encuentra:
-Claude Code (`claude -p` con `--json-schema`), Gemini CLI (`gemini --approval-mode plan -p`),
-Codex (`codex exec --sandbox read-only -`), Qwen Code (como Gemini) y Antigravity
-(`agy --mode plan -p` con `--json-schema`, el prompt como argumento). Gemini, Codex y Qwen reciben
-el esquema en las instrucciones y usan la cuenta configurada en su propio CLI.
+The catalog includes the providers with a template and filters out the binaries that are
+available before planning, with the same detection of broken installations as the palette. The
+presence of the binary does not check credentials, models or the CLI's own configuration. Any of
+these installed CLIs can be used for planning; the window shows only the ones it finds: Claude Code
+(`claude -p` with `--json-schema`), Gemini CLI (`gemini --approval-mode plan -p`), Codex
+(`codex exec --sandbox read-only -`), Qwen Code (like Gemini) and Antigravity (`agy --mode plan -p`
+with `--json-schema`, the prompt as an argument). Gemini, Codex and Qwen receive the schema in the
+instructions and use the account configured in their own CLI.
 
-## Modelos de Codex
+## Codex models
 
-Codex guarda la lista de modelos que le da su servidor en `~/.codex/models_cache.json`
-(o en `$CODEX_HOME`). `cli_models::codex_models` la lee sin red, se queda con los de
-`visibility = "list"` ordenados por `priority` y descarta los nombres que no se podrían poner
-en una shell sin comillas. Sin esa caché, Codex se ofrece solo con su modelo configurado.
+Codex stores the list of models its server provides in `~/.codex/models_cache.json` (or in
+`$CODEX_HOME`). `cli_models::codex_models` reads it without network access, keeps the ones with
+`visibility = "list"` sorted by `priority`, and discards names that could not be written in an
+unquoted shell. Without that cache, Codex is offered only with its configured model.
 
-- **Planificador:** además de «Codex» (el modelo de su `config.toml`), hay uno por modelo, con
-  id `codex-<modelo>` y `codex exec -m <modelo> --sandbox read-only -`. La lista se arma una
-  vez al abrir Orion; un modelo nuevo aparece al reiniciar.
-- **Ejecutores:** con la lista, Codex entra al equipo con un ejecutor por modelo
-  (`codex-<modelo>`, `codex -m <modelo> {prompt}`) en vez del genérico `codex`. En
-  Configuración → Agentes, la tarjeta de Codex tiene un interruptor por modelo, que se guarda en
-  `disabled_executors`; apagar `codex` los deja fuera a todos.
+- **Planner:** besides "Codex" (the model in its `config.toml`), there is one per model, with id
+  `codex-<model>` and `codex exec -m <model> --sandbox read-only -`. The list is built once when
+  Orion opens; a new model appears after restarting.
+- **Executors:** with the list, Codex joins the team with one executor per model
+  (`codex-<model>`, `codex -m <model> {prompt}`) instead of the generic `codex`. In Settings →
+  Agents, the Codex card has a switch per model, saved in `disabled_executors`; turning off `codex`
+  leaves all of them out.
 
-Claude Code tampoco entra como agente detectado: sus modelos (Opus, Sonnet y Haiku) ya están en
-el catálogo, y un «Claude Code» con el modelo por defecto aparecería repetido en el equipo.
+Claude Code does not appear as a detected agent either: its models (Opus, Sonnet and Haiku) are
+already in the catalog, and a "Claude Code" with the default model would show up twice in the team.
 
-## Referencias de los comandos
+## Command references
 
-Revisadas el 26 de noviembre de 2026. Son comprobaciones documentales: los tests de Orion
-no ejecutan consultas reales a estos servicios.
+Reviewed on 26 November 2026. These are documentary checks: Orion's tests do not run real queries
+against these services.
 
-| CLI | Plantilla del ejecutor | Documentación oficial |
+| CLI | Executor template | Official documentation |
 | --- | --- | --- |
-| Claude Code | `claude {prompt}` | [Referencia CLI](https://code.claude.com/docs/en/cli-reference) |
-| Gemini CLI | `gemini --prompt-interactive {prompt}` | [Configuración](https://geminicli.com/docs/reference/configuration/) |
-| Antigravity CLI | `agy -i {prompt}` | [Referencia CLI](https://antigravity.google/docs/cli/reference/) |
-| Codex | `codex {prompt}` | [Referencia CLI](https://developers.openai.com/codex/cli/reference) |
-| OpenCode | `opencode --prompt {prompt}` | [Referencia CLI V1, TUI](https://opencode.ai/v1/docs/cli/) |
-| Qwen Code | `qwen --prompt-interactive {prompt}` | [Argumentos CLI](https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/settings.md) |
-| Copilot | `copilot -i {prompt}` | [Referencia CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) |
-| Cursor Agent | `cursor-agent {prompt}` | [Sesión interactiva con prompt inicial](https://cursor.com/docs/cli/overview), [instalación](https://cursor.com/docs/cli/installation) |
-| Goose | `goose run --interactive --text {prompt}` | [Tareas y continuación interactiva](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/running-tasks.md) |
-| Aider | Sin ejecutor: `--message` termina después de responder | [Opciones](https://aider.chat/docs/config/options.html) |
-| Kimi CLI | Sin ejecutor: `--prompt` termina después de responder | [Referencia CLI](https://moonshotai.github.io/kimi-cli/en/reference/kimi-command.html) |
-| Ollama | Sin ejecutor: `ollama launch` abre el selector de integraciones | [Referencia CLI](https://docs.ollama.com/cli) |
+| Claude Code | `claude {prompt}` | [CLI reference](https://code.claude.com/docs/en/cli-reference) |
+| Gemini CLI | `gemini --prompt-interactive {prompt}` | [Configuration](https://geminicli.com/docs/reference/configuration/) |
+| Antigravity CLI | `agy -i {prompt}` | [CLI reference](https://antigravity.google/docs/cli/reference/) |
+| Codex | `codex {prompt}` | [CLI reference](https://developers.openai.com/codex/cli/reference) |
+| OpenCode | `opencode --prompt {prompt}` | [CLI reference V1, TUI](https://opencode.ai/v1/docs/cli/) |
+| Qwen Code | `qwen --prompt-interactive {prompt}` | [CLI arguments](https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/settings.md) |
+| Copilot | `copilot -i {prompt}` | [CLI reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) |
+| Cursor Agent | `cursor-agent {prompt}` | [Interactive session with initial prompt](https://cursor.com/docs/cli/overview), [installation](https://cursor.com/docs/cli/installation) |
+| Goose | `goose run --interactive --text {prompt}` | [Running tasks and interactive continuation](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/running-tasks.md) |
+| Aider | No executor: `--message` exits after answering | [Options](https://aider.chat/docs/config/options.html) |
+| Kimi CLI | No executor: `--prompt` exits after answering | [CLI reference](https://moonshotai.github.io/kimi-cli/en/reference/kimi-command.html) |
+| Ollama | No executor: `ollama launch` opens the integration picker | [CLI reference](https://docs.ollama.com/cli) |
 
-Ollama no fija un modelo para el usuario. DeepSeek puede usarse mediante la configuración
-de OpenCode, Aider u otros clientes; no se presupone un binario `deepseek`.
+Ollama does not fix a model for the user. DeepSeek can be used through the configuration of
+OpenCode, Aider or other clients; no `deepseek` binary is assumed.
 
-## Configuración y precedencia
+## Configuration and precedence
 
-`auto_executors = true` es el valor predeterminado, también al leer un config anterior.
-Con `false` se omiten los providers automáticos; siguen los tres modelos de Claude,
-los perfiles y los bloques `[[executor]]` explícitos.
+`auto_executors = true` is the default, also when reading an older config. With `false`, the
+automatic providers are skipped; the three Claude models, the profiles and the explicit
+`[[executor]]` blocks remain.
 
-### Modelos de OpenCode (y de Ollama vía OpenCode)
+### OpenCode models (and Ollama via OpenCode)
 
-Orion lee los modelos de OpenCode con `opencode models` (una línea `provider/modelo`; los de
-Ollama aparecen ahí cuando el provider `ollama` está configurado) y, en vez del ejecutor
-genérico `opencode`, ofrece uno por modelo: `opencode -m <provider/modelo> --prompt {prompt}`,
-con id `opencode-<modelo>`. El `-m` fija el modelo y gana sobre el que OpenCode tenga
-seleccionado. En Configuración → Agentes cada modelo se apaga por separado; apagar `opencode`
-los apaga todos. Si `opencode models` falla o no lista nada, queda el genérico.
+Orion reads OpenCode's models with `opencode models` (one `provider/model` line each; Ollama models
+appear there when the `ollama` provider is configured) and, instead of the generic `opencode`
+executor, offers one per model: `opencode -m <provider/model> --prompt {prompt}`, with id
+`opencode-<model>`. The `-m` sets the model and wins over whichever one OpenCode has selected. In
+Settings → Agents each model can be turned off separately; turning off `opencode` turns off all of
+them. If `opencode models` fails or lists nothing, the generic executor remains.
 
-Los mismos modelos pueden **planificar**: Orion corre `opencode run -m <modelo> --agent plan`
-(el agente `plan` es de solo lectura) con el prompt por stdin, y lee el plan del texto como con
-Gemini o Qwen (no hace cumplir el esquema). Un modelo de Ollama sin tool-calling puede fallar al
-leer el repo.
+The same models can **plan**: Orion runs `opencode run -m <model> --agent plan` (the `plan` agent is
+read-only) with the prompt on stdin, and reads the plan from the text as it does with Gemini or Qwen
+(it does not enforce the schema). An Ollama model without tool-calling may fail when reading the repo.
 
-Un solo perfil puede servir para abrir una pestaña y ejecutar subtareas:
+A single profile can serve both to open a tab and to run subtasks:
 
 ```toml
 [[agent]]
 name = "OpenCode DeepSeek"
 command = "opencode -m deepseek/deepseek-v4-pro"
 worktree = true
-use_for = "programar con el modelo DeepSeek configurado en OpenCode"
+use_for = "coding with the DeepSeek model configured in OpenCode"
 executor = "opencode -m deepseek/deepseek-v4-pro --prompt {prompt}"
-# id = "deepseek" # opcional; por defecto: opencode-deepseek
+# id = "deepseek" # optional; default: opencode-deepseek
 ```
 
-El modelo del ejemplo debe existir en la configuración del cliente. `command` se usa
-en la paleta; `executor` recibe el prompt de la subtarea. El orquestador crea siempre
-un worktree por subtarea, independientemente de `worktree` del perfil.
-Para entrar al catálogo, un perfil necesita tanto `use_for` como `executor`.
+The model in the example must exist in the client's configuration. `command` is used in the
+palette; `executor` receives the subtask's prompt. The orchestrator always creates one worktree per
+subtask, regardless of the profile's `worktree`. To enter the catalog, a profile needs both
+`use_for` and `executor`.
 
-El id implícito es `agents::slug(name)`: minúsculas, letras y números Unicode,
-separadores convertidos a un guion, sin guiones iniciales o finales. Si no quedan
-letras ni números, usa `agent`. Un `id` explícito se conserva tal cual.
+The implicit id is `agents::slug(name)`: lowercase, Unicode letters and digits, separators
+converted to a hyphen, with no leading or trailing hyphens. If no letters or digits remain, it uses
+`agent`. An explicit `id` is kept as written.
 
-Para un mismo id gana, en este orden: **Claude < providers < perfiles < executors**.
-Dentro de cada capa gana la última definición. Los reemplazos mantienen su posición
-en el catálogo y nunca producen ids duplicados. `[[executor]]` conserva sus campos
-`id`, `use_for` y `command` y su comportamiento anterior.
+For a given id, the winner is, in this order: **Claude < providers < profiles < executors**.
+Within each layer the last definition wins. Replacements keep their position in the catalog and
+never produce duplicate ids. `[[executor]]` keeps its `id`, `use_for` and `command` fields and its
+previous behavior.
 
-`orchestrator::catalog_with_sources(&settings)` devuelve cada ejecutor junto con
-`ExecutorSource::{Claude, Detected, Profile, Executor}`. La procedencia refleja la
-definición ganadora; `Detected` es el origen del provider, y no garantiza que esté
-instalado. `catalog` devuelve las mismas entradas sin esa metadata.
+`orchestrator::catalog_with_sources(&settings)` returns each executor together with
+`ExecutorSource::{Claude, Detected, Profile, Executor}`. The source reflects the winning definition;
+`Detected` is the origin of the provider, and it does not guarantee that the CLI is installed.
+`catalog` returns the same entries without that metadata.
