@@ -2011,4 +2011,39 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
     ("Naranjo", ["Orange", "Laranja", "Orange", "Orange"]),
     ("Blanco", ["White", "Branco", "Blanc", "Weiß"]),
     ("Terminar", ["Finish", "Concluir", "Terminer", "Beenden"]),
+    (
+        "Soltar nodo",
+        ["Unpin node", "Soltar nó", "Libérer le nœud", "Knoten lösen"],
+    ),
+    (
+        "Volver a mover este nodo con la física",
+        [
+            "Let physics move this node again",
+            "Deixar a física mover este nó novamente",
+            "Laisser la physique déplacer ce nœud à nouveau",
+            "Diesen Knoten wieder von der Physik bewegen lassen",
+        ],
+    ),
+    (
+        "Soltar fijados",
+        ["Unpin all", "Soltar fixados", "Tout libérer", "Alle lösen"],
+    ),
+    (
+        "Liberar todos los nodos fijados",
+        [
+            "Release all pinned nodes",
+            "Liberar todos os nós fixados",
+            "Libérer tous les nœuds épinglés",
+            "Alle fixierten Knoten lösen",
+        ],
+    ),
+    (
+        "{path} · {incoming} entrantes · {outgoing} salientes · fijado (clic derecho para soltar)",
+        [
+            "{path} · {incoming} incoming · {outgoing} outgoing · pinned (right-click to unpin)",
+            "{path} · {incoming} entrando · {outgoing} saindo · fixado (clique direito para soltar)",
+            "{path} · {incoming} entrants · {outgoing} sortants · épinglé (clic droit pour libérer)",
+            "{path} · {incoming} eingehend · {outgoing} ausgehend · fixiert (Rechtsklick zum Lösen)",
+        ],
+    ),
 ];

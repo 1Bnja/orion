@@ -300,6 +300,9 @@ pub(super) fn pair_repulsion(
 pub(super) struct Simulation {
     pub(super) pos: Vec<Pos2>,
     pub(super) vel: Vec<Vec2>,
+    /// Nodos fijados por el usuario (estilo `fx`/`fy` de D3-force): no se mueven con las fuerzas,
+    /// pero siguen ejerciendo repulsión y tirando de sus aristas.
+    pinned: Vec<bool>,
     /// Búfer reutilizable de fuerzas por paso para evitar asignaciones en cada frame.
     pub(super) acc: Vec<Vec2>,
     /// Temperatura de enfriamiento `(0..=1]` que escala las fuerzas aplicadas en cada paso.
@@ -350,6 +353,7 @@ impl Simulation {
         Self {
             pos,
             vel: vec![Vec2::ZERO; n],
+            pinned: vec![false; n],
             acc: vec![Vec2::ZERO; n],
             alpha: 1.0,
             energy: f32::INFINITY,
@@ -367,6 +371,43 @@ impl Simulation {
         self.sleeping = false;
     }
 
+    /// Fija el nodo `idx` en `pos` (velocidad cero) y despierta la simulación para que sus vecinos
+    /// terminen de acomodarse a su alrededor.
+    pub(super) fn pin(&mut self, idx: usize, pos: Pos2) {
+        if idx < self.pos.len() && pos.x.is_finite() && pos.y.is_finite() {
+            self.pos[idx] = pos;
+            self.vel[idx] = Vec2::ZERO;
+            self.pinned[idx] = true;
+            self.wake_drag();
+        }
+    }
+
+    /// Suelta un nodo fijado y despierta la simulación para que vuelva a responder a las fuerzas.
+    pub(super) fn unpin(&mut self, idx: usize) {
+        if let Some(slot) = self.pinned.get_mut(idx)
+            && *slot
+        {
+            *slot = false;
+            self.wake();
+        }
+    }
+
+    /// Suelta todos los nodos fijados y despierta la simulación si había alguno.
+    pub(super) fn unpin_all(&mut self) {
+        if self.has_pinned() {
+            self.pinned.fill(false);
+            self.wake();
+        }
+    }
+
+    pub(super) fn is_pinned(&self, idx: usize) -> bool {
+        self.pinned.get(idx).copied().unwrap_or(false)
+    }
+
+    pub(super) fn has_pinned(&self) -> bool {
+        self.pinned.iter().any(|&p| p)
+    }
+
     /// Ejecuta un paso de integración física; duerme automáticamente si la energía cae bajo
     /// `REST_ENERGY` y no hay ningún nodo siendo arrastrado.
     pub(super) fn step(
@@ -380,7 +421,7 @@ impl Simulation {
             return;
         }
         let n = graph.nodes.len();
-        if n == 0 || self.pos.len() != n {
+        if n == 0 || self.pos.len() != n || self.pinned.len() != n {
             self.energy = 0.0;
             self.sleeping = true;
             return;
@@ -460,7 +501,7 @@ impl Simulation {
         let scale = self.alpha;
         let mut energy = 0.0_f32;
         for &i in &visible {
-            if Some(i) == dragged {
+            if Some(i) == dragged || self.is_pinned(i) {
                 self.vel[i] = Vec2::ZERO;
                 continue;
             }
