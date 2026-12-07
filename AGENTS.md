@@ -149,10 +149,10 @@ rest of the file is written by people.
 
 **docs**
 
-- `agent-providers.md` — Agentes y ejecutores
+- `agent-providers.md` — Agents and executors
 - `configuration.md` — Configuration reference
-- `estructura-informe.md` — Informe de estructura
-- `qa-informe.md` — Informe de QA: bugs, gaps y mejoras
+- `estructura-informe.md` — Structure report
+- `qa-informe.md` — QA report: bugs, gaps and improvements
 
 **scripts**
 

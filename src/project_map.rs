@@ -139,9 +139,15 @@ fn merge(before: Option<&str>, listing: &str) -> String {
     };
     match (before.find(START), before.find(END)) {
         (Some(a), Some(b)) if b > a => {
-            // El bloque ya trae su salto, así que se come el que seguía al marcador (si lo había:
-            // `min` porque el archivo puede terminar justo ahí).
-            let rest = (b + END.len() + 1).min(before.len());
+            // El bloque ya trae su salto, así que se come el que seguía al marcador. Con CRLF (un
+            // checkout de Windows) son dos caracteres: si solo se comiera el `\r`, cada pasada
+            // dejaría una línea en blanco de más.
+            let mut rest = b + END.len();
+            if before[rest..].starts_with("\r\n") {
+                rest += 2;
+            } else if before[rest..].starts_with('\n') {
+                rest += 1;
+            }
             format!("{}{block}{}", &before[..a], &before[rest..])
         }
         _ => format!("{}\n{block}", before.trim_end()),
@@ -401,6 +407,11 @@ mod tests {
             justo.contains("nuevo") && !justo.contains("viejo"),
             "{justo}"
         );
+
+        // Con CRLF, cada pasada tiene que dejar el archivo igual que la anterior.
+        let crlf = format!("# M\r\n\r\n{START}\r\nviejo\r\n{END}\r\n\r\nLo mío\r\n");
+        let una = merge(Some(&crlf), "nuevo\n");
+        assert_eq!(merge(Some(&una), "nuevo\n"), una);
 
         // Sin archivo, el esqueleto deja las convenciones para completar a mano.
         let nuevo = merge(None, "nuevo\n");
