@@ -16,6 +16,8 @@ use std::path::Path;
 pub(crate) const NAMES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 
 /// Entre estas dos marcas escribe Orion, y solo ahí.
+// ponytail: los marcadores quedan en español a propósito: los repos existentes ya los tienen y
+// `merge` los busca tal cual. Pasarlos a inglés exige migrar esos archivos.
 const START: &str = "<!-- orion:mapa -->";
 const END: &str = "<!-- /orion:mapa -->";
 
@@ -111,9 +113,8 @@ fn write_pointers(repo: &Path, map: &str) -> Vec<&'static str> {
         if path.exists() {
             continue;
         }
-        let text = format!(
-            "# {name}\n\nVer [{map}]({map}): el mismo mapa del proyecto para todos los agentes.\n"
-        );
+        let text =
+            format!("# {name}\n\nSee [{map}]({map}): the same project map for every agent.\n");
         if std::fs::write(&path, text).is_ok() {
             written.push(name);
         }
@@ -152,13 +153,13 @@ fn merge(before: Option<&str>, listing: &str) -> String {
 fn skeleton(block: &str) -> String {
     format!(
         "# AGENTS.md\n\n\
-         El mapa de este proyecto para los agentes que trabajan acá. Todos lo leen antes de\n\
-         empezar, así que lo que diga vale para todos.\n\n\
-         ## Antes de entregar\n\n\
-         <!-- Los comandos que tienen que pasar: formato, lint, tests. -->\n\n\
-         ## Estructura\n\n{block}\n\
-         ## Convenciones\n\n\
-         <!-- Idioma, estilo de los comentarios, dónde van los tests, cómo se hace commit. -->\n"
+         The project map for the agents working here. They all read it before starting,\n\
+         so what it says applies to everyone.\n\n\
+         ## Before you hand in\n\n\
+         <!-- The commands that must pass: format, lint, tests. -->\n\n\
+         ## Structure\n\n{block}\n\
+         ## Conventions\n\n\
+         <!-- Language, comment style, where tests go, how to commit. -->\n"
     )
 }
 
@@ -181,13 +182,13 @@ fn structure(repo: &Path) -> Result<(String, usize), String> {
     files.truncate(MAX_FILES);
 
     let mut text = String::from(
-        "<!-- Lo escribe Orion (paleta → «Actualizar el mapa del proyecto»): no lo edites a mano. -->\n",
+        "<!-- Orion writes this (palette → \"Update the project map\"): don't edit it by hand. -->\n",
     );
     let mut folder = None;
     for (dir, name, path) in &files {
         if folder != Some(dir) {
-            let titulo = if dir.is_empty() { "raíz" } else { dir };
-            text.push_str(&format!("\n**{titulo}**\n\n"));
+            let title = if dir.is_empty() { "root" } else { dir };
+            text.push_str(&format!("\n**{title}**\n\n"));
             folder = Some(dir);
         }
         match headline(&repo.join(path)) {
@@ -196,7 +197,7 @@ fn structure(repo: &Path) -> Result<(String, usize), String> {
         }
     }
     if extra > 0 {
-        text.push_str(&format!("\n…y {extra} archivos más.\n"));
+        text.push_str(&format!("\n…and {extra} more files.\n"));
     }
     text.push('\n');
     Ok((text, files.len()))
@@ -376,7 +377,7 @@ mod tests {
     #[test]
     fn generating_never_touches_what_a_person_wrote() {
         let antes = format!(
-            "# AGENTS.md\n\nLo mío.\n\n## Estructura\n\n{START}\nviejo\n{END}\n\n## Convenciones\n\nEn español.\n"
+            "# AGENTS.md\n\nLo mío.\n\n## Structure\n\n{START}\nviejo\n{END}\n\n## Conventions\n\nEn español.\n"
         );
         let despues = merge(Some(&antes), "nuevo\n");
         assert!(despues.contains("Lo mío."), "{despues}");
@@ -404,7 +405,7 @@ mod tests {
         // Sin archivo, el esqueleto deja las convenciones para completar a mano.
         let nuevo = merge(None, "nuevo\n");
         assert!(
-            nuevo.contains("## Convenciones") && nuevo.contains("nuevo"),
+            nuevo.contains("## Conventions") && nuevo.contains("nuevo"),
             "{nuevo}"
         );
     }
@@ -456,7 +457,7 @@ mod tests {
         );
 
         // Y lo que agregue una persona sobrevive a la próxima pasada.
-        let a_mano = texto.replace("## Convenciones", "## Convenciones\n\nTodo en español.");
+        let a_mano = texto.replace("## Conventions", "## Conventions\n\nTodo en español.");
         std::fs::write(dir.join("AGENTS.md"), a_mano).unwrap();
         std::fs::write(dir.join("src/grid.rs"), "//! La grilla.\n").unwrap();
         git(&dir, &["add", "-A"]).unwrap();
