@@ -32,6 +32,8 @@ const LINE: f32 = 16.0;
 const ROW: f32 = 26.0;
 /// Where the text of a row starts, after its dot.
 const TEXT_X: f32 = 26.0;
+/// La sangría de una pestaña hija (la terminal de «Probar» bajo su agente).
+const CHILD_INDENT: f32 = 16.0;
 /// Una vuelta del destello de la fila de un agente que trabaja (la misma que la banda).
 const SWEEP: f32 = 1.6;
 
@@ -590,7 +592,19 @@ impl Orion {
         } else {
             Sense::click()
         };
-        let (rect, row) = ui.allocate_exact_size(size, sense);
+        let (mut rect, row) = ui.allocate_exact_size(size, sense);
+        if self.parent_of(i).is_some() {
+            // Una hija va con sangría y una guía tenue en «└» que sube hasta su padre.
+            let x = rect.min.x + CHILD_INDENT / 2.0;
+            let (top, mid) = (rect.min.y - 2.0, rect.min.y + TITLE_Y);
+            let guide = Stroke::new(1.0, theme().line());
+            ui.painter()
+                .line_segment([pos2(x, top), pos2(x, mid)], guide);
+            let end = rect.min.x + CHILD_INDENT - 2.0;
+            ui.painter()
+                .line_segment([pos2(x, mid), pos2(end, mid)], guide);
+            rect.min.x += CHILD_INDENT;
+        }
         if row.drag_started() {
             let drag = TabDrag {
                 id: tab.id,

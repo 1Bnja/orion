@@ -1153,18 +1153,25 @@ impl Orion {
                     if let Some((repo, branch, pane)) = info {
                         let worktree = crate::agents::worktree_path(&repo, &branch);
                         let command = project_run(&worktree).or_else(|| project_run(&repo));
-                        let found = pane
-                            .and_then(|id| self.tabs.iter().position(|t| t.agent_run == Some(id)));
+                        // Una pestaña propia, colgada del agente en la barra lateral: un split al
+                        // lado achicaría su PTY y su interfaz se redibujaría mal.
+                        let parent = pane.and_then(|id| {
+                            let agent = self.tabs.iter().find(|t| t.agent_run == Some(id))?;
+                            Some(agent.id)
+                        });
                         self.orchestrate.open = false;
-                        let new_idx = if let Some(tab) = found {
+                        let child =
+                            parent.and_then(|p| self.tabs.iter().position(|t| t.parent == Some(p)));
+                        let new_idx = if let Some(tab) = child {
                             self.active = tab;
-                            self.split_in(ctx, true, Some(&worktree))
+                            Some(tab)
                         } else {
                             let idx = self.new_tab_in(ctx, None, Some(&worktree));
                             if let Some(tab) = idx.and_then(|j| self.tabs.get_mut(j)) {
                                 tab.repo = Some(repo);
                                 tab.worktree = Some(worktree);
                                 tab.branch = Some(branch);
+                                tab.parent = parent;
                             }
                             idx
                         };

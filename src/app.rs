@@ -113,6 +113,9 @@ struct Tab {
     /// El `id` del panel donde Orion escribió el agente (con splits el foco cambia); su
     /// `Session::agent` dice cómo va. None = pestaña que no es de agente.
     agent_run: Option<u64>,
+    /// El `id` de la pestaña de la que cuelga (la terminal de «Probar» cuelga de su agente): la
+    /// barra lateral la pone justo debajo, con sangría. Si esa pestaña ya no existe, no cuenta.
+    parent: Option<u64>,
     /// Ya se avisó que el agente terminó con error (para no repetir el aviso cada frame).
     agent_notified: bool,
     /// El cwd con que se calculó `repo` por última vez (ver `repo_to_check`).
@@ -162,6 +165,7 @@ impl Tab {
             started: None,
             titled: None,
             agent_run: None,
+            parent: None,
             agent_notified: false,
             repo_cwd: None,
             repo_check: None,
@@ -658,14 +662,21 @@ impl AgentChoice {
 
 /// El orden en que la barra lateral muestra las pestañas, dado el repo de cada una: los repos en el
 /// orden en que aparecen y, al final, las terminales sueltas. Dentro de un grupo, el orden de apertura.
-fn grouped_order(repos: &[Option<&PathBuf>], worktrees: &[bool]) -> Vec<usize> {
+/// `parents[i]`: el índice de la pestaña de la que cuelga `i`; cada hija va justo después de
+/// su padre, en el orden en que se abrieron.
+fn grouped_order(
+    repos: &[Option<&PathBuf>],
+    worktrees: &[bool],
+    parents: &[Option<usize>],
+) -> Vec<usize> {
+    let parent = |i: usize| parents.get(i).copied().flatten();
     let mut firsts: Vec<&PathBuf> = Vec::new();
     for r in repos.iter().flatten() {
         if !firsts.contains(r) {
             firsts.push(r);
         }
     }
-    let mut order: Vec<usize> = (0..repos.len()).collect();
+    let mut order: Vec<usize> = (0..repos.len()).filter(|&i| parent(i).is_none()).collect();
     // Estable: dentro de un repo se conserva el orden en que se abrieron.
     order.sort_by_key(|&i| {
         let group = repos[i]
@@ -673,7 +684,11 @@ fn grouped_order(repos: &[Option<&PathBuf>], worktrees: &[bool]) -> Vec<usize> {
             .unwrap_or(usize::MAX);
         (group, u8::from(worktrees.get(i).copied().unwrap_or(false)))
     });
+    let children = |p: usize| (0..repos.len()).filter(move |&i| parent(i) == Some(p));
     order
+        .into_iter()
+        .flat_map(|p| std::iter::once(p).chain(children(p)))
+        .collect()
 }
 
 /// El logo de una pestaña; None si es una terminal sin agente. Manda lo que está corriendo en
@@ -842,7 +857,16 @@ impl Orion {
     fn tab_order(&self) -> Vec<usize> {
         let repos: Vec<Option<&PathBuf>> = self.tabs.iter().map(|t| t.repo.as_ref()).collect();
         let worktrees: Vec<bool> = self.tabs.iter().map(|t| t.worktree.is_some()).collect();
-        grouped_order(&repos, &worktrees)
+        let parents: Vec<Option<usize>> = (0..self.tabs.len()).map(|i| self.parent_of(i)).collect();
+        grouped_order(&repos, &worktrees, &parents)
+    }
+
+    /// El índice de la pestaña de la que cuelga la `i`, si sigue abierta. Solo un nivel: si el
+    /// padre cuelga a su vez de otra, la `i` se muestra suelta (así ninguna queda fuera del orden).
+    fn parent_of(&self, i: usize) -> Option<usize> {
+        let id = self.tabs.get(i)?.parent?;
+        let p = self.tabs.iter().position(|t| t.id == id)?;
+        (p != i && self.tabs[p].parent.is_none()).then_some(p)
     }
 
     /// La pestaña `by` lugares después de la activa, en el orden de la barra (con vuelta).
@@ -3129,8 +3153,29 @@ mod tests {
         // abiertas: terminal, a, b, a, terminal
         let repos = [None, Some(&a), Some(&b), Some(&a), None];
         let plain = [false; 5];
-        assert_eq!(grouped_order(&repos, &plain), vec![1, 3, 2, 0, 4]);
-        assert_eq!(grouped_order(&[None, None], &[false, false]), vec![0, 1]);
+        assert_eq!(grouped_order(&repos, &plain, &[]), vec![1, 3, 2, 0, 4]);
+        assert_eq!(
+            grouped_order(&[None, None], &[false, false], &[]),
+            vec![0, 1]
+        );
+    }
+
+    #[test]
+    fn a_child_tab_goes_right_after_its_parent() {
+        let a = PathBuf::from("/a");
+        // abiertas: agente 1, agente 2, la terminal del repo y la de prueba del agente 1.
+        let repos = [Some(&a); 4];
+        let worktrees = [true, true, false, true];
+        let parents = [None, None, None, Some(0)];
+        assert_eq!(
+            grouped_order(&repos, &worktrees, &parents),
+            vec![2, 0, 3, 1]
+        );
+        // Sin padre (se cerró) vuelve a ser una pestaña más, al final de las ramas.
+        assert_eq!(
+            grouped_order(&repos, &worktrees, &[None; 4]),
+            vec![2, 0, 1, 3]
+        );
     }
 
     #[test]
@@ -3139,7 +3184,7 @@ mod tests {
         // abiertas: una rama de agente, la terminal del repo, otra rama.
         let repos = [Some(&a), Some(&a), Some(&a)];
         assert_eq!(
-            grouped_order(&repos, &[true, false, true]),
+            grouped_order(&repos, &[true, false, true], &[]),
             vec![1, 0, 2],
             "primero la terminal del repo y después sus ramas, en el orden en que se abrieron"
         );
