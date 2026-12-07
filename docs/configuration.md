@@ -26,10 +26,10 @@ Orion also stores two files next to `config.toml`:
 language = "en"         # en, es, pt, fr, de; omit it to follow the system language
 theme = "Orion"         # Orion, Vercel, Tokyo Night, Catppuccin Mocha, Dracula, Gruvbox, Catppuccin Latte
 shell = "PowerShell"    # the shell used for new tabs
-backdrop = "Mica"       # Ninguno, Mica or Acrílico (none, Mica, acrylic): the values the file takes
+backdrop = "Mica"       # the names the file takes: Ninguno (none), Mica or Acrílico (acrylic)
 check_updates = true    # check GitHub Releases for a new version on launch
 ui_scale = 1.0          # size of the whole interface, text included; 1.0 = the system scale
-renderer = "Automático" # Automático, DirectX 12, Vulkan, Metal or OpenGL (those available); on restart
+renderer = "Automático" # Automático (auto), DirectX 12, Vulkan, Metal or OpenGL (those available); on restart
 
 [font]
 family = "Cascadia Mono"  # an installed font, or the path to a .ttf / .otf file
