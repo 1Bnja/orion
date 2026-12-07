@@ -407,22 +407,6 @@ fn without_folder<'a>(title: &'a str, cwd: Option<&std::path::Path>) -> &'a str 
     }
 }
 
-/// Si una fila de una terminal dice algo: no solo blancos ni dibujo de cajas.
-fn meaningful_row(row: &str) -> bool {
-    row.chars()
-        .any(|c| !c.is_whitespace() && !('\u{2500}'..='\u{257F}').contains(&c))
-}
-
-/// La última fila con texto de una terminal: lo que su agente muestra ahora mismo.
-fn last_row(session: &Session) -> Option<String> {
-    let rows = crate::grid::visible_rows(&session.term);
-    rows.iter().rev().find_map(|row| {
-        let cells = row.iter().filter(|c| !crate::grid::is_spacer(c));
-        let text: String = cells.map(|c| c.c).collect();
-        meaningful_row(&text).then(|| text.trim_end().to_string())
-    })
-}
-
 pub(crate) struct Orion {
     /// Las pestañas abiertas, de arriba abajo.
     tabs: Vec<Tab>,
@@ -931,6 +915,17 @@ impl Orion {
     /// `kind`: qué shell (índice en `pty::SHELLS`); None = la de config.toml.
     /// `cwd`: dónde arranca la shell; None = la carpeta de Orion (el home, si se abrió desde el menú).
     fn new_tab(&mut self, ctx: &egui::Context, kind: Option<usize>, cwd: Option<&std::path::Path>) {
+        self.new_tab_in(ctx, kind, cwd);
+    }
+
+    /// Igual que `new_tab`, pero devuelve el índice de la pestaña creada (para configurarla o
+    /// escribirle un comando).
+    fn new_tab_in(
+        &mut self,
+        ctx: &egui::Context,
+        kind: Option<usize>,
+        cwd: Option<&std::path::Path>,
+    ) -> Option<usize> {
         let grid = self
             .tabs
             .get(self.active)
@@ -943,11 +938,15 @@ impl Orion {
                 session.cwd = cwd.map(PathBuf::from);
                 self.tabs.push(Tab::new(session));
                 self.active = self.tabs.len() - 1;
+                Some(self.active)
             }
-            Err(e) => self.show_toast(tf(
-                "No pude abrir otra pestaña: {error}",
-                &[("error", &e.to_string())],
-            )),
+            Err(e) => {
+                self.show_toast(tf(
+                    "No pude abrir otra pestaña: {error}",
+                    &[("error", &e.to_string())],
+                ));
+                None
+            }
         }
     }
 
@@ -1493,28 +1492,40 @@ impl Orion {
     /// Divide la vista: una terminal nueva, en la misma carpeta que la del foco, al lado (`right`)
     /// o debajo. Es una pestaña más (tiene su fila en la barra lateral) y queda con el foco.
     fn split(&mut self, ctx: &egui::Context, right: bool) {
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
+        self.split_in(ctx, right, None);
+    }
+
+    /// Igual que `split`, pero permite fijar la carpeta inicial (`dir`) en vez de usar el `cwd`
+    /// de la pestaña activa, y devuelve el índice de la pestaña nueva.
+    fn split_in(
+        &mut self,
+        ctx: &egui::Context,
+        right: bool,
+        dir: Option<&std::path::Path>,
+    ) -> Option<usize> {
+        let tab = self.tabs.get(self.active)?;
         if self.view_full() {
-            return self.show_toast(t(FULL_VIEW));
+            self.show_toast(t(FULL_VIEW));
+            return None;
         }
-        let Some(&Session { kind, .. }) = tab.focused() else {
-            return; // una pestaña Grafo no se divide
-        };
+        let &Session { kind, .. } = tab.focused()?; // una pestaña Grafo no se divide
         let from = tab.id;
         let grid = tab.focused().map_or(self.default_grid, |s| s.grid);
         // Arranca ya en esa carpeta: un `cd` escrito quedaría como su último comando.
-        let cwd = (tab.focused().and_then(|s| s.cwd.clone())).filter(|d| d.is_dir());
+        let cwd = dir
+            .filter(|d| d.is_dir())
+            .map(PathBuf::from)
+            .or_else(|| (tab.focused().and_then(|s| s.cwd.clone())).filter(|d| d.is_dir()));
         // Se agrupa con la de origen: mismo repo y, si está en un worktree, el mismo.
         let (repo, worktree, branch) = (tab.repo.clone(), tab.worktree.clone(), tab.branch.clone());
         let mut session = match Session::new_in(ctx, grid, kind, cwd.as_deref()) {
             Ok(session) => session,
             Err(e) => {
-                return self.show_toast(tf(
+                self.show_toast(tf(
                     "No pude abrir otra terminal: {error}",
                     &[("error", &e.to_string())],
                 ));
+                return None;
             }
         };
         session.cwd = cwd;
@@ -1524,6 +1535,7 @@ impl Orion {
         self.tabs.push(tab);
         let side = if right { Side::Right } else { Side::Bottom };
         self.move_tab(from, id, Some(side));
+        Some(self.tabs.len() - 1)
     }
 
     /// Si la vista ya tiene `MAX_PANES` pestañas: no se divide más.
@@ -3185,15 +3197,6 @@ mod tests {
         // Solo si lo de atrás es la carpeta: una barra en medio de la tarea no se toca.
         assert_eq!(without_folder("Arregla a | b", cwd), "Arregla a | b");
         assert_eq!(without_folder("Saluda | code", None), "Saluda | code");
-    }
-
-    #[test]
-    fn rows_with_only_blanks_or_box_drawing_say_nothing() {
-        assert!(!meaningful_row(""));
-        assert!(!meaningful_row("    "));
-        assert!(!meaningful_row("  ─│┌┐  "));
-        assert!(meaningful_row("│ Leyendo src/app.rs │"));
-        assert!(meaningful_row("cargo test"));
     }
 
     #[test]

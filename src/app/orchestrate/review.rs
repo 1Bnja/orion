@@ -4,7 +4,7 @@
 //! lo de sus dependencias), con números de línea y fondo por línea. Abajo, una fila con
 //! descartar, pedir cambios y aprobar.
 
-use super::super::chrome::medium;
+use super::super::chrome::{Icon, medium};
 use super::super::graph_panels::{LineKind, line_kind};
 use super::super::overlay::{
     self, Button, Kind, border, dim_text, faint_text, mix, panel_fill, tint,
@@ -537,6 +537,16 @@ fn footer(ui: &mut Ui, i: usize, failed: bool, out: &mut Vec<Intent>) {
                     .clicked()
                 {
                     out.push(Intent::Discard(i));
+                }
+                if Button::new(t("Probar"), Kind::Secondary)
+                    .icon(Icon::Terminal)
+                    .show(ui)
+                    .on_hover_text(t(
+                        "Abre una terminal en su worktree y escribe el comando de .orion/run",
+                    ))
+                    .clicked()
+                {
+                    out.push(Intent::Try(i));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !failed

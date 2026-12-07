@@ -7,21 +7,21 @@ Each SVG is white on a 24×24 viewBox, so Orion can tint it with the theme color
 them itself (`src/logo.rs`), which only reads a single `<path>` with space-separated absolute
 `M`, `L` and `Z` commands (nonzero fill: a hole goes in the opposite direction).
 
-## Logos de cada marca
+## Brand logos
 
-Ollama, Qwen Code, Copilot, Cursor Agent, Goose y Kimi CLI usan el logo de su marca, no un dibujo
-nuestro. Son marcas de sus dueños, no entran en la licencia MIT del repo y Orion los muestra solo
-para que se reconozca qué agente corre en cada pestaña.
+Ollama, Qwen Code, Copilot, Cursor Agent, Goose and Kimi CLI use their brand's logo, not a drawing
+of ours. They are trademarks of their owners, are not covered by the repo's MIT license, and Orion
+shows them only so that you can recognize which agent is running in each tab.
 
-| Logo | De dónde salió |
+| Logo | Source |
 |---|---|
 | `ollama.svg` | [LobeHub Icons](https://lobehub.com/icons/ollama) (`@lobehub/icons-static-svg` 1.106.0) |
 | `cursor.svg` | [LobeHub Icons](https://lobehub.com/icons/cursor) (`@lobehub/icons-static-svg` 1.106.0) |
 | `kimi.svg` | [LobeHub Icons](https://lobehub.com/icons/kimi) (`@lobehub/icons-static-svg` 1.106.0) |
 | `qwen.svg` | [UXWing](https://uxwing.com/qwen-ai-icon/) |
 | `copilot.svg` | [UXWing](https://uxwing.com/github-copilot-icon/) |
-| `goose.svg` | [devicons.io](https://devicons.io/icons/goose/) (solo el ganso, sin el texto) |
+| `goose.svg` | [devicons.io](https://devicons.io/icons/goose/) (only the goose, without the text) |
 
-Vienen con curvas, arcos y la regla "evenodd", que Orion no lee: se pasaron a su formato con
-`python3 scripts/logo-svg.py ORIGINAL.svg assets/agents/NOMBRE.svg` (`--paths 0` para quedarse
-solo con el dibujo, como en el de Goose). Para agregar otro, lo mismo.
+They come with curves, arcs and the "evenodd" rule, which Orion does not read. They were converted
+to its format with `python3 scripts/logo-svg.py ORIGINAL.svg assets/agents/NAME.svg` (`--paths 0`
+to keep only the drawing, as in the Goose one). To add another, do the same.

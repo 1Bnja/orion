@@ -6,6 +6,34 @@ All notable changes to Orion are documented in this file. The format is based on
 
 The release workflow uses the section for each tag as the GitHub Release notes.
 
+## [1.1.0] - 2026-12-07
+
+### Added
+
+- **Tabs:** right-click any tab in the sidebar to rename it inline or give it a soft color tint.
+  «Restore name» goes back to the automatic title. Names and colors last as long as the tab.
+- **`.orion/setup`:** a command that prepares every new worktree (for example `npm install` or
+  `cargo fetch`) before the agent starts. If it fails, the agent still starts and the error is
+  written to `.orion/setup.log`.
+- **«Test» button** on orchestrator subtasks: opens a terminal in the subtask's worktree and types the
+  command from `.orion/run`.
+- **«Finish» button** in the agent bar: marks a running subtask as done and opens the orchestrator to
+  review it.
+
+### Changed
+
+- Notifications at the bottom now sit above every window, are larger, stay for 5 seconds and can be
+  closed with their X.
+- Orchestrator cards are cleaner (executor, time and usage on one line, actions on their own row),
+  and the orchestrator window is wider.
+- The project documentation, `AGENTS.md` and the generated project map text are now in English.
+
+### Fixed
+
+- The window can be resized from all four edges and corners, not only the top (Windows and Linux).
+- «Clean» on a plan no longer freezes the window: shells, worktrees and branches are removed in the
+  background while a spinner shows progress.
+- The project map no longer adds an extra blank line after its block in files with CRLF line endings.
 ## [1.0.0] - 2026-12-06
 
 First stable release. This section summarizes everything since 0.1.0. Each earlier version has a

@@ -22,10 +22,9 @@ use eframe::egui::{
     self, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
 };
-use std::collections::HashMap;
 use std::time::Duration;
 
-pub(super) const WIDTH: f32 = 720.0;
+pub(super) const WIDTH: f32 = 860.0;
 /// La distancia del panel al borde de arriba (y la misma abajo): la de todas las hojas.
 pub(super) const TOP: f32 = overlay::SHEET_TOP;
 /// Cada cuánto se repinta mientras algo gira: la ventana entera, así que no al máximo.
@@ -72,6 +71,8 @@ pub(super) enum Intent {
     Auto(usize, bool),
     /// Ir a la pestaña del panel con ese id.
     Reveal(u64),
+    /// Abrir una terminal en el worktree de esa subtarea para probarla.
+    Try(usize),
     /// Abrir Configuración → Agentes para agregar ejecutores.
     EditConfig,
     /// Ver el orquestador del proyecto con ese índice (una pestaña de arriba).
@@ -302,7 +303,6 @@ pub(super) fn panel(
     o: &mut Orchestrate,
     step: &Step,
     team: &[Member],
-    activity: &HashMap<u64, String>,
     spend: &Spend,
     out: &mut Vec<Intent>,
 ) {
@@ -336,7 +336,7 @@ pub(super) fn panel(
     let id = egui::Id::unique(("orquestador", current));
     let body = |ui: &mut Ui, (o, out): &mut (&mut Orchestrate, &mut Vec<Intent>)| {
         if !o.plan.is_empty() {
-            running(ui, o, activity, spend, out);
+            running(ui, o, spend, out);
         } else {
             match step {
                 Step::Writing => writing(ui, o, team, out),
@@ -1523,6 +1523,17 @@ fn review_actions(ui: &mut Ui, i: usize, failed: bool, out: &mut Vec<Intent>) {
         {
             out.push(Intent::Approve(i));
         }
+        if Button::new(t("Probar"), Kind::Secondary)
+            .icon(Icon::Terminal)
+            .small()
+            .show(ui)
+            .on_hover_text(t(
+                "Abre una terminal en su worktree y escribe el comando de .orion/run",
+            ))
+            .clicked()
+        {
+            out.push(Intent::Try(i));
+        }
         if Button::new(t("Descartar"), Kind::Danger)
             .small()
             .show(ui)
@@ -1592,26 +1603,17 @@ fn subtask_spend(ui: &mut Ui, dir: &std::path::Path, spend: &Spend) {
         || t("calculando…").into(),
         |u| usage::summary(u, spend.prices),
     );
-    ui.horizontal(|ui| {
-        ui.add_space(32.0);
-        let label = ui.label(
-            RichText::new(tf("Consumo: {consumo}", &[("consumo", &text)]))
-                .size(11.5)
-                .color(dim_text()),
-        );
-        if let Some(t) = used.filter(|t| !t.is_empty()) {
-            label.on_hover_text(usage::breakdown(t, spend.prices));
-        }
-    });
+    let label = ui.label(
+        RichText::new(tf("Consumo: {consumo}", &[("consumo", &text)]))
+            .size(11.5)
+            .color(dim_text()),
+    );
+    if let Some(t) = used.filter(|t| !t.is_empty()) {
+        label.on_hover_text(usage::breakdown(t, spend.prices));
+    }
 }
 
-fn running(
-    ui: &mut Ui,
-    o: &Orchestrate,
-    activity: &HashMap<u64, String>,
-    spend: &Spend,
-    out: &mut Vec<Intent>,
-) {
+fn running(ui: &mut Ui, o: &Orchestrate, spend: &Spend, out: &mut Vec<Intent>) {
     if o.paused {
         note(
             ui,
@@ -1702,6 +1704,66 @@ fn running(
                         {
                             overlay::badge(ui, t("Ya hizo commit"), theme().ansi[3]);
                         }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            // Mientras su agente trabaja, un destello recorre el título: es lo
+                            // que se le pidió, y se ve que sigue en marcha sin leer el estado.
+                            let font = medium(13.5);
+                            let title = if matches!(run, Run::Working { .. }) {
+                                let phase = chrome::sweep(time, SWEEP);
+                                let glow = theme().accent();
+                                let job =
+                                    chrome::shimmer_job(&s.title, font, theme().fg, glow, phase);
+                                egui::Label::new(job)
+                            } else {
+                                egui::Label::new(
+                                    RichText::new(&s.title).font(font).color(theme().fg),
+                                )
+                            };
+                            // `truncate` también con el destello: el título nunca pasa bajo las insignias.
+                            ui.add(title.truncate()).on_hover_text(&s.prompt);
+                        });
+                    });
+                });
+                // Segunda línea: ejecutor · tiempo · detalle · consumo.
+                ui.horizontal(|ui| {
+                    ui.add_space(32.0);
+                    ui.label(
+                        RichText::new(display_name(&s.executor))
+                            .size(11.5)
+                            .color(dim_text()),
+                    );
+                    if let Run::Working { pane, .. } = run
+                        && let Some(since) = o.since.get(pane)
+                    {
+                        note(ui, &format!("·  {}", elapsed(since.elapsed())));
+                    }
+                    if let Run::Waiting = run
+                        && !s.after.is_empty()
+                    {
+                        let detail = waiting_text(s.after.iter().map(|&j| {
+                            let run = &o.plan[j].1;
+                            let since = match run {
+                                Run::Working { pane, .. } => o.since.get(pane),
+                                _ => None,
+                            };
+                            (j, run, since.map(|since| since.elapsed()))
+                        }));
+                        note(ui, &format!("·  {detail}"));
+                    }
+                    if let Some(branch) = run.branch() {
+                        note(ui, "·");
+                        let dir = crate::agents::worktree_path(&o.dir, branch);
+                        subtask_spend(ui, &dir, spend);
+                    }
+                });
+                // Las acciones, en su fila bajo el título (con la misma sangría): así el título
+                // nunca compite con los botones por el ancho.
+                let retry = run.can_retry();
+                let test = run.branch().is_some()
+                    && !matches!(run, Run::Review { .. } | Run::CheckFailed { .. });
+                if retry || test || matches!(run, Run::Working { .. }) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(32.0);
                         // «Reintentar» solo vuelve a lanzar una bloqueada. A una que ya terminó o se
                         // cerró no la ejecuta de nuevo: mira otra vez sus commits, y así se llama.
                         let (text, tip) = match run {
@@ -1718,7 +1780,7 @@ fn running(
                                 t("No vuelve a ejecutar el agente: mira si su rama tiene commits y, si los tiene, la pasa a comprobación y revisión"),
                             ),
                         };
-                        if run.can_retry()
+                        if retry
                             && Button::new(text, Kind::Secondary)
                                 .icon(Icon::Refresh)
                                 .small()
@@ -1728,7 +1790,27 @@ fn running(
                         {
                             out.push(Intent::Retry(i));
                         }
+                        if test
+                            && Button::new(t("Probar"), Kind::Secondary)
+                                .icon(Icon::Terminal)
+                                .small()
+                                .show(ui)
+                                .on_hover_text(t(
+                                    "Abre una terminal en su worktree y escribe el comando de .orion/run",
+                                ))
+                                .clicked()
+                        {
+                            out.push(Intent::Try(i));
+                        }
                         if let Run::Working { pane, .. } = run {
+                            if Button::new(t("Ver pestaña"), Kind::Secondary)
+                                .icon(Icon::ExternalLink)
+                                .small()
+                                .show(ui)
+                                .clicked()
+                            {
+                                out.push(Intent::Reveal(*pane));
+                            }
                             // Plan B si la shell no avisa cuándo termina el agente (cmd, WSL).
                             if Button::new(t("Marcar terminada"), Kind::Ghost)
                                 .small()
@@ -1740,84 +1822,12 @@ fn running(
                             {
                                 out.push(Intent::Finish(i));
                             }
-                            if Button::new(t("Ver pestaña"), Kind::Secondary)
-                                .icon(Icon::ExternalLink)
-                                .small()
-                                .show(ui)
-                                .clicked()
-                            {
-                                out.push(Intent::Reveal(*pane));
-                            }
                         }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            // Mientras su agente trabaja, un destello recorre el título: es lo
-                            // que se le pidió, y se ve que sigue en marcha sin leer el estado.
-                            let font = medium(13.5);
-                            let label = if matches!(run, Run::Working { .. }) {
-                                let phase = chrome::sweep(time, SWEEP);
-                                let glow = theme().accent();
-                                let job =
-                                    chrome::shimmer_job(&s.title, font, theme().fg, glow, phase);
-                                egui::Label::new(job)
-                            } else {
-                                let title = RichText::new(&s.title).font(font).color(theme().fg);
-                                egui::Label::new(title).truncate()
-                            };
-                            ui.add(label).on_hover_text(&s.prompt);
-                        });
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(32.0);
-                    ui.label(
-                        RichText::new(display_name(&s.executor))
-                            .size(11.5)
-                            .color(dim_text()),
-                    );
-                    if let Run::Working { pane, .. } = run
-                        && let Some(since) = o.since.get(pane)
-                    {
-                        note(ui, &format!("·  {}", elapsed(since.elapsed())));
-                    }
-                    let detail = match run {
-                        Run::Working { branch, .. }
-                        | Run::Review { branch, .. }
-                        | Run::Checking { branch, .. }
-                        | Run::CheckFailed { branch, .. }
-                        | Run::Done { branch, .. }
-                        | Run::Closed { branch, .. } => Some(branch.clone()),
-                        Run::Waiting if !s.after.is_empty() => {
-                            Some(waiting_text(s.after.iter().map(|&j| {
-                                let run = &o.plan[j].1;
-                                let since = match run {
-                                    Run::Working { pane, .. } => o.since.get(pane),
-                                    _ => None,
-                                };
-                                (j, run, since.map(|since| since.elapsed()))
-                            })))
-                        }
-                        _ => None,
-                    };
-                    if let Some(detail) = detail {
-                        note(ui, &format!("·  {detail}"));
-                    }
-                });
-                if let Run::Working { pane, .. } = run
-                    && let Some(row) = activity.get(pane)
-                {
-                    ui.horizontal(|ui| {
-                        ui.add_space(32.0);
-                        let text = RichText::new(row).size(11.0).color(dim_text());
-                        ui.add(egui::Label::new(text).truncate());
                     });
                 }
                 if let Run::Review { branch, .. } | Run::CheckFailed { branch, .. } = run {
                     let failed = matches!(run, Run::CheckFailed { .. });
                     review_card(ui, i, o.reviews.get(branch), failed, out);
-                }
-                if let Some(branch) = run.branch() {
-                    let dir = crate::agents::worktree_path(&o.dir, branch);
-                    subtask_spend(ui, &dir, spend);
                 }
                 if let Some(why) = why {
                     ui.horizontal(|ui| {

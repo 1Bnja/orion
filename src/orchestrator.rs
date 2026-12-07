@@ -118,6 +118,15 @@ pub(crate) fn project_check(repo: &Path) -> Option<String> {
     read_trimmed(&repo.join(CHECK_FILE))
 }
 
+/// El comando que levanta la app (p. ej. `cargo run`, `npm run dev`), relativo a la raíz del
+/// repo o del worktree. Sin archivo no se escribe nada en la terminal.
+pub(crate) const RUN_FILE: &str = ".orion/run";
+
+/// Lo que dice `RUN_FILE` en `dir`; `None` si no está o está vacío.
+pub(crate) fn project_run(dir: &Path) -> Option<String> {
+    read_trimmed(&dir.join(RUN_FILE))
+}
+
 fn read_trimmed(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     // El Bloc de notas puede dejar un BOM, que `trim` no quita.
@@ -1630,6 +1639,31 @@ executor = "mi-agente --interactive {prompt}"
             r"claude --model claude-sonnet-5-5 'Arregla '\''el'\'' test de l'\''app'"
         };
         assert_eq!(command, expected);
+    }
+
+    #[test]
+    fn project_run_prefers_worktree_and_falls_back_to_repo() {
+        let root = std::env::temp_dir().join(format!("orion-run-{}", std::process::id()));
+        let repo = root.join("repo");
+        let worktree = root.join("worktree");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(repo.join(".orion")).unwrap();
+        std::fs::create_dir_all(worktree.join(".orion")).unwrap();
+
+        let pick = || project_run(&worktree).or_else(|| project_run(&repo));
+        assert_eq!(pick(), None);
+
+        std::fs::write(repo.join(".orion/run"), "  npm run dev  \n").unwrap();
+        assert_eq!(pick().as_deref(), Some("npm run dev"));
+
+        // Si el worktree define el suyo, gana sobre el del repo; si está vacío, cae al repo.
+        std::fs::write(worktree.join(".orion/run"), "   \n").unwrap();
+        assert_eq!(pick().as_deref(), Some("npm run dev"));
+
+        std::fs::write(worktree.join(".orion/run"), "\u{feff}cargo run\n").unwrap();
+        assert_eq!(pick().as_deref(), Some("cargo run"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

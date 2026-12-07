@@ -1,16 +1,18 @@
 # AGENTS.md
 
-El mapa del proyecto para los agentes que trabajan acá (y para cualquiera que recién llega).
-Orion lanza varios agentes en paralelo: este archivo es lo que todos leen primero, así no hay
-que explicarle lo mismo a cada uno.
+The project map for the agents working here, and for anyone who has just arrived. Orion runs
+several agents in parallel: this file is what all of them read first, so nobody has to be told the
+same thing twice.
 
-## Qué es Orion
+## What Orion is
 
-Una terminal en Rust para Windows 11, macOS y Linux, con el mismo código en los tres.
-`eframe`/`egui` dibuja la ventana, `alacritty_terminal` interpreta la salida de la shell y
-`portable-pty` la lanza. Sin servidor, sin plugins: un solo binario.
+A terminal written in Rust for Windows 11, macOS and Linux, with the same code on all three.
+`eframe`/`egui` draws the window, `alacritty_terminal` interprets the shell's output and
+`portable-pty` launches the shell (ConPTY on Windows). On top of the terminal it has an
+orchestrator that splits a task into subtasks and runs each one in its own git worktree and branch,
+a git graph, usage tracking and a terminal assistant. No server and no plugins: a single binary.
 
-## Antes de entregar
+## Before you hand in
 
 ```sh
 cargo fmt
@@ -18,62 +20,108 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Los tres corren en CI (`.github/workflows/ci.yml`) en Windows, macOS y Linux, y una advertencia
-de clippy rompe el build. `cargo run` abre Orion para probarlo a mano.
+CI (`.github/workflows/ci.yml`) runs the same checks on Windows, macOS and Linux, and a clippy
+warning breaks the build. `cargo run` opens Orion so you can try it by hand. The landing in `site/`
+is outside the Rust CI.
 
-## Estructura
+## Structure
 
-Cada archivo abre con un comentario `//!` que dice qué hace y por qué está así: leelo antes de
-tocarlo, es la documentación real.
+Every source file opens with a header comment that says what it does and why it is built that way.
+Read it before you change the file: it is the real documentation.
 
-- **Arranque**: [`src/main.rs`](src/main.rs) (su cabecera cuenta el recorrido de los datos),
-  [`build.rs`](build.rs) (ícono y datos del `.exe` en Windows).
-- **La terminal**: [`pty.rs`](src/pty.rs) (la shell), [`grid.rs`](src/grid.rs) (la grilla),
-  [`blocks.rs`](src/blocks.rs) (bloques de comandos, marcas OSC 133),
-  [`input.rs`](src/input.rs) (teclado y mouse → bytes), [`links.rs`](src/links.rs).
-- **Cómo se ve**: [`colors.rs`](src/colors.rs) (temas), [`fonts.rs`](src/fonts.rs),
-  [`renderer.rs`](src/renderer.rs) (wgpu o OpenGL), [`backdrop.rs`](src/backdrop.rs) (Mica,
-  vibrancy), [`icon.rs`](src/icon.rs), [`logo.rs`](src/logo.rs).
-- **Estado**: [`app.rs`](src/app.rs) (pestañas y el frame), [`config.rs`](src/config.rs)
-  (`config.toml`, `projects.json`, `window.json`).
-- **La interfaz**, en [`src/app/`](src/app): `titlebar`, `sidebar`, `agentbar` (la banda que
-  separa la terminal del repo de las ramas de los agentes), `chrome`, `home`, `panes`,
-  `session`, `render`, `settings` (+ `settings_agents`, `settings_usage`, `menu`, `macmenu`), `palette`,
-  `overlay` (base de las ventanas flotantes), `project`, `review`.
-- **Agentes**: [`agents.rs`](src/agents.rs) (perfiles y el catálogo `PROVIDERS`),
-  [`worktree.rs`](src/worktree.rs) (los worktrees: crear, fusionar, integrar, borrar),
-  [`orchestrator.rs`](src/orchestrator.rs) (el plan y sus subtareas; en `src/orchestrator/`, el
-  `catalog` de ejecutores y el `launch` de cada una), [`file_graph.rs`](src/file_graph.rs) (los
-  archivos y sus vínculos, para el orquestador y la pestaña Mapa: `app/file_graph`),
-  [`cli_models.rs`](src/cli_models.rs), [`local_models.rs`](src/local_models.rs), [`project_map.rs`](src/project_map.rs) (este archivo:
-  buscarlo, generarlo y los punteros de cada CLI), y la ventana en
-  [`src/app/orchestrate/`](src/app/orchestrate) (`view`, `graph`, `cleanup`).
-- **Consumo**: [`usage.rs`](src/usage.rs) (tokens y costo, leídos de las sesiones que Claude Code
-  y Codex guardan en disco), con su vista en `app/usage_panel`.
-- **Asistente**: [`assistant.rs`](src/assistant.rs) (sugiere arreglos cuando un comando falla),
-  con `app/assist` y `app/settings_assistant`.
-- **Git**: [`git.rs`](src/git.rs) (correr git), [`git_graph.rs`](src/git_graph.rs) (leer el grafo),
-  [`git_ops.rs`](src/git_ops.rs) (operaciones), y la pestaña en `src/app/graph*.rs`.
-- **Lo demás**: [`update.rs`](src/update.rs) (actualizador), [`i18n.rs`](src/i18n.rs) (idiomas),
-  [`process.rs`](src/process.rs) (lanzar programas), [`paths.rs`](src/paths.rs) (comparar rutas), [`scripts/`](scripts) (los paquetes
-  de cada sistema), [`docs/agent-providers.md`](docs/agent-providers.md) (los CLIs y de dónde
-  salen sus comandos), [`assets/`](assets).
-- **La landing**: [`site/`](site), en Astro (`npm run dev` adentro). Se publica en GitHub Pages
-  con `.github/workflows/pages.yml`; la CI de Rust la ignora.
+- **Startup**: [`src/main.rs`](src/main.rs) (its header traces how the data flows),
+  [`build.rs`](build.rs) (icon and version metadata inside the Windows `.exe`),
+  [`.cargo/config.toml`](.cargo/config.toml) (static C runtime on Windows, so the portable zip runs
+  without installing anything).
+- **The terminal**: [`pty.rs`](src/pty.rs) (launches the shell and talks to it),
+  [`grid.rs`](src/grid.rs) (grid geometry), [`blocks.rs`](src/blocks.rs) (command blocks, from the
+  OSC 133 marks the shell sends), [`input.rs`](src/input.rs) (keyboard and mouse to bytes),
+  [`links.rs`](src/links.rs) (Ctrl+click on URLs and `file:line` paths), and the shell integration
+  scripts that emit those marks: [`shell_integration.ps1`](src/shell_integration.ps1),
+  [`.zsh`](src/shell_integration.zsh) and [`.bash`](src/shell_integration.bash).
+- **How it looks**: [`colors.rs`](src/colors.rs) (themes, the ANSI palette, truecolor, minimum
+  contrast), [`fonts.rs`](src/fonts.rs), [`renderer.rs`](src/renderer.rs) (wgpu over DirectX 12 on
+  Windows and Metal on macOS, OpenGL as fallback), [`backdrop.rs`](src/backdrop.rs) (Mica, acrylic,
+  vibrancy), [`icon.rs`](src/icon.rs) (the app icon, drawn in code), [`logo.rs`](src/logo.rs) (the
+  logo of each agent, from [`assets/agents`](assets/agents)).
+- **State**: [`app.rs`](src/app.rs) (tabs, the frame, the `Orion` struct),
+  [`config.rs`](src/config.rs) (`config.toml`, `projects.json` and `window.json` in the config
+  folder; the user-facing reference is [`docs/configuration.md`](docs/configuration.md)).
+- **The interface**, in [`src/app/`](src/app):
+  - Window chrome: `titlebar` (Orion draws its own title bar), `sidebar` (tabs grouped by repository,
+    with right-click rename and colour), `chrome` (icons and text shared by the title bar and the
+    sidebar), `overlay` (the base of every floating window), `palette` (the command palette),
+    `macmenu` (the macOS menu bar only), `home` (the empty start screen), `project` (New project).
+  - Settings: `settings` (sections on the left, the chosen one on the right), with `settings_agents`,
+    `settings_assistant` and `settings_usage`, and `menu` (theme, font and size pickers).
+  - Terminal panes: `session` (one tab: its shell, grid, blocks and keyboard), `panes` (splits, as a
+    tree), `render` (draws a terminal), `agentbar` (the band above each agent pane), `assist` (the
+    assistant's hint and card inside a tab).
+  - Views: `review` ("View changes" of a worktree tab: merge it or discard it), `usage_panel`
+    (today's usage).
+  - Git graph: `graph` (rows and lanes), `graph_actions` (action bar, WIP commit panel, context
+    menus, PR form), `graph_panels` (refs on the left, commit detail on the right).
+  - File map: `file_graph` (the interactive view) and `file_graph/sim` (its physics, Barnes–Hut for
+    big projects).
+  - Orchestrator window: `orchestrate` (state and actions; one orchestrator per project), with
+    `orchestrate/view` (only draws: the requests come back as an `Intent`, applied by
+    `orchestrate_window`), `orchestrate/review` ("Review changes" for one subtask),
+    `orchestrate/graph` (the geometry of the dependency lines) and `orchestrate/cleanup` ("Clean up"
+    a finished plan).
+- **Agents**: [`agents.rs`](src/agents.rs) (agent profiles and the `PROVIDERS` catalog of CLIs),
+  [`worktree.rs`](src/worktree.rs) (git worktrees: create, merge, integrate, delete; runs
+  `.orion/setup` once after creating one), [`orchestrator.rs`](src/orchestrator.rs) (plan, rounds and
+  subtasks; the planners run headless with the CLI you have and only read the repo),
+  [`orchestrator/catalog.rs`](src/orchestrator/catalog.rs) (planners and executors, and what is
+  installed), [`orchestrator/launch.rs`](src/orchestrator/launch.rs) (starts a subtask: its worktree
+  with its dependencies' branches, its command, its check),
+  [`cli_models.rs`](src/cli_models.rs) (the models each CLI offers),
+  [`local_models.rs`](src/local_models.rs) (Ollama models and templates),
+  [`file_graph.rs`](src/file_graph.rs) (reads the files and their links for the orchestrator and the
+  map; no egui here), and [`project_map.rs`](src/project_map.rs) (this file: find it, generate it,
+  write the pointers).
+- **Usage**: [`usage.rs`](src/usage.rs) (tokens and cost, read from the session files that Claude
+  Code and Codex leave on disk; daily limits).
+- **Assistant**: [`assistant.rs`](src/assistant.rs) (suggests a fix when a command fails, through
+  Ollama or any OpenAI-compatible API; the fix is typed, never run), with `app/assist` and
+  `app/settings_assistant`.
+- **Git**: [`git.rs`](src/git.rs) (the one place that runs git, so it never waits on a credential or
+  an editor), [`git_graph.rs`](src/git_graph.rs) (reads the graph),
+  [`git_ops.rs`](src/git_ops.rs) (operations), and the tab in `src/app/graph*.rs`.
+- **The rest**: [`update.rs`](src/update.rs) (self-update from GitHub Releases),
+  [`i18n.rs`](src/i18n.rs) (languages), [`process.rs`](src/process.rs) (launches programs without a
+  console window), [`paths.rs`](src/paths.rs) (compares paths written in different ways),
+  [`scripts/`](scripts) (packaging for each platform, and the icon and logo generators),
+  [`docs/`](docs) (the configuration reference and the CLI providers), [`assets/`](assets),
+  [`site/`](site) (the landing, in Astro, published to GitHub Pages; Rust CI ignores it),
+  [`.github/workflows/`](.github/workflows) (CI, release, Pages, and the Claude and reviewer
+  workflows), [`CHANGELOG.md`](CHANGELOG.md), [`LICENSE`](LICENSE) (MIT).
 
-La lógica vive en `src/x.rs` y su ventana en `src/app/` (`orchestrator` → `orchestrate`,
-`assistant` → `assist`, `git_graph`/`git_ops` → `graph*`, `file_graph` → `app/file_graph`).
+### In the repositories Orion works with
 
-### Mapa de archivos
+Orion reads these files from the project it is running in:
 
-Lo escribe Orion y se pone al día desde la paleta («Actualizar el mapa del proyecto») o con
-`cargo test write_map -- --ignored`. Solo cambia lo que hay entre los marcadores.
+- `.orion/instructions.md`: rules added to every subtask (such as "run the tests").
+- `.orion/setup`: a command that runs once in every new worktree (installing dependencies, copying
+  a `.env`).
+- `.orion/check`: a check that runs before a subtask's changes go to review.
+- `.orion/run`: the command that the "Test" button types into a subtask's terminal.
+- `.worktreeinclude`: git-ignored files to copy into new worktrees, such as `.env`.
+
+Worktrees live in `.orion/worktrees/<task>-N`, on branches named `orion/<task>-N`.
+
+## Project map
+
+Orion writes the block between the markers below and refreshes it from the command palette
+("Update the project map") or with `cargo test write_map -- --ignored`. Only that block changes; the
+rest of the file is written by people.
 
 <!-- orion:mapa -->
-<!-- Lo escribe Orion (paleta → «Actualizar el mapa del proyecto»): no lo edites a mano. -->
+<!-- Orion writes this (palette → "Update the project map"): don't edit it by hand. -->
 
-**raíz**
+**root**
 
+- `CHANGELOG.md` — Changelog
 - `Cargo.toml`
 - `README.md`
 - `build.rs` — Se corre antes de compilar Orion: mete el ícono y los datos (nombre, versión, descripción) dentro del .exe, como "recursos" de Windows. Es…
@@ -101,9 +149,10 @@ Lo escribe Orion y se pone al día desde la paleta («Actualizar el mapa del pro
 
 **docs**
 
-- `agent-providers.md` — Agentes y ejecutores
-- `estructura-informe.md` — Informe de estructura
-- `qa-informe.md` — Informe de QA: bugs, gaps y mejoras
+- `agent-providers.md` — Agents and executors
+- `configuration.md` — Configuration reference
+- `estructura-informe.md` — Structure report
+- `qa-informe.md` — QA report: bugs, gaps and improvements
 
 **scripts**
 
@@ -122,6 +171,11 @@ Lo escribe Orion y se pone al día desde la paleta («Actualizar el mapa del pro
 
 - `i18n.ts` — Los textos de la landing en cada idioma. El inglés es el principal (va en /), el español en /es/
 
+**site/src/scripts**
+
+- `git.ts` — La escena del grafo de git, atada al scroll. Al llegar se fija en pantalla y cuenta tres cosas seguidas: 1. el título, sobre el grafo…
+- `hero.ts` — La animación del inicio, con GSAP. Un solo momento orquestado: aparece el logo, el título entra por líneas, después el resto, y abajo se…
+
 **src**
 
 - `agents.rs` — Perfiles de agente: una pestaña que lanza un comando (el agente), opcionalmente en un git worktree propio para que varios agentes trabajen…
@@ -134,6 +188,7 @@ Lo escribe Orion y se pone al día desde la paleta («Actualizar el mapa del pro
 - `config.rs` — Configuración del usuario: leer y guardar `orion/config.toml`, en la carpeta de configuración del sistema (en Windows, %APPDATA%)
 - `file_graph.rs` — Motor de análisis de archivos y vínculos: recorre un repositorio (o carpeta), lee los archivos de código y documentación y construye un…
 - `fonts.rs` — Fuentes: buscarlas en Windows y macOS, detectar las monoespaciadas y cargarlas en egui
+- `git.rs` — Correr git: un solo lugar para decidir que nunca se queda esperando una clave o un editor
 - `git_graph.rs` — Datos para la pestaña "Grafo" (`app::graph`): las ramas y commits del repo, en filas con su carril y las líneas que bajan a la fila…
 - `git_ops.rs` — Operaciones de git para la pestaña "Grafo". Devuelven `Ok` con lo que imprimió git o `Err` con su mensaje de error
 - `grid.rs` — Geometría de la grilla: qué celdas se ven, cuántas caben y qué celda hay bajo el mouse
@@ -145,13 +200,17 @@ Lo escribe Orion y se pone al día desde la paleta («Actualizar el mapa del pro
 - `logo.rs` — El logo de cada agente: qué dibujo le toca y cómo se convierte en píxeles
 - `main.rs` — Orion: una terminal simple para Windows 11, macOS y Linux, escrita en Rust
 - `orchestrator.rs` — Orquestador: le das una tarea, Claude Code la divide en subtareas y elige un ejecutor para cada una; después Orion abre una pestaña de…
+- `paths.rs` — Comparar rutas escritas de distinta forma (barras, mayúsculas, barra al final)
+- `process.rs` — Lanzar programas desde una app de ventana: lo usa todo lo que corre git, curl o un CLI
 - `project_map.rs` — El mapa del proyecto que comparten los agentes: un `AGENTS.md` en la raíz del repo con la estructura al día y las convenciones de la casa
 - `pty.rs` — Pseudo-terminal (ConPTY en Windows): lanzar la shell, leer su salida y responderle
 - `renderer.rs` — Con qué dibuja Orion. Como Warp: wgpu sobre la API gráfica nativa de cada sistema (DirectX 12 en Windows, Metal en macOS), y OpenGL de…
+- `shell_integration.bash` — Integración de Orion con bash: las mismas marcas OSC 133 que shell_integration.zsh
 - `shell_integration.ps1` — Integración de Orion con PowerShell
 - `shell_integration.zsh` — Orion shell integration for zsh
 - `update.rs` — Actualizador: busca una versión más nueva en GitHub Releases y la instala sin salir de Orion
 - `usage.rs` — Consumo: cuántos tokens gastó cada agente y cuánto cuestan, leyendo lo que cada herramienta deja en disco, sin pedirle nada a ninguna API.…
+- `worktree.rs` — Git y worktrees: dónde trabaja cada agente (`.orion/worktrees/<tarea>-N`, rama `orion/…`) y cómo se fusiona, integra o borra su trabajo.…
 
 **src/app**
 
@@ -181,11 +240,15 @@ Lo escribe Orion y se pone al día desde la paleta («Actualizar el mapa del pro
 - `titlebar.rs` — La barra de título. Orion dibuja la suya en vez de la del sistema, al estilo de Claude Code, Zed o VS Code: a la izquierda el botón de la…
 - `usage_panel.rs` — Vista del consumo de hoy. El resumen abre vistas acotadas por herramienta y modelo
 
+**src/app/file_graph**
+
+- `sim.rs` — La física del mapa de archivos: repulsión (con Barnes-Hut en grafos grandes), resortes y gravedad. No dibuja nada; de egui solo usa los…
+
 **src/app/orchestrate**
 
 - `cleanup.rs` — «Limpiar» un plan terminado: cierra las pestañas de sus agentes, borra sus worktrees y las ramas ya integradas, y olvida el plan. Nunca…
 - `graph.rs` — La geometría del grafo de dependencias (al estilo `git log --graph`): qué líneas van en el margen izquierdo de las tarjetas y en qué…
-- `review.rs` — «Revisar cambios»: la vista grande de lo que hizo el agente de una subtarea, para validarlo antes de aprobarlo. A la izquierda sus commits y los archivos que tocó; a la…
+- `review.rs` — «Revisar cambios»: la vista grande de lo que hizo el agente de una subtarea, para validarlo antes de aprobarlo. A la izquierda sus commits…
 - `view.rs` — Cómo se ve el orquestador: un panel por pasos (describir, revisar el plan, en marcha) y, con más de un proyecto, una fila de pestañas…
 
 **src/i18n**
@@ -195,39 +258,51 @@ Lo escribe Orion y se pone al día desde la paleta («Actualizar el mapa del pro
 - `settings.rs` — Traducciones de Configuración (`app::settings`) y palabras comunes. Cómo se usan: ver `i18n`
 - `ui.rs` — Traducciones de la zona `ui`. Cómo se usan: ver `i18n`
 
+**src/orchestrator**
+
+- `catalog.rs` — Qué hay para planificar y ejecutar: los planificadores de cada CLI y el catálogo de ejecutores, con lo que está instalado y lo que no
+- `launch.rs` — Poner en marcha una subtarea y comprobar lo que dejó: su worktree (con las ramas de sus dependencias), el comando que se escribe en la…
+
 <!-- /orion:mapa -->
 
+When Orion's orchestrator splits a task, the planner reads this file before splitting it, and each
+subtask starts by reading it too. It is the only context all the agents share, so what it says
+applies to all of them.
 
-Cuando el orquestador de Orion reparte una tarea, el planificador lee este archivo antes de
-dividirla y cada subtarea arranca leyéndolo: es el único contexto que comparten todos los agentes,
-así que lo que diga acá vale para todos.
+## Conventions
 
-## Convenciones
+- **Language**: documentation (Markdown files) is written in English. Code comments, commit messages
+  and UI keys stay in Spanish, as they always have. Text that Orion generates for the agents, such as
+  this file's skeleton and the pointers, is in English.
+- **UI text**: goes through `t` and `tf` in [`src/i18n.rs`](src/i18n.rs) (its header explains how).
+  The key is the Spanish text itself. Each area has its own table in `src/i18n/` (`agents`, `git`,
+  `settings`, `ui`) with the English, Portuguese, French and German versions. A key cannot be in two
+  tables (a test checks it). Use `tf` for `{name}` placeholders: `format!` cannot build a key, because
+  `t` takes a `&'static str`.
+- **Comments**: say why, and what the code cannot show (a system limit, a value measured by eye).
+  Don't repeat what the line already says.
+- **`ponytail:`** marks a known limit or a deliberate decision, with the alternative when there is
+  one, for example: `ponytail: corre en el hilo de la ventana (git tarda poco); en repos enormes
+  convendría un hilo aparte`. It is the project's trail of debt: before changing something marked
+  this way, search for its `ponytail`, and if you leave a new one, write it too.
+- **Tests**: `#[cfg(test)] mod tests` goes at the end of the same file; there is no `tests/` folder.
+  Nothing may depend on the network or on an installed agent, and platform-specific tests are
+  skipped with `cfg`. Never put items after `mod tests`: clippy (`items_after_test_module`) rejects
+  it. Ignored tests run with `-- --ignored`.
+- **Threads**: the UI runs on the window thread, and short git calls run there too (each with its
+  `ponytail`). Anything slow (planning with Claude Code, the Graph's operations, updating) runs on a
+  separate thread that reports back through a channel.
+- **Running programs**: start git through `git.rs` and other programs through `process.rs`, so no
+  console window appears and nothing waits for a prompt.
+- **Dependencies**: few and deliberate (see [`Cargo.toml`](Cargo.toml)). Ask before adding one.
 
-- **Idioma**: español en los comentarios, en los mensajes de commit y en los textos de la UI.
-  Queda código viejo comentado en inglés; no hace falta traducirlo, pero lo nuevo va en español.
-- **Textos de la UI**: van por `t`/`tf` de [`src/i18n.rs`](src/i18n.rs) (su cabecera dice cómo); la
-  clave es el texto en español y cada zona tiene su tabla en `src/i18n/`.
-- **Comentarios**: cuentan el porqué y lo que no se ve en el código (un límite del sistema, una
-  medida tomada a ojo); no repiten lo que la línea ya dice.
-- **`ponytail:`** marca un límite conocido o una decisión tomada a propósito, con la alternativa
-  si la hay: `ponytail: corre en el hilo de la ventana (git tarda poco); en repos enormes
-  convendría un hilo aparte`. Es el rastro de deuda del proyecto: antes de cambiar algo así,
-  buscá su `ponytail`; si dejás uno nuevo, escribilo igual.
-- **Tests**: `#[cfg(test)] mod tests` al final del mismo archivo, no hay carpeta `tests/`. Nada
-  que dependa de la red ni de un agente instalado; lo que es de un solo sistema se salta con
-  `cfg`. No pongas items después de `mod tests`: clippy (`items_after_test_module`) lo rechaza.
-- **Hilos**: la UI corre en el hilo de la ventana, y el git corto corre ahí mismo (cada caso con
-  su `ponytail`). Lo que tarda —planificar con Claude Code, las operaciones de la pestaña Grafo,
-  actualizar— va a un hilo aparte que avisa por un canal.
-- **Dependencias**: son pocas y a propósito. Preguntá antes de sumar una.
+## Commits and branches
 
-## Commits y ramas
-
-- Conventional commits en español y en minúscula: `feat:`, `fix:`, `docs:`, `test:`, `refactor:`.
-  El título dice qué cambia; el cuerpo, por qué, en líneas de hasta ~80 caracteres.
-- Si lo escribió un agente, al final va su `Co-Authored-By:`.
-- Los agentes trabajan en su worktree, en una rama `orion/<tarea>-N`, y terminan con commit: sin
-  commit, las subtareas que dependen de esa quedan bloqueadas.
-- Los cambios entran a `main` por pull request, con squash.
-- No pushees ni abras un PR si la persona no lo pidió.
+- Conventional commits, written in Spanish and in lowercase: `feat:`, `fix:`, `docs:`, `test:`,
+  `refactor:`. The title says what changes; the body says why, in lines of about 80 characters.
+- If an agent wrote the commit, its `Co-Authored-By:` line goes at the end.
+- Agents work in their own worktree, on a branch `orion/<task>-N`, and finish with a commit: without
+  a commit, the subtasks that depend on it stay blocked. Integrating a finished plan merges its
+  branches, in rounds, into a new `feat/…` branch.
+- Changes reach `main` through a pull request, squash-merged.
+- Don't push or open a PR unless the person asked for it.

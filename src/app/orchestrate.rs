@@ -26,7 +26,8 @@ use crate::i18n::{t, tf};
 use crate::orchestrator::{
     Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, add_subtask, agent_command, conflict_note,
     forbid_parallel, gate, has_commits, launch_blocker, map_files, prepare_worktree, project_check,
-    project_instructions, remove_subtask, run_check, suggest_executors, toggle_dependency,
+    project_instructions, project_run, remove_subtask, run_check, suggest_executors,
+    toggle_dependency,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -203,6 +204,17 @@ impl Run {
             | Run::Checking { branch, .. }
             | Run::CheckFailed { branch, .. } => Some(branch),
             Run::Waiting | Run::Blocked(_) => None,
+        }
+    }
+
+    /// La pestaña del agente de esta subtarea, si sigue asociada.
+    fn pane(&self) -> Option<u64> {
+        match self {
+            Run::Working { pane, .. } => Some(*pane),
+            Run::Review { pane, .. }
+            | Run::Checking { pane, .. }
+            | Run::CheckFailed { pane, .. } => *pane,
+            Run::Done { .. } | Run::Closed { .. } | Run::Waiting | Run::Blocked(_) => None,
         }
     }
 
@@ -991,7 +1003,6 @@ impl Orion {
             .map(|e| (e.clone(), crate::orchestrator::problem(e)))
             .filter(|(_, problem)| problem.is_none())
             .collect();
-        let activity = self.last_activity();
         let spend = view::Spend {
             report: &self.usage.report,
             prices: &self.settings.prices,
@@ -1012,7 +1023,7 @@ impl Orion {
         };
         let shown = overlay::show(ctx, "orquestador", open, width, view::TOP, |ui| {
             view::project_tabs(ui, &tabs, k, &mut intents);
-            view::panel(ui, o, &step, &team, &activity, &spend, &mut intents);
+            view::panel(ui, o, &step, &team, &spend, &mut intents);
         })?;
         // Saliendo: se ve, pero ya no hace nada.
         if !open {
@@ -1132,6 +1143,38 @@ impl Orion {
                     let found = self.tabs.iter().position(|t| t.agent_run == Some(pane));
                     if let Some(tab) = found {
                         (self.active, self.orchestrate.open) = (tab, false);
+                    }
+                }
+                Intent::Try(i) => {
+                    let info = o.plan.get(i).and_then(|(_, run)| {
+                        let branch = run.branch()?.to_owned();
+                        Some((o.dir.clone(), branch, run.pane()))
+                    });
+                    if let Some((repo, branch, pane)) = info {
+                        let worktree = crate::agents::worktree_path(&repo, &branch);
+                        let command = project_run(&worktree).or_else(|| project_run(&repo));
+                        let found = pane
+                            .and_then(|id| self.tabs.iter().position(|t| t.agent_run == Some(id)));
+                        self.orchestrate.open = false;
+                        let new_idx = if let Some(tab) = found {
+                            self.active = tab;
+                            self.split_in(ctx, true, Some(&worktree))
+                        } else {
+                            let idx = self.new_tab_in(ctx, None, Some(&worktree));
+                            if let Some(tab) = idx.and_then(|j| self.tabs.get_mut(j)) {
+                                tab.repo = Some(repo);
+                                tab.worktree = Some(worktree);
+                                tab.branch = Some(branch);
+                            }
+                            idx
+                        };
+                        if let Some(command) = command
+                            && let Some(session) = new_idx.and_then(|j| self.tabs.get(j)?.focused())
+                        {
+                            let shell = &crate::pty::SHELLS[session.kind];
+                            let input = crate::agents::launch_input(shell, None, &command);
+                            session.write(input.as_bytes());
+                        }
                     }
                 }
                 Intent::EditConfig => {
@@ -1524,24 +1567,6 @@ impl Orion {
             .find(|t| t.agent_run == Some(pane))
             .and_then(Tab::agent_activity)
             == Some(super::agentbar::Activity::Answered)
-    }
-
-    /// La última fila con texto de la terminal de cada agente que trabaja en el proyecto que se
-    /// ve, por id de panel.
-    fn last_activity(&self) -> HashMap<u64, String> {
-        let Some(o) = self.orchestrate.shown() else {
-            return HashMap::new();
-        };
-        (o.plan.iter())
-            .filter_map(|(_, run)| {
-                let &Run::Working { pane, .. } = run else {
-                    return None;
-                };
-                let tab = self.tabs.iter().find(|t| t.agent_run == Some(pane))?;
-                let session = tab.panes()?.get(pane)?;
-                Some((pane, super::last_row(session)?))
-            })
-            .collect()
     }
 
     /// «Descartar»: borra el worktree y la rama de la subtarea `i` (aunque no esté fusionada: la
