@@ -610,6 +610,9 @@ enum Action {
     Rename(usize, Option<String>),
     /// Teñir la fila de la pestaña (None = sin color).
     SetColor(usize, Option<sidebar::TabColor>),
+    /// Otra terminal en el worktree de esa pestaña, colgada de su agente (ver
+    /// `new_worktree_terminal`).
+    NewWorktreeTerminal(usize),
 }
 
 /// Un agente esperando su worktree: su panel, por dónde llega la carpeta, y qué lanzar ahí.
@@ -1078,6 +1081,32 @@ impl Orion {
         tab.started = agent.then(Instant::now);
         tab.agent_run = agent.then_some(tab.focus);
         true
+    }
+
+    /// Una terminal libre más en el worktree de la pestaña `i`, colgada del agente: si `i` es una
+    /// terminal colgada, de su mismo padre. No escribe ningún comando (el de `.orion/run` es solo
+    /// de «Probar»), así que cada una arranca limpia en esa carpeta.
+    fn new_worktree_terminal(&mut self, ctx: &egui::Context, i: usize) {
+        let Some(tab) = self.tabs.get(i) else {
+            return;
+        };
+        let (Some(repo), Some(worktree)) = (tab.repo.clone(), tab.worktree.clone()) else {
+            return;
+        };
+        let (branch, own_parent, id) = (tab.branch.clone(), tab.parent, tab.id);
+        // Una hija cuyo padre ya se cerró no tiene a quién colgar: queda suelta, como ella.
+        let parent = match self.parent_of(i) {
+            Some(p) => Some(self.tabs[p].id),
+            None if own_parent.is_none() => Some(id),
+            None => None,
+        };
+        if let Some(new) = self.new_tab_in(ctx, None, Some(&worktree)) {
+            let tab = &mut self.tabs[new];
+            tab.repo = Some(repo);
+            tab.worktree = Some(worktree);
+            tab.branch = branch;
+            tab.parent = parent;
+        }
     }
 
     /// Los worktrees que terminaron de crearse: su pestaña entra y lanza el agente. Si falló, la
@@ -1803,6 +1832,7 @@ impl Orion {
                     tab.color = color;
                 }
             }
+            Action::NewWorktreeTerminal(i) => self.new_worktree_terminal(ctx, i),
             Action::ForgetSaved(i) => {
                 if i < self.saved.len() {
                     self.saved.remove(i);
@@ -3175,6 +3205,20 @@ mod tests {
         assert_eq!(
             grouped_order(&repos, &worktrees, &[None; 4]),
             vec![2, 0, 1, 3]
+        );
+    }
+
+    #[test]
+    fn several_children_stay_under_their_parent_in_opening_order() {
+        let a = PathBuf::from("/a");
+        // abiertas: agente 1, agente 2, la terminal del repo, y luego tres terminales: una del
+        // agente 1, una del agente 2 (entre medio) y otra del agente 1. Todas van bajo su padre.
+        let repos = [Some(&a); 6];
+        let worktrees = [true, true, false, true, true, true];
+        let parents = [None, None, None, Some(0), Some(1), Some(0)];
+        assert_eq!(
+            grouped_order(&repos, &worktrees, &parents),
+            vec![2, 0, 3, 5, 1, 4]
         );
     }
 

@@ -842,6 +842,19 @@ impl Orion {
             });
             if let (Some(_), Some(repo)) = (&tab.worktree, &tab.repo) {
                 ui.separator();
+                // Una terminal más en el mismo worktree (para un front y un back, por ejemplo): la
+                // hija de «Probar» y la del agente la tienen; cada clic abre otra.
+                if tab.is_terminal()
+                    && ui
+                        .button(t("Nueva terminal en el worktree"))
+                        .on_hover_text(t(
+                            "Otra terminal en la carpeta de esta rama, colgada de su agente",
+                        ))
+                        .clicked()
+                {
+                    *action = Some(Action::NewWorktreeTerminal(i));
+                    ui.close();
+                }
                 if ui.button(t("Ver cambios")).clicked() {
                     *action = Some(Action::Review(i));
                     ui.close();
