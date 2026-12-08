@@ -695,6 +695,11 @@ impl Homes {
     }
 }
 
+/// Donde Claude Code guarda sus conversaciones (`~/.claude`, o `CLAUDE_CONFIG_DIR`).
+pub(crate) fn claude_home() -> Option<PathBuf> {
+    Homes::find().map(|h| h.claude)
+}
+
 /// `agents` son los worktrees a mirar y desde cuándo cuenta cada uno; `midnight`, el comienzo
 /// de hoy.
 fn scan(

@@ -3215,4 +3215,103 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Öffnet ein Terminal in seinem Worktree und gibt den Befehl aus .orion/run ein",
         ],
     ),
+    (
+        "Orion se cerró al restaurar las pestañas la vez anterior: esta vez abre sin ellas",
+        [
+            "Orion closed while restoring the tabs last time: this time it opens without them",
+            "O Orion fechou ao restaurar as abas da última vez: desta vez abre sem elas",
+            "Orion s'est fermé en restaurant les onglets la dernière fois : cette fois il s'ouvre sans eux",
+            "Orion wurde beim letzten Wiederherstellen der Tabs beendet: diesmal startet es ohne sie",
+        ],
+    ),
+    (
+        "{n} pestañas no volvieron: su carpeta ya no existe",
+        [
+            "{n} tabs did not come back: their folder no longer exists",
+            "{n} abas não voltaram: a pasta delas não existe mais",
+            "{n} onglets ne sont pas revenus : leur dossier n'existe plus",
+            "{n} Tabs kamen nicht zurück: ihr Ordner existiert nicht mehr",
+        ],
+    ),
+    (
+        "{agente} estaba trabajando en esta pestaña",
+        [
+            "{agente} was working in this tab",
+            "{agente} estava trabalhando nesta aba",
+            "{agente} travaillait dans cet onglet",
+            "{agente} hat in diesem Tab gearbeitet",
+        ],
+    ),
+    (
+        "Puedes retomar la conversación donde quedó o empezar de cero.",
+        [
+            "You can resume the conversation where it left off or start from scratch.",
+            "Você pode retomar a conversa de onde parou ou começar do zero.",
+            "Vous pouvez reprendre la conversation là où elle s'était arrêtée ou repartir de zéro.",
+            "Du kannst das Gespräch dort fortsetzen, wo es aufgehört hat, oder neu anfangen.",
+        ],
+    ),
+    (
+        "Puedes retomar la última conversación de esta carpeta o empezar de cero.",
+        [
+            "You can resume the latest conversation in this folder or start from scratch.",
+            "Você pode retomar a última conversa desta pasta ou começar do zero.",
+            "Vous pouvez reprendre la dernière conversation de ce dossier ou repartir de zéro.",
+            "Du kannst das letzte Gespräch in diesem Ordner fortsetzen oder neu anfangen.",
+        ],
+    ),
+    (
+        "Esta conversación no se puede retomar desde Orion: puedes empezar de cero.",
+        [
+            "This conversation can't be resumed from Orion: you can start from scratch.",
+            "Esta conversa não pode ser retomada pelo Orion: você pode começar do zero.",
+            "Cette conversation ne peut pas être reprise depuis Orion : vous pouvez repartir de zéro.",
+            "Dieses Gespräch lässt sich in Orion nicht fortsetzen: du kannst neu anfangen.",
+        ],
+    ),
+    (
+        "Retomar no gasta nada hasta tu primer mensaje. Con ese mensaje el modelo vuelve a leer toda la conversación, así que si era larga cuesta bastante más que uno normal.",
+        [
+            "Resuming costs nothing until your first message. With that message the model reads the whole conversation again, so if it was long it costs much more than a normal one.",
+            "Retomar não gasta nada até a sua primeira mensagem. Com essa mensagem o modelo lê a conversa inteira de novo, então se ela era longa custa bem mais que uma normal.",
+            "Reprendre ne coûte rien jusqu'à votre premier message. Avec ce message, le modèle relit toute la conversation : si elle était longue, il coûte bien plus qu'un message normal.",
+            "Fortsetzen kostet nichts bis zu deiner ersten Nachricht. Mit dieser Nachricht liest das Modell das ganze Gespräch erneut, bei einem langen Gespräch kostet sie also deutlich mehr als eine normale.",
+        ],
+    ),
+    (
+        "Retomar la conversación",
+        [
+            "Resume the conversation",
+            "Retomar a conversa",
+            "Reprendre la conversation",
+            "Gespräch fortsetzen",
+        ],
+    ),
+    (
+        "Empezar de cero",
+        [
+            "Start from scratch",
+            "Começar do zero",
+            "Repartir de zéro",
+            "Neu anfangen",
+        ],
+    ),
+    (
+        "Lanza el agente de nuevo, con una conversación vacía",
+        [
+            "Launches the agent again, with an empty conversation",
+            "Inicia o agente de novo, com uma conversa vazia",
+            "Relance l'agent, avec une conversation vide",
+            "Startet den Agenten neu, mit einem leeren Gespräch",
+        ],
+    ),
+    (
+        "Solo la terminal",
+        [
+            "Just the terminal",
+            "Só o terminal",
+            "Juste le terminal",
+            "Nur das Terminal",
+        ],
+    ),
 ];
