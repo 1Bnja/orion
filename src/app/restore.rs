@@ -5,10 +5,10 @@
 //! cada terminal vuelve con una shell nueva en su carpeta (guardar el historial costaría MB por
 //! pestaña y leerlo en el hilo de la ventana).
 //!
-//! Cuándo: como mucho una vez por segundo `logic` arma la lista (unas pocas structs) y, si cambió,
+//! Cuándo: en cada frame `logic` arma la lista (unas pocas structs, microsegundos) y, si cambió,
 //! se la pasa a un hilo que la escribe tras medio segundo sin cambios, entera o nada
 //! (`write_atomic`). Así sobrevive a un crash, que nunca llega a `on_exit`, y la ventana no toca
-//! el disco.
+//! el disco. Comparar en cada frame evita marcar «cambió» en cada lugar que toca una pestaña.
 //!
 //! Los agentes no se relanzan solos: al mirar su pestaña aparece una tarjeta para retomar la
 //! conversación (Claude Code, con el `--session-id` que Orion le dio al lanzarlo; ver
@@ -20,10 +20,10 @@
 //! ponytail: los splits de la vista y las pestañas Grafo y Mapa no se guardan; vuelven como
 //! pestañas sueltas (o no vuelven, el Grafo y el Mapa se abren en un clic).
 
-use super::session::AgentWatch;
-use super::sidebar::TabColor;
 use super::Orion;
 use super::chrome::medium;
+use super::session::AgentWatch;
+use super::sidebar::TabColor;
 use crate::colors::theme;
 use crate::i18n::{t, tf};
 use crate::pty::{SHELLS, find_shell, usable_shell};
@@ -34,8 +34,6 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const VERSION: u32 = 1;
-/// Cada cuánto se compara la lista con la última guardada.
-const CHECK_EVERY: Duration = Duration::from_secs(1);
 /// Una ráfaga de cambios (varios `cd`, abrir un proyecto con agentes) es una sola escritura.
 const QUIET: Duration = Duration::from_millis(500);
 /// Con Orion en pie este rato, la restauración salió bien (ver `GUARD`).
@@ -102,7 +100,6 @@ pub(super) struct Saver {
     tx: Option<Sender<SessionFile>>,
     writer: Option<JoinHandle<()>>,
     last: Option<SessionFile>,
-    checked: Option<Instant>,
     /// Desde cuándo está en pie la restauración, mientras exista `GUARD`.
     restored: Option<Instant>,
 }
@@ -136,7 +133,6 @@ impl Saver {
             tx,
             writer,
             last: None,
-            checked: None,
             restored: None,
         }
     }
@@ -156,17 +152,22 @@ fn parse(text: &str) -> Option<SessionFile> {
     if value.get("version")?.as_u64()? != u64::from(VERSION) {
         return None;
     }
-    let active = value.get("active").and_then(|a| a.as_u64()).map(|a| a as usize);
+    let active = value
+        .get("active")
+        .and_then(|a| a.as_u64())
+        .map(|a| a as usize);
     let tabs = (value.get("tabs")?.as_array()?.iter())
         .map(|tab| serde_json::from_value(tab.clone()).ok())
         .collect::<Vec<Option<SavedTab>>>();
     // Una que no se entendió queda vacía (sin carpeta ni agente): así los índices de `parent`
     // y `active` siguen apuntando bien; `restore_session` la salta.
     let tabs = (tabs.into_iter())
-        .map(|tab| tab.unwrap_or_else(|| SavedTab {
-            shell: String::from("?"),
-            ..SavedTab::default()
-        }))
+        .map(|tab| {
+            tab.unwrap_or_else(|| SavedTab {
+                shell: String::from("?"),
+                ..SavedTab::default()
+            })
+        })
         .collect();
     Some(SessionFile {
         version: VERSION,
@@ -230,9 +231,8 @@ impl Orion {
         }
     }
 
-    /// En cada frame: si cambiaron las pestañas, al hilo que escribe. Compara como mucho una vez
-    /// por segundo; si un cambio cae entre medio, pide un frame para no perderlo.
-    pub(super) fn save_session(&mut self, ctx: &egui::Context) {
+    /// En cada frame: si cambiaron las pestañas, al hilo que escribe.
+    pub(super) fn save_session(&mut self) {
         if let Some(since) = self.session.restored
             && since.elapsed() >= SURVIVED
         {
@@ -241,13 +241,6 @@ impl Orion {
             }
             self.session.restored = None;
         }
-        if let Some(checked) = self.session.checked
-            && checked.elapsed() < CHECK_EVERY
-        {
-            ctx.request_repaint_after(CHECK_EVERY - checked.elapsed());
-            return;
-        }
-        self.session.checked = Some(Instant::now());
         let snapshot = self.session_snapshot();
         if self.session.last.as_ref() == Some(&snapshot) {
             return;
@@ -300,6 +293,8 @@ impl Orion {
             return;
         }
         self.session.restored = Some(Instant::now());
+        // Un frame pasado ese rato, aunque no pase nada: ahí se borra la marca.
+        ctx.request_repaint_after(SURVIVED);
         let lost = self.reopen(ctx, &saved);
         if lost > 0 {
             self.show_toast(tf(
@@ -378,7 +373,7 @@ impl Orion {
         let agent = tab.agent.as_deref().unwrap_or_default();
         let width = (rect.width() - 32.0).min(440.0);
         let mut choice = None;
-        egui::Area::new(egui::Id::new(("restaurar", id)))
+        egui::Area::new(egui::Id::unique(("restaurar", id)))
             // Sobre la terminal, debajo de la paleta y los menús (que van en Foreground).
             .order(egui::Order::Middle)
             .fixed_pos(rect.center())
@@ -461,7 +456,9 @@ fn card_body(ui: &mut egui::Ui, agent: &str, resume: &Resume) -> Option<Choice> 
         Resume::Last => {
             t("Puedes retomar la última conversación de esta carpeta o empezar de cero.")
         }
-        Resume::No => t("Esta conversación no se puede retomar desde Orion: puedes empezar de cero."),
+        Resume::No => {
+            t("Esta conversación no se puede retomar desde Orion: puedes empezar de cero.")
+        }
     };
     ui.add(text(what, theme().fg));
     let can_resume = *resume != Resume::No;
@@ -540,6 +537,9 @@ mod tests {
         assert_eq!(resume_for("codex", true), Resume::No);
         // Con id pero sin conversación guardada (nunca le escribiste): nada que retomar.
         let id = "00000000-0000-4000-8000-000000000000";
-        assert_eq!(resume_for(&format!("claude --session-id {id}"), true), Resume::No);
+        assert_eq!(
+            resume_for(&format!("claude --session-id {id}"), true),
+            Resume::No
+        );
     }
 }
