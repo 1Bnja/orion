@@ -5,7 +5,34 @@ Research only: no application code was changed. File and function names refer to
 
 ## Part 1: Ctrl+C sometimes closes Orion
 
-### Short answer
+### Update: the cause in the release build is a panic in `links.rs`
+
+The everyday (release) Orion left this in `crash.log`:
+
+```
+panicked at src\links.rs:100:29:
+end byte index 18446744073709551615 is out of bounds for string of length 3
+```
+
+`split_location` (`src/links.rs:85`) splits a word such as `a.rs:42:5` with `rsplitn(3, ':')`.
+The pattern meant for "file:line" is `[.., line]`, which **also matches a single part**. For a word
+made only of digits (`200`, `100`, a PID, a counter), `parts == ["200"]`. `line` is the whole word,
+so `word.len() - line.len() - 1` = `3 - 3 - 1` underflows to `usize::MAX`
+(18446744073709551615) and `&word[..usize::MAX]` panics. The numbers in the log match exactly.
+
+`link_at` runs on every frame while **Ctrl is held** with the mouse over the terminal
+(`src/app/render.rs:821-829`, the Ctrl+click on links). Pressing Ctrl+C with the pointer resting on a
+number therefore panics on the window thread, and Orion closes. That is why it happens "sometimes":
+it depends on what the mouse is over. Ctrl+V, Ctrl+Shift+C or any other Ctrl combination trigger it
+too. Confidence: **certain**.
+
+**Fix** (one line, in `split_location`): require at least two parts in that pattern,
+`[_, .., line] if num(line).is_some()`, so a bare number goes to the last arm
+(`(word, None, None)`, then `is_file()` decides). Add a test for `split_location("200")` and
+`link_at` over a numeric word. The console-event mechanism below stays true for debug builds
+started inside a tab, but it was not what closed the everyday Orion.
+
+### Short answer (console events, debug builds only)
 
 It is **not** Rust behaviour. Rust installs no Ctrl+C handler and does not turn Ctrl+C into a panic.
 Orion closes when **Windows sends it a `CTRL_C_EVENT` through a console it is attached to**. With no
@@ -288,7 +315,9 @@ opening it".
 
 ## Summary
 
-- **Ctrl+C**: not Rust. It is the default Windows `CTRL_C_EVENT` handler (`ExitProcess`). It can
+- **Ctrl+C in the release build**: a panic in `links::split_location` (`src/links.rs:100`) when
+  Ctrl is held over a word that is only digits. A one-line fix (`[_, .., line]`) plus a test.
+- **Ctrl+C in a debug build started inside a tab**: not Rust. It is the default Windows `CTRL_C_EVENT` handler (`ExitProcess`). It can
   only reach the **debug** Orion (console subsystem, `main.rs:11`) started with `cargo run` inside an
   Orion tab. Ctrl+C with no selection (often the second Ctrl+C, because copying clears the
   selection) sends `0x03` to the ConPTY, which interrupts everything on that pseudoconsole,
