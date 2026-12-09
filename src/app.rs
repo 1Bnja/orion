@@ -47,6 +47,7 @@ mod settings_agents;
 mod settings_assistant;
 mod settings_usage;
 mod sidebar;
+mod tabs_store;
 mod titlebar;
 mod usage_panel;
 
@@ -122,11 +123,12 @@ struct Tab {
     repo_cwd: Option<PathBuf>,
     /// El repo de ese cwd, que un hilo le está preguntando a git.
     repo_check: Option<Receiver<Option<PathBuf>>>,
-    /// El nombre que le puso la persona: reemplaza al título en la fila. Dura lo que la pestaña
-    /// (no se guarda en disco).
+    /// El nombre que le puso la persona: reemplaza al título en la fila.
     custom_title: Option<String>,
-    /// El tinte de su fila en la barra lateral (ver `sidebar::TabColor`). Tampoco se guarda.
+    /// El tinte de su fila en la barra lateral (ver `sidebar::TabColor`).
     color: Option<sidebar::TabColor>,
+    /// El id de la sesión del agente (para retomarla al reabrir Orion). Por ahora nadie lo llena.
+    session_id: Option<String>,
 }
 
 impl Tab {
@@ -171,6 +173,7 @@ impl Tab {
             repo_check: None,
             custom_title: None,
             color: None,
+            session_id: None,
             focus,
             content,
         }
@@ -448,6 +451,8 @@ pub(crate) struct Orion {
     focused: bool,
     /// La barra lateral de pestañas está oculta: la terminal usa todo el ancho.
     sidebar_hidden: bool,
+    /// Lo último que se escribió en tabs.json (ver `tabs_store`).
+    tabs_saved: tabs_store::SavedTabs,
     /// Aviso breve ("Salida copiada") y desde cuándo se muestra.
     toast: Option<(String, Instant)>,
     /// La limpieza de worktrees en curso: avisa su resumen al terminar.
@@ -806,6 +811,7 @@ impl Orion {
             saved: project::load_saved(),
             focused: true,
             sidebar_hidden: false,
+            tabs_saved: Default::default(),
             toast: None,
             cleaning: None,
             closing: mpsc::channel(),
@@ -830,6 +836,7 @@ impl Orion {
             mac_menu: macmenu::MacMenu::install(&cc.egui_ctx),
         };
         orion.apply_window_look();
+        orion.restore_tabs(&cc.egui_ctx);
         if orion.orchestrate.paused() {
             orion.show_toast(t(
                 "Quedó un plan sin terminar: ábrelo en Orquestar tarea con agentes",
@@ -2596,6 +2603,8 @@ impl eframe::App for Orion {
             new.ui_scale = ((zoom * 100.0).round() / 100.0).clamp(UI_SCALE.0, UI_SCALE.1);
             self.change_settings(ctx, new);
         }
+        // Antes del `return` de abajo: cerrar la última pestaña también se guarda.
+        self.save_tabs();
         if self.tabs.is_empty() {
             self.watch_config(ctx);
             match self.updater.state() {

@@ -38,7 +38,8 @@ const CHILD_INDENT: f32 = 16.0;
 const SWEEP: f32 = 1.6;
 
 /// El color con que una pestaña tiñe su fila: pasteles que no compiten con el texto.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum TabColor {
     Red,
     Blue,

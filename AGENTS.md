@@ -45,6 +45,7 @@ Read it before you change the file: it is the real documentation.
   vibrancy), [`icon.rs`](src/icon.rs) (the app icon, drawn in code), [`logo.rs`](src/logo.rs) (the
   logo of each agent, from [`assets/agents`](assets/agents)).
 - **State**: [`app.rs`](src/app.rs) (tabs, the frame, the `Orion` struct),
+  [`app/tabs_store.rs`](src/app/tabs_store.rs) (`tabs.json`: saves the tabs and reopens them),
   [`config.rs`](src/config.rs) (`config.toml`, `projects.json` and `window.json` in the config
   folder; the user-facing reference is [`docs/configuration.md`](docs/configuration.md)).
 - **The interface**, in [`src/app/`](src/app):

@@ -2046,4 +2046,31 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "{path} · {incoming} eingehend · {outgoing} ausgehend · fixiert (Rechtsklick zum Lösen)",
         ],
     ),
+    (
+        "No pude leer tabs.json: quedó una copia en {copia}",
+        [
+            "Couldn't read tabs.json: a copy was kept at {copia}",
+            "Não consegui ler tabs.json: ficou uma cópia em {copia}",
+            "Impossible de lire tabs.json : une copie est conservée dans {copia}",
+            "tabs.json konnte nicht gelesen werden: eine Kopie liegt unter {copia}",
+        ],
+    ),
+    (
+        "No pude leer tabs.json: no se restauraron las pestañas",
+        [
+            "Couldn't read tabs.json: the tabs were not restored",
+            "Não consegui ler tabs.json: as abas não foram restauradas",
+            "Impossible de lire tabs.json : les onglets n'ont pas été restaurés",
+            "tabs.json konnte nicht gelesen werden: die Tabs wurden nicht wiederhergestellt",
+        ],
+    ),
+    (
+        "No encontré la carpeta de {n} pestaña(s): se abrieron en la carpeta por defecto o se omitieron",
+        [
+            "Couldn't find the folder of {n} tab(s): they opened in the default folder or were skipped",
+            "Não encontrei a pasta de {n} aba(s): abriram na pasta padrão ou foram omitidas",
+            "Dossier introuvable pour {n} onglet(s) : ouverts dans le dossier par défaut ou ignorés",
+            "Ordner von {n} Tab(s) nicht gefunden: im Standardordner geöffnet oder übersprungen",
+        ],
+    ),
 ];
