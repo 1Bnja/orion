@@ -114,6 +114,11 @@ struct Tab {
     /// El `id` del panel donde Orion escribió el agente (con splits el foco cambia); su
     /// `Session::agent` dice cómo va. None = pestaña que no es de agente.
     agent_run: Option<u64>,
+    /// Lo que hace su agente en este frame (`agent_activity`). Se calcula una vez por frame en
+    /// `Orion::logic`, después de leer la salida: la barra lateral, la banda y el orquestador
+    /// lo leen de aquí en vez de mirar la pantalla cada uno.
+    /// ponytail: una pestaña abierta después de `logic` lo tiene en None hasta el frame siguiente.
+    activity: Option<agentbar::Activity>,
     /// El `id` de la pestaña de la que cuelga (la terminal de «Probar» cuelga de su agente): la
     /// barra lateral la pone justo debajo, con sangría. Si esa pestaña ya no existe, no cuenta.
     parent: Option<u64>,
@@ -169,6 +174,7 @@ impl Tab {
             started: None,
             titled: None,
             agent_run: None,
+            activity: None,
             parent: None,
             agent_notified: false,
             repo_cwd: None,
@@ -283,7 +289,7 @@ impl Tab {
     /// Anota el título del agente si dice en qué anda (ver `says_what_it_does`).
     fn remember_title(&mut self) {
         // Solo mientras el agente corre: antes y después, el título es el de la shell.
-        if self.agent_activity().is_none() {
+        if self.activity.is_none() {
             return;
         }
         let Some(session) = self.focused() else {
@@ -364,7 +370,7 @@ impl Tab {
             summary: mine.then(|| self.task_line()).flatten(),
             agent: who,
             status,
-            activity: mine.then(|| self.agent_activity()).flatten(),
+            activity: self.activity.filter(|_| mine),
             since: working.then(|| self.started.map(|t| t.elapsed())).flatten(),
             can_finish: false,
         })
@@ -2745,6 +2751,7 @@ impl eframe::App for Orion {
         let waiting: Vec<u64> = self.worktree_jobs.iter().map(|j| j.pane).collect();
         for tab in &mut self.tabs {
             let place_fixed = tab.worktree.is_some() || waiting.contains(&tab.focus);
+            tab.activity = tab.agent_activity();
             tab.remember_title();
             if let Some(rx) = &tab.repo_check {
                 match rx.try_recv() {

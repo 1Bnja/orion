@@ -163,7 +163,7 @@ fn tab_detail(tab: &Tab) -> Detail {
     };
     // Un agente corre como un solo comando hasta que escribes `/exit`: las marcas de la shell
     // no dicen si está trabajando, si te pide algo o si ya contestó (`Tab::agent_activity`).
-    let activity = tab.agent_activity();
+    let activity = tab.activity;
     let (state, color) = match tab.shown_status() {
         Some(status) => agentbar::status_label(status, activity),
         None => (
@@ -287,7 +287,7 @@ impl Orion {
     fn working_in(&self, repo: Option<&Path>) -> usize {
         (self.tabs.iter())
             .filter(|tab| tab.repo.as_deref() == repo)
-            .filter(|tab| tab.agent_activity() == Some(agentbar::Activity::Working))
+            .filter(|tab| tab.activity == Some(agentbar::Activity::Working))
             .count()
     }
 

@@ -1582,7 +1582,7 @@ impl Orion {
     fn answered(&self, pane: u64) -> bool {
         (self.tabs.iter())
             .find(|t| t.agent_run == Some(pane))
-            .and_then(Tab::agent_activity)
+            .and_then(|tab| tab.activity)
             == Some(super::agentbar::Activity::Answered)
     }
 
