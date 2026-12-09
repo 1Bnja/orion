@@ -422,10 +422,163 @@ pub(crate) fn launch_input(shell: &ShellKind, dir: Option<&Path>, command: &str)
     format!("{}{run}", cd.unwrap_or_default())
 }
 
+/// Las opciones de Claude Code que ya eligen la conversación: con ellas no se agrega otra.
+const CLAUDE_SESSION_FLAGS: [&str; 7] = [
+    "--session-id",
+    "--resume",
+    "-r",
+    "--continue",
+    "-c",
+    "-p",
+    "--print",
+];
+
+/// Si `command` abre Claude Code (el único agente que Orion sabe retomar por id).
+pub(crate) fn is_claude(command: &str) -> bool {
+    provider_for(command).is_some_and(|p| p.binary == "claude")
+}
+
+/// `command` con un `--session-id` nuevo si abre Claude Code: así Orion sabe qué conversación
+/// retomar si se cierra (ver `app::restore`). Los demás comandos quedan igual.
+/// ponytail: solo Claude Code; Codex tiene `codex resume`, pero sin probarlo aquí no se usa.
+pub(crate) fn with_session_id(command: &str) -> String {
+    let chosen = (command.split_whitespace()).any(|w| CLAUDE_SESSION_FLAGS.contains(&w));
+    if !is_claude(command) || chosen {
+        return command.to_string();
+    }
+    format!("{command} --session-id {}", new_uuid())
+}
+
+/// El id que `with_session_id` le puso al comando, si tiene.
+pub(crate) fn session_id_of(command: &str) -> Option<&str> {
+    let mut words = command.split_whitespace();
+    words.find(|w| *w == "--session-id")?;
+    words.next()
+}
+
+/// `command` sin su `--session-id`, para lanzarlo de nuevo con otro.
+pub(crate) fn without_session_id(command: &str) -> String {
+    match session_id_of(command) {
+        Some(id) => command.replace(&format!(" --session-id {id}"), ""),
+        None => command.to_string(),
+    }
+}
+
+/// Lo que se escribe para retomar en Claude Code: la conversación `id` o, sin id, la última de
+/// la carpeta. Solo el programa: el resto del comando puede traer el prompt de la tarea, que se
+/// volvería a mandar.
+/// ponytail: se pierden las opciones del comando original (`--model`, permisos); habría que
+/// separarlas del prompt para conservarlas.
+pub(crate) fn resume_command(command: &str, id: Option<&str>) -> String {
+    let program = program_part(command);
+    match id {
+        Some(id) => format!("{program} --resume {id}"),
+        None => format!("{program} --continue"),
+    }
+}
+
+/// El programa del comando tal como está escrito, con sus comillas y su `&` (PowerShell), y el
+/// paquete si va por `npx` y parecidos: `npx @anthropic-ai/claude-code --x` → `npx @anthropic-ai/claude-code`.
+fn program_part(command: &str) -> &str {
+    let command = command.trim();
+    let word_end = |from: usize| {
+        let rest = &command[from..];
+        let skipped = rest.len() - rest.trim_start().len();
+        let rest = rest.trim_start();
+        let len = match rest.chars().next() {
+            Some(quote @ ('"' | '\'')) => rest[1..].find(quote).map_or(rest.len(), |e| e + 2),
+            _ => rest.find(char::is_whitespace).unwrap_or(rest.len()),
+        };
+        from + skipped + len
+    };
+    let start = if command.starts_with('&') { 1 } else { 0 };
+    let end = word_end(start);
+    let first = command[start..end].trim();
+    if ["npx", "bunx", "uvx"].contains(&first) {
+        return &command[..word_end(end)];
+    }
+    &command[..end]
+}
+
+/// Un UUID v4 al azar, sin otra dependencia: `RandomState` trae claves aleatorias del sistema.
+fn new_uuid() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let state = std::collections::hash_map::RandomState::new();
+    let nanos = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .map_or(0, |d| d.as_nanos());
+    let mut first = state.build_hasher();
+    first.write_u128(nanos);
+    first.write_u32(std::process::id());
+    let a = first.finish();
+    let mut second = state.build_hasher();
+    second.write_u64(a);
+    second.write_u8(1);
+    let mut bytes = [a.to_be_bytes(), second.finish().to_be_bytes()].concat();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; // versión 4
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // variante RFC 4122
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// Si Claude Code guardó la conversación `id` (no la guarda hasta el primer mensaje).
+pub(crate) fn claude_session_saved(id: &str) -> bool {
+    let Some(home) = crate::usage::claude_home() else {
+        return false;
+    };
+    let file = format!("{id}.jsonl");
+    let Ok(projects) = std::fs::read_dir(home.join("projects")) else {
+        return false;
+    };
+    projects
+        .flatten()
+        .any(|project| project.path().join(&file).is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pty::SHELLS;
+
+    #[test]
+    fn claude_gets_a_session_id_and_resumes_with_it() {
+        let launched = with_session_id("claude --model opus");
+        let id = session_id_of(&launched).unwrap().to_string();
+        assert_eq!(id.len(), 36);
+        assert_eq!(&id[14..15], "4");
+        assert_eq!(launched, format!("claude --model opus --session-id {id}"));
+        assert_eq!(without_session_id(&launched), "claude --model opus");
+        assert_eq!(
+            resume_command(&launched, Some(&id)),
+            format!("claude --resume {id}")
+        );
+        assert_ne!(session_id_of(&with_session_id("claude")).unwrap(), id);
+        // Ya elige su conversación, u otro agente: queda igual.
+        assert_eq!(with_session_id("claude --continue"), "claude --continue");
+        assert_eq!(with_session_id("codex"), "codex");
+    }
+
+    #[test]
+    fn the_resume_keeps_only_the_program() {
+        assert_eq!(
+            resume_command(r#"& "C:\mis apps\claude.exe" "arregla el bug""#, None),
+            r#"& "C:\mis apps\claude.exe" --continue"#
+        );
+        assert_eq!(
+            resume_command("npx @anthropic-ai/claude-code --verbose", None),
+            "npx @anthropic-ai/claude-code --continue"
+        );
+        assert_eq!(
+            resume_command("claude 'haz la tarea'", Some("x")),
+            "claude --resume x"
+        );
+    }
 
     #[cfg(windows)]
     #[test]

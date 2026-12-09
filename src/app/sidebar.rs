@@ -163,7 +163,7 @@ fn tab_detail(tab: &Tab) -> Detail {
     };
     // Un agente corre como un solo comando hasta que escribes `/exit`: las marcas de la shell
     // no dicen si está trabajando, si te pide algo o si ya contestó (`Tab::agent_activity`).
-    let activity = tab.agent_activity();
+    let activity = tab.activity;
     let (state, color) = match tab.shown_status() {
         Some(status) => agentbar::status_label(status, activity),
         None => (
@@ -287,7 +287,7 @@ impl Orion {
     fn working_in(&self, repo: Option<&Path>) -> usize {
         (self.tabs.iter())
             .filter(|tab| tab.repo.as_deref() == repo)
-            .filter(|tab| tab.agent_activity() == Some(agentbar::Activity::Working))
+            .filter(|tab| tab.activity == Some(agentbar::Activity::Working))
             .count()
     }
 
@@ -842,6 +842,19 @@ impl Orion {
             });
             if let (Some(_), Some(repo)) = (&tab.worktree, &tab.repo) {
                 ui.separator();
+                // Una terminal más en el mismo worktree (para un front y un back, por ejemplo): la
+                // hija de «Probar» y la del agente la tienen; cada clic abre otra.
+                if tab.is_terminal()
+                    && ui
+                        .button(t("Nueva terminal en el worktree"))
+                        .on_hover_text(t(
+                            "Otra terminal en la carpeta de esta rama, colgada de su agente",
+                        ))
+                        .clicked()
+                {
+                    *action = Some(Action::NewWorktreeTerminal(i));
+                    ui.close();
+                }
                 if ui.button(t("Ver cambios")).clicked() {
                     *action = Some(Action::Review(i));
                     ui.close();

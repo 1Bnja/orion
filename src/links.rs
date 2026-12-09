@@ -96,7 +96,9 @@ fn split_location(word: &str) -> (&str, Option<u32>, Option<u32>) {
         [file, line, col] if num(line).is_some() && num(col).is_some() => {
             (file, num(line), num(col))
         }
-        [.., line] if num(line).is_some() => {
+        // Al menos dos partes: una palabra que es solo un número ("200") no tiene archivo, y
+        // restarle su largo al de la palabra bajaba de cero (cerraba Orion con Ctrl encima).
+        [_, .., line] if num(line).is_some() => {
             let file = &word[..word.len() - line.len() - 1];
             (file, num(line), None)
         }
@@ -189,5 +191,14 @@ mod tests {
             (r"C:\x\a.rs", Some(9), None)
         );
         assert_eq!(split_location(r"C:\x\a.rs"), (r"C:\x\a.rs", None, None));
+    }
+
+    #[test]
+    fn a_bare_number_is_not_a_location() {
+        assert_eq!(split_location("200"), ("200", None, None));
+        assert_eq!(split_location(":42"), ("", Some(42), None));
+        // Con Ctrl apretado sobre "200", la vista llama a esto en cada frame.
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(at("listo en 200 ms", 10, here), None);
     }
 }

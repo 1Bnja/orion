@@ -1,0 +1,13 @@
+# Los PR hacia main solo pueden salir de develop (check obligatorio en el ruleset de main).
+name: Origen de main
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  solo-desde-develop:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          [ "${{ github.head_ref }}" = "develop" ] || { echo "::error::main solo recibe PR desde develop (este viene de ${{ github.head_ref }})"; exit 1; }

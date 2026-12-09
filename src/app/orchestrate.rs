@@ -1155,10 +1155,20 @@ impl Orion {
                         let command = project_run(&worktree).or_else(|| project_run(&repo));
                         // Una pestaña propia, colgada del agente en la barra lateral: un split al
                         // lado achicaría su PTY y su interfaz se redibujaría mal.
-                        let parent = pane.and_then(|id| {
-                            let agent = self.tabs.iter().find(|t| t.agent_run == Some(id))?;
-                            Some(agent.id)
-                        });
+                        let candidates: Vec<TabCandidate<'_>> = self
+                            .tabs
+                            .iter()
+                            .map(|t| TabCandidate {
+                                id: t.id,
+                                agent_run: t.agent_run,
+                                has_agent: t.agent.is_some(),
+                                parent: t.parent,
+                                repo: t.repo.as_deref(),
+                                worktree: t.worktree.as_deref(),
+                                branch: t.branch.as_deref(),
+                            })
+                            .collect();
+                        let parent = try_parent(&candidates, pane, &repo, &worktree, &branch);
                         self.orchestrate.open = false;
                         let child =
                             parent.and_then(|p| self.tabs.iter().position(|t| t.parent == Some(p)));
@@ -1572,7 +1582,7 @@ impl Orion {
     fn answered(&self, pane: u64) -> bool {
         (self.tabs.iter())
             .find(|t| t.agent_run == Some(pane))
-            .and_then(Tab::agent_activity)
+            .and_then(|tab| tab.activity)
             == Some(super::agentbar::Activity::Answered)
     }
 
@@ -1747,6 +1757,46 @@ impl Orion {
         self.orchestrate.list[k].since.insert(pane, Instant::now());
         (Run::Working { pane, branch, base }, notice)
     }
+}
+
+struct TabCandidate<'a> {
+    id: u64,
+    agent_run: Option<u64>,
+    has_agent: bool,
+    parent: Option<u64>,
+    repo: Option<&'a Path>,
+    worktree: Option<&'a Path>,
+    branch: Option<&'a str>,
+}
+
+/// Busca el `id` de la pestaña del agente de una subtarea para colgarle su terminal de «Probar».
+/// Primero intenta por `agent_run`; si `pane` es `None` (p. ej. tras aprobar o reabrir Orion) o el
+/// id ya no coincide, busca la pestaña raíz del agente en ese worktree o rama del mismo repo.
+fn try_parent(
+    tabs: &[TabCandidate<'_>],
+    pane: Option<u64>,
+    repo: &Path,
+    worktree: &Path,
+    branch: &str,
+) -> Option<u64> {
+    if let Some(id) = pane
+        && let Some(agent) = tabs
+            .iter()
+            .find(|t| t.agent_run == Some(id) && t.parent.is_none())
+    {
+        return Some(agent.id);
+    }
+    let repo_key = same_path_key(repo);
+    let worktree_key = same_path_key(worktree);
+    tabs.iter()
+        .find(|t| {
+            t.parent.is_none()
+                && t.has_agent
+                && (t.worktree.is_some_and(|w| same_path_key(w) == worktree_key)
+                    || (t.branch == Some(branch)
+                        && t.repo.is_some_and(|r| same_path_key(r) == repo_key)))
+        })
+        .map(|t| t.id)
 }
 
 #[cfg(test)]
@@ -2205,5 +2255,76 @@ mod tests {
         assert_eq!(os.working_subtask(42), Some((0, 1)));
         assert_eq!(os.working_subtask(7), None);
         assert_eq!(os.working_subtask(99), None);
+    }
+
+    #[test]
+    fn try_parent_falls_back_to_worktree_or_branch_when_pane_is_missing() {
+        let repo = Path::new("/repo");
+        let wt1 = Path::new("/repo/.orion/worktrees/a-1");
+        let wt2 = Path::new("/repo/.orion/worktrees/a-2");
+        let tabs = vec![
+            TabCandidate {
+                id: 10,
+                agent_run: Some(100),
+                has_agent: true,
+                parent: None,
+                repo: Some(repo),
+                worktree: Some(wt1),
+                branch: Some("orion/a-1"),
+            },
+            TabCandidate {
+                id: 20,
+                agent_run: None, // p. ej. pestaña restaurada sin retomar todavía
+                has_agent: true,
+                parent: None,
+                repo: Some(repo),
+                worktree: Some(wt2),
+                branch: Some("orion/a-2"),
+            },
+            TabCandidate {
+                id: 30,
+                agent_run: None,
+                has_agent: false, // terminal suelta de «Probar» sin agente
+                parent: None,
+                repo: Some(repo),
+                worktree: Some(Path::new("/repo/.orion/worktrees/a-3")),
+                branch: Some("orion/a-3"),
+            },
+        ];
+
+        // Con `pane` conocido, lo encuentra por `agent_run`.
+        assert_eq!(
+            try_parent(&tabs, Some(100), repo, wt1, "orion/a-1"),
+            Some(10)
+        );
+        // Con `pane` en `None` (p. ej. `Run::Done` o `Run::Review { pane: None, .. }`), cae al worktree.
+        assert_eq!(try_parent(&tabs, None, repo, wt1, "orion/a-1"), Some(10));
+        // Con `pane` desactualizado (tras restaurar), encuentra el segundo agente por worktree.
+        assert_eq!(
+            try_parent(&tabs, Some(999), repo, wt2, "orion/a-2"),
+            Some(20)
+        );
+        // Sin worktree coincidente, encuentra por rama y mismo repo.
+        assert_eq!(
+            try_parent(
+                &tabs,
+                None,
+                repo,
+                Path::new("/otro/worktree/a-2"),
+                "orion/a-2",
+            ),
+            Some(20)
+        );
+        // No cuelga de una terminal suelta sin agente.
+        assert_eq!(
+            try_parent(
+                &tabs,
+                None,
+                repo,
+                Path::new("/repo/.orion/worktrees/a-3"),
+                "orion/a-3",
+            ),
+            None
+        );
     }
 }

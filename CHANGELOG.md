@@ -6,6 +6,20 @@ All notable changes to Orion are documented in this file. The format is based on
 
 The release workflow uses the section for each tag as the GitHub Release notes.
 
+## [Unreleased]
+
+### Added
+
+- **Tabs come back when Orion reopens**, also after a crash: each terminal opens again in its
+  folder, with its name and colour. A tab that had an agent asks whether to resume the
+  conversation (Claude Code, which Orion now launches with its own session id) or start from
+  scratch, and warns that the first message after resuming sends the whole conversation again.
+
+### Fixed
+
+- Holding `Ctrl` (for example for `Ctrl+C`) with the mouse over a number in the terminal closed
+  Orion.
+
 ## [1.2.0] - 2026-12-07
 
 ### Added

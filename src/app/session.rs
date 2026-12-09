@@ -14,6 +14,7 @@ use crate::input::{key_bytes, paste_bytes};
 use crate::pty::{Error, Replies, SHELLS, Shell, pty_size, spawn_reader};
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 use eframe::egui;
@@ -21,7 +22,8 @@ use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -87,6 +89,14 @@ pub(super) struct Session {
     /// Si la salida de su programa es trabajo o solo reacción a algo de Orion (ver `busy`).
     /// En una `Cell`: `write` toma `&self` y también la toca.
     pulse: Cell<Pulse>,
+    /// Lo que dicen las filas de abajo (ver `bottom`), con la vista en que se miró: se vuelve
+    /// a mirar solo si llegó salida (`process_output_until` lo borra) o si cambió la vista
+    /// (scroll o tamaño). Lo consultan varias veces por frame la barra lateral y la banda.
+    /// ponytail: algo que cambie la grilla sin salida ni cambio de vista (hoy no hay nada así)
+    /// dejaría el resultado viejo; si aparece, que también lo borre.
+    bottom: Cell<Option<(View, Bottom)>>,
+    /// Ya hay un repaint pedido por salida nueva: el lector no pide otro por cada trozo.
+    repaint_asked: Arc<AtomicBool>,
     /// El asistente: qué comando falló y qué propone (ver `assist`).
     pub(super) assist: super::assist::Assist,
     /// Si el asistente está activado en la configuración (lo pone `update_assist`).
@@ -122,6 +132,37 @@ const ASK_ROWS: usize = 14;
 fn asks(row: &str) -> bool {
     let row = row.to_lowercase();
     ASKS.iter().any(|ask| row.contains(ask))
+}
+
+/// La vista con que se miraron las filas de abajo: scroll, filas y columnas.
+type View = (usize, usize, usize);
+
+/// Lo que dicen las filas de abajo de la pantalla.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Bottom {
+    /// Alguna te pide algo (ver `ASKS`).
+    asks: bool,
+    /// Alguna muestra el indicador de trabajo de un agente (ver `WORKING`).
+    working: bool,
+}
+
+/// Mira las últimas `ASK_ROWS` filas de la pantalla (contando el scroll) leyendo solo esas
+/// de la grilla, sin copiar las demás como hace `grid::visible_rows`.
+fn scan_bottom<T: alacritty_terminal::event::EventListener>(term: &Term<T>) -> Bottom {
+    let grid = term.grid();
+    let (lines, offset) = (grid.screen_lines(), grid.display_offset() as i32);
+    let mut bottom = Bottom::default();
+    let mut text = String::new();
+    for row in lines.saturating_sub(ASK_ROWS)..lines {
+        let cells = &grid[Line(row as i32 - offset)];
+        text.clear();
+        let cells = (0..grid.columns()).map(|col| &cells[Column(col)]);
+        text.extend(cells.filter(|c| !crate::grid::is_spacer(c)).map(|c| c.c));
+        let row = text.to_lowercase();
+        bottom.asks |= asks(&row);
+        bottom.working |= WORKING.iter().any(|marker| row.contains(marker));
+    }
+    bottom
 }
 
 /// Sin salida durante este rato, un agente dejó de trabajar: te está esperando. Dos segundos
@@ -213,7 +254,15 @@ impl Session {
         let shell = SHELLS[kind].spawn(pty_size(grid), cwd)?;
         // El Context de egui se puede clonar y usar desde otro hilo para pedir un repaint.
         let ctx = ctx.clone();
-        let rx = spawn_reader(&*shell.master, move || ctx.request_repaint())?;
+        let repaint_asked = Arc::new(AtomicBool::new(false));
+        let asked = repaint_asked.clone();
+        // Un trozo es de 4 KB: un agente que escribe manda muchos por frame, y cada pedido
+        // despierta al hilo de la ventana. Basta uno hasta que la sesión lea la salida.
+        let rx = spawn_reader(&*shell.master, move || {
+            if !asked.swap(true, Ordering::AcqRel) {
+                ctx.request_repaint();
+            }
+        })?;
         // Cursor por defecto: bloque que parpadea. Las apps pueden cambiarlo con ESC[n q (DECSCUSR).
         let config = Config {
             default_cursor_style: CursorStyle {
@@ -263,6 +312,8 @@ impl Session {
             cwd: None,
             agent: None,
             pulse: Cell::new(Pulse::default()),
+            bottom: Cell::new(None),
+            repaint_asked,
             assist: Default::default(),
             assist_on: false,
         })
@@ -298,11 +349,14 @@ impl Session {
     /// Procesa la salida que llegó hasta `deadline`. Devuelve si quedó salida por procesar.
     pub(super) fn process_output_until(&mut self, deadline: Instant) -> bool {
         let start = Instant::now();
+        // Antes de vaciar el canal: un trozo que llegue después pide su propio repaint.
+        self.repaint_asked.store(false, Ordering::Release);
         // try_recv no bloquea: si no hay nada (o el lector terminó), se sale del while.
         while let Ok(chunk) = self.rx.try_recv() {
             let mut pulse = self.pulse.get();
             pulse.output(start);
             self.pulse.set(pulse);
+            self.bottom.set(None);
             for piece in self.marks.feed(&chunk) {
                 match piece {
                     Piece::Data(bytes) => self.processor.advance(&mut self.term, &bytes),
@@ -359,11 +413,7 @@ impl Session {
     /// ponytail: mira si llegaron bytes, no si cambió la pantalla; un programa que se redibuja
     /// solo, sin cambiar nada, se vería como si trabajara.
     pub(super) fn busy(&self) -> bool {
-        self.pulse.get().working(Instant::now())
-            || self.bottom_rows_any(|row| {
-                let row = row.to_lowercase();
-                WORKING.iter().any(|marker| row.contains(marker))
-            })
+        self.pulse.get().working(Instant::now()) || self.bottom().working
     }
 
     /// Orion le mandó algo al programa o le cambió algo: lo que conteste enseguida es una
@@ -374,15 +424,19 @@ impl Session {
         self.pulse.set(pulse);
     }
 
-    /// Si alguna de las filas de abajo de la pantalla cumple `test`: ahí ponen los agentes sus
-    /// diálogos y su indicador de trabajo.
-    fn bottom_rows_any(&self, test: impl Fn(&str) -> bool) -> bool {
-        let rows = crate::grid::visible_rows(&self.term);
-        let bottom = rows.len().saturating_sub(ASK_ROWS);
-        rows[bottom..].iter().any(|row| {
-            let cells = row.iter().filter(|c| !crate::grid::is_spacer(c));
-            test(&cells.map(|c| c.c).collect::<String>())
-        })
+    /// Lo que dicen las filas de abajo de la pantalla, donde los agentes ponen sus diálogos y su
+    /// indicador de trabajo. Guardado hasta que cambia la pantalla (ver el campo `bottom`).
+    fn bottom(&self) -> Bottom {
+        let grid = self.term.grid();
+        let view = (grid.display_offset(), grid.screen_lines(), grid.columns());
+        if let Some((seen, bottom)) = self.bottom.get()
+            && seen == view
+        {
+            return bottom;
+        }
+        let bottom = scan_bottom(&self.term);
+        self.bottom.set(Some((view, bottom)));
+        bottom
     }
 
     /// Si su programa te está pidiendo que hagas algo: aprobar un comando, aceptar un cambio,
@@ -398,7 +452,7 @@ impl Session {
         if self.attention.as_deref().is_some_and(permission) {
             return true;
         }
-        self.bottom_rows_any(asks)
+        self.bottom().asks
     }
 
     /// Lo que un programa copió desde el último frame (OSC 52), si copió algo.
@@ -871,5 +925,34 @@ mod pulse_tests {
         pulse.poke(t0 + Duration::from_millis(550));
         feed(&mut pulse, t0, [600, 700, 1_000, 1_100]);
         assert!(pulse.working(t0 + Duration::from_millis(1_150)));
+    }
+}
+
+#[cfg(test)]
+mod bottom_tests {
+    use super::*;
+
+    /// Lo que se guardó de las filas de abajo se tira al llegar salida: si no, un permiso que
+    /// aparece después de mirar una pantalla vacía no se vería nunca.
+    #[test]
+    fn la_salida_nueva_vuelve_a_mirar_las_filas_de_abajo() {
+        let ctx = egui::Context::default();
+        let kind = crate::pty::usable_shell(0);
+        let mut session = Session::new_in(&ctx, (80, 10), kind, None).unwrap();
+        // Menos filas que `ASK_ROWS`: todas cuentan como «de abajo».
+        // La salida la manda el test, no la shell.
+        let (tx, rx) = channel();
+        session.rx = rx;
+        let process = |session: &mut Session| {
+            session.process_output_until(Instant::now() + OUTPUT_BUDGET);
+        };
+        assert!(!session.asks_for_action() && !session.busy()); // guarda «nada»
+        tx.send(b"Allow this? (y/n)\r\n".to_vec()).unwrap();
+        process(&mut session);
+        assert!(session.asks_for_action());
+        tx.send(b"Thinking (esc to interrupt)".to_vec()).unwrap();
+        process(&mut session);
+        assert!(session.busy());
+        let _ = session.shell.child.kill();
     }
 }
