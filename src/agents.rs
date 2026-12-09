@@ -31,6 +31,14 @@ pub(crate) struct Provider {
     pub(crate) use_for: &'static str,
     /// Comando o documentación oficial de instalación (se muestra en Configuración → Agentes).
     pub(crate) install: &'static str,
+    /// Plantilla para lanzarlo con un id de sesión que elige Orion, con `{id}`. None = el CLI no
+    /// deja fijarlo al crear la sesión.
+    #[allow(dead_code)]
+    pub(crate) launch_with_id: Option<&'static str>,
+    /// Plantilla para retomarlo. Con `{id}`, retoma esa sesión exacta; sin él, la más reciente de
+    /// la carpeta. None = no se puede retomar.
+    #[allow(dead_code)]
+    pub(crate) resume: Option<&'static str>,
 }
 
 /// Los agentes que Orion reconoce sin configurar nada. Para cualquier otro, un `[[agent]]`.
@@ -44,6 +52,8 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         executor: Some("claude {prompt}"),
         use_for: "programar, revisar código y resolver tareas complejas con Claude",
         install: "https://code.claude.com/docs/en/setup",
+        launch_with_id: Some("claude --session-id {id}"),
+        resume: Some("claude --resume {id}"),
     },
     Provider {
         name: "Gemini CLI",
@@ -54,6 +64,9 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         executor: Some("gemini --prompt-interactive {prompt}"),
         use_for: "explorar repositorios, programar y revisar código con Gemini",
         install: "https://geminicli.com/docs/get-started/installation/",
+        launch_with_id: Some("gemini --session-id {id}"),
+        // ponytail: `--resume` solo recibe "latest" o un índice, no un id: retoma la última de la carpeta.
+        resume: Some("gemini --resume latest"),
     },
     Provider {
         name: "Antigravity CLI",
@@ -65,6 +78,10 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         executor: Some("agy -i {prompt}"),
         use_for: "programar, explorar repositorios y revisar código con Antigravity",
         install: "https://antigravity.google/docs/cli/reference/",
+        // ponytail: `agy` no fija el id al crear la sesión; solo retoma una conversación existente por id (`--conversation`).
+        launch_with_id: None,
+        // ponytail: «la más reciente» según `agy --help`; no comprobé si es por carpeta o global.
+        resume: Some("agy --continue"),
     },
     Provider {
         name: "Codex",
@@ -75,6 +92,10 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         executor: Some("codex {prompt}"),
         use_for: "implementar cambios, depurar y escribir tests con Codex",
         install: "https://github.com/openai/codex#installation-and-setup",
+        // ponytail: `codex` no fija el id al crear la sesión.
+        launch_with_id: None,
+        // ponytail: no instalado aquí; sacado de la referencia oficial de Codex, no de `codex --help`.
+        resume: Some("codex resume --last"),
     },
     Provider {
         name: "OpenCode",
@@ -85,6 +106,9 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         executor: Some("opencode --prompt {prompt}"),
         use_for: "programar con el modelo configurado en OpenCode, incluido DeepSeek",
         install: "https://opencode.ai/docs/",
+        // ponytail: `opencode --session <id>` retoma una sesión existente; no hay flag para fijar el id al crear.
+        launch_with_id: None,
+        resume: Some("opencode --continue"),
     },
     Provider {
         name: "Aider",
@@ -96,6 +120,10 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         executor: None,
         use_for: "editar código con distintos modelos, incluidos DeepSeek y modelos locales",
         install: "https://aider.chat/docs/install.html",
+        // ponytail: no hay id de sesión; el historial vive por carpeta.
+        launch_with_id: None,
+        // ponytail: retoma el historial del repo (`.aider.chat.history.md`), no una sesión; sacado de la referencia de opciones, no de `aider --help`.
+        resume: Some("aider --restore-chat-history"),
     },
     Provider {
         name: "Qwen Code",
@@ -106,6 +134,10 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         executor: Some("qwen --prompt-interactive {prompt}"),
         use_for: "implementar cambios y tests con Qwen Code",
         install: "https://github.com/QwenLM/qwen-code#installation",
+        // ponytail: `--session-id` aparece solo en una hoja de trucos de terceros, no en la doc oficial.
+        launch_with_id: None,
+        // ponytail: no instalado aquí; sin id capturado solo sirve «la última». La doc oficial documenta `--resume <id>`.
+        resume: Some("qwen --continue"),
     },
     Provider {
         name: "Copilot",
@@ -116,6 +148,10 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         executor: Some("copilot -i {prompt}"),
         use_for: "programar y revisar cambios con GitHub Copilot",
         install: "https://github.com/github/copilot-cli#installation",
+        // ponytail: no hay flag para fijar el id al crear; `--resume <id>` existe, pero Orion no captura ids.
+        launch_with_id: None,
+        // ponytail: no instalado aquí; sacado de la documentación de GitHub Copilot CLI (búsqueda), no de `copilot --help`.
+        resume: Some("copilot --continue"),
     },
     Provider {
         name: "Cursor Agent",
@@ -126,6 +162,10 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         executor: Some("cursor-agent {prompt}"),
         use_for: "implementar, refactorizar y revisar código con Cursor",
         install: "https://cursor.com/docs/cli/installation",
+        // ponytail: no hay flag para fijar el id al crear.
+        launch_with_id: None,
+        // ponytail: no instalado aquí; la doc oficial muestra `agent --continue` (el binario nuevo se llama `agent`).
+        resume: Some("cursor-agent --continue"),
     },
     Provider {
         name: "Goose",
@@ -136,6 +176,10 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         executor: Some("goose run --interactive --text {prompt}"),
         use_for: "programar y automatizar tareas con las herramientas configuradas en Goose",
         install: "https://github.com/aaif-goose/goose#install",
+        // ponytail: `--session-id` solo retoma (formato AAAAMMDD_HHMMSS); no fija el id al crear.
+        launch_with_id: None,
+        // ponytail: sin `--name` ni `--session-id`, retoma la última usada; sacado de docs espejo, no de `goose --help`.
+        resume: Some("goose session --resume"),
     },
     Provider {
         name: "Kimi CLI",
@@ -147,6 +191,10 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         executor: None,
         use_for: "programar y automatizar tareas con Kimi",
         install: "https://moonshotai.github.io/kimi-cli/en/",
+        // ponytail: las docs de kimi-cli y kimi-code no coinciden en las opciones de sesión; sin confirmar con `kimi --help`.
+        launch_with_id: None,
+        // ponytail: las docs de kimi-cli y kimi-code no coinciden en las opciones de sesión; sin confirmar con `kimi --help`.
+        resume: None,
     },
     Provider {
         name: "Ollama",
@@ -158,6 +206,10 @@ pub(crate) static PROVIDERS: &[Provider] = &[
         executor: None,
         use_for: "abrir un agente de código conectado a modelos locales de Ollama",
         install: "https://ollama.com/download",
+        // ponytail: `ollama launch` no documenta retomar; pasar `--resume` a Claude Code es una receta sin verificar.
+        launch_with_id: None,
+        // ponytail: `ollama launch` no documenta retomar; pasar `--resume` a Claude Code es una receta sin verificar.
+        resume: None,
     },
 ];
 
@@ -422,6 +474,82 @@ pub(crate) fn launch_input(shell: &ShellKind, dir: Option<&Path>, command: &str)
     format!("{}{run}", cd.unwrap_or_default())
 }
 
+/// Un id de sesión nuevo: un UUID v4 en texto. Sin `uuid` ni `rand`: cada `RandomState` nuevo trae
+/// claves que el sistema siembra al azar, y el hash de nada con esas claves da 64 bits.
+// ponytail: no es criptográfico ni secreto; basta para que dos sesiones no compartan id.
+// ponytail: estas funciones y los dos campos de `Provider` los usa la restauración de pestañas;
+// hasta que se integre, `allow(dead_code)` evita que clippy (-D warnings) falle. Quitarlo al integrar.
+#[allow(dead_code)]
+pub(crate) fn new_session_id() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut bytes = [0u8; 16];
+    for chunk in bytes.chunks_mut(8) {
+        let word = RandomState::new().build_hasher().finish();
+        chunk.copy_from_slice(&word.to_be_bytes());
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; // versión 4
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // variante RFC 4122
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// Lo que se escribe para lanzar el agente con el id `id`: reemplaza `{id}` en la plantilla.
+#[allow(dead_code)]
+pub(crate) fn launch_command_with_id(template: &str, id: &str) -> String {
+    template.replace("{id}", id)
+}
+
+/// Lo que se escribe para retomar un agente. Con `{id}` y un id, retoma esa sesión; sin `{id}`,
+/// retoma la más reciente de la carpeta; sin plantilla, o con `{id}` pero sin id, relanza `original`.
+#[allow(dead_code)]
+pub(crate) fn resume_command(
+    resume: Option<&str>,
+    original: &str,
+    session_id: Option<&str>,
+) -> String {
+    match (resume, session_id) {
+        (None, _) => original.into(),
+        (Some(t), _) if !t.contains("{id}") => t.into(),
+        (Some(t), Some(id)) => launch_command_with_id(t, id),
+        (Some(_), None) => original.into(),
+    }
+}
+
+/// La plantilla de retomar del agente `name`, el nombre que guarda la pestaña. Gana el `[[agent]]`
+/// con ese nombre (aunque su `resume` sea None); si no hay, el de `PROVIDERS`.
+#[allow(dead_code)]
+pub(crate) fn resume_template_for(name: &str, agents: &[crate::config::Agent]) -> Option<String> {
+    match agents.iter().find(|a| a.name == name) {
+        Some(agent) => agent.resume.clone(),
+        None => PROVIDERS
+            .iter()
+            .find(|p| p.name == name)?
+            .resume
+            .map(String::from),
+    }
+}
+
+/// Lo mismo que `resume_template_for`, para la plantilla de lanzar con un id.
+#[allow(dead_code)]
+pub(crate) fn launch_template_for(name: &str, agents: &[crate::config::Agent]) -> Option<String> {
+    match agents.iter().find(|a| a.name == name) {
+        Some(agent) => agent.launch_with_id.clone(),
+        None => PROVIDERS
+            .iter()
+            .find(|p| p.name == name)?
+            .launch_with_id
+            .map(String::from),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,6 +683,15 @@ mod tests {
                 assert!(template.contains("{prompt}"), "{}", provider.name);
                 assert_eq!(template.split_whitespace().next(), Some(provider.binary));
             }
+            for template in [provider.launch_with_id, provider.resume]
+                .into_iter()
+                .flatten()
+            {
+                assert_eq!(template.split_whitespace().next(), Some(provider.binary));
+            }
+            if let Some(template) = provider.launch_with_id {
+                assert!(template.contains("{id}"), "{}", provider.name);
+            }
         }
     }
 
@@ -599,5 +736,95 @@ mod tests {
             "orion/agregar-pie-de-pagina-1"
         );
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn resume_command_resumes_the_exact_session_or_the_last_one_or_relaunches() {
+        // Con {id} y un id, retoma esa sesión exacta.
+        assert_eq!(
+            resume_command(Some("claude --resume {id}"), "claude", Some("abc")),
+            "claude --resume abc"
+        );
+        // Con {id} y sin id no hay sesión que retomar: se relanza de cero.
+        assert_eq!(
+            resume_command(Some("claude --resume {id}"), "claude", None),
+            "claude"
+        );
+        // Sin {id} retoma «la última» de la carpeta, tenga o no id.
+        assert_eq!(
+            resume_command(Some("codex resume --last"), "codex", None),
+            "codex resume --last"
+        );
+        assert_eq!(
+            resume_command(Some("codex resume --last"), "codex", Some("abc")),
+            "codex resume --last"
+        );
+        // Sin plantilla, el CLI no se puede retomar: se relanza el comando original.
+        assert_eq!(resume_command(None, "aider", Some("abc")), "aider");
+    }
+
+    #[test]
+    fn launch_command_with_id_fills_the_placeholder() {
+        assert_eq!(
+            launch_command_with_id("claude --session-id {id}", "1234"),
+            "claude --session-id 1234"
+        );
+        assert_eq!(launch_command_with_id("codex", "1234"), "codex");
+    }
+
+    #[test]
+    fn session_ids_are_uuid_v4_and_differ() {
+        let (a, b) = (new_session_id(), new_session_id());
+        assert_ne!(a, b);
+        for id in [&a, &b] {
+            let parts: Vec<&str> = id.split('-').collect();
+            let lengths: Vec<usize> = parts.iter().map(|p| p.len()).collect();
+            assert_eq!(lengths, [8, 4, 4, 4, 12], "{id}");
+            assert!(
+                id.chars()
+                    .all(|c| c == '-' || (c.is_ascii_hexdigit() && !c.is_ascii_uppercase())),
+                "{id}"
+            );
+            assert!(parts[2].starts_with('4'), "{id}");
+            assert!(
+                matches!(parts[3].chars().next(), Some('8' | '9' | 'a' | 'b')),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_code_resumes_its_exact_session() {
+        let claude = PROVIDERS.iter().find(|p| p.name == "Claude Code").unwrap();
+        assert_eq!(claude.launch_with_id, Some("claude --session-id {id}"));
+        assert!(claude.resume.is_some_and(|t| t.contains("{id}")));
+    }
+
+    #[test]
+    fn a_profile_with_the_name_of_a_tab_overrides_the_provider() {
+        let profile = crate::config::Agent {
+            name: "Claude Code".into(),
+            id: None,
+            use_for: None,
+            executor: None,
+            command: "claude --model x".into(),
+            worktree: false,
+            resume: None,
+            launch_with_id: Some("claude --session-id {id}".into()),
+        };
+        // El perfil manda: sin resume propio, no se retoma (aunque el proveedor sí pueda).
+        assert_eq!(
+            resume_template_for("Claude Code", std::slice::from_ref(&profile)),
+            None
+        );
+        assert_eq!(
+            launch_template_for("Claude Code", std::slice::from_ref(&profile)).as_deref(),
+            Some("claude --session-id {id}")
+        );
+        assert_eq!(
+            resume_template_for("Claude Code", &[]).as_deref(),
+            Some("claude --resume {id}")
+        );
+        assert_eq!(resume_template_for("Nadie", &[]), None);
     }
 }

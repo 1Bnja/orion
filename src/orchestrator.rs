@@ -873,6 +873,8 @@ mod tests {
             use_for: Some("perfil personalizado".into()),
             executor: Some("mi-agente {prompt}".into()),
             worktree: false,
+            resume: None,
+            launch_with_id: None,
         }
     }
 

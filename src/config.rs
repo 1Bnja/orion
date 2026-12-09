@@ -99,6 +99,8 @@ pub(crate) fn config_text(settings: &Settings) -> String {
             ("id", &agent.id),
             ("use_for", &agent.use_for),
             ("executor", &agent.executor),
+            ("resume", &agent.resume),
+            ("launch_with_id", &agent.launch_with_id),
         ] {
             if let Some(value) = value {
                 agents += &format!("{key} = {}\n", toml::Value::String(value.clone()));
@@ -603,6 +605,13 @@ pub(crate) struct Agent {
     /// Antes de lanzarlo, crear un git worktree en una rama nueva.
     #[serde(default)]
     pub(crate) worktree: bool,
+    /// Plantilla para retomar: con `{id}`, esa sesión; sin él, la más reciente de la carpeta.
+    /// Vacía = no se puede retomar. Ver `agents::resume_command`.
+    #[serde(default)]
+    pub(crate) resume: Option<String>,
+    /// Plantilla para lanzarlo con un id de sesión que elige Orion (`{id}`).
+    #[serde(default)]
+    pub(crate) launch_with_id: Option<String>,
 }
 
 impl Default for Settings {
@@ -1208,6 +1217,8 @@ tokens = 800000
             executor: Some(r#"mi-agente --modo "revisar" --prompt {prompt}"#.into()),
             command: r#"mi-agente --modo "revisar""#.into(),
             worktree: true,
+            resume: Some(r#"mi-agente --resume "{id}""#.into()),
+            launch_with_id: Some("mi-agente --id {id}".into()),
         }];
         s.disabled_executors = vec!["codex".into(), r#"raro "id" \x"#.into()];
         s.assistant = AssistantSettings {

@@ -69,6 +69,12 @@ worktree = true
 | `id` | Optional, for the orchestrator only. The id the profile has in the catalog; by default it comes from `name` (`"My agent"` → `my-agent`). |
 | `use_for` | For the orchestrator. A sentence telling the planner when to choose this profile. Needs `executor`. |
 | `executor` | For the orchestrator. The interactive command with `{prompt}`, which runs each subtask. Needs `use_for`. |
+| `launch_with_id` | Optional. A command with `{id}`, such as `claude --session-id {id}`. Orion picks the session id and launches the agent with it, so the session can be resumed exactly. Without it, Orion does not know the session id. |
+| `resume` | Optional. How to resume the agent. With `{id}`, it resumes that exact session (`claude --resume {id}`). Without `{id}`, it resumes the most recent session in the folder (`codex resume --last`). If missing, the agent cannot be resumed and starts again from scratch. |
+
+A profile named like a built-in CLI (for example `"Claude Code"`) takes the place of that CLI's
+built-in templates, so set `resume` and `launch_with_id` on it too if you want them. The built-in
+values are listed in [`agent-providers.md`](agent-providers.md#resuming-sessions).
 
 Installed CLIs such as Claude Code, Codex, Gemini CLI, OpenCode and Aider are detected
 automatically and need no profile. Add one only to pass options (a model, a flag), to enable

@@ -80,6 +80,8 @@ impl Form {
             executor: optional(&self.template),
             command: self.command.trim().into(),
             worktree: self.worktree,
+            resume: None,
+            launch_with_id: None,
         }
     }
 

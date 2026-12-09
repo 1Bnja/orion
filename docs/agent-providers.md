@@ -56,6 +56,33 @@ against these services.
 Ollama does not fix a model for the user. DeepSeek can be used through the configuration of
 OpenCode, Aider or other clients; no `deepseek` binary is assumed.
 
+## Resuming sessions
+
+Each provider has two optional templates, `launch_with_id` and `resume` (`[[agent]]` takes the same
+keys). `launch_with_id` starts the agent with a session id that Orion chooses, so the id is known
+later. `resume` with `{id}` resumes that exact session; without `{id}`, it resumes the most recent
+session in the folder; if it is missing, the agent cannot be resumed and starts from scratch.
+
+| CLI | Launch with id | Resume |
+| --- | --- | --- |
+| Claude Code | `claude --session-id {id}` | exact session: `claude --resume {id}` |
+| Gemini CLI | `gemini --session-id {id}` | most recent: `gemini --resume latest` (takes no id) |
+| Antigravity CLI | not supported | most recent: `agy --continue` |
+| Codex | not supported | most recent: `codex resume --last` |
+| OpenCode | not supported | most recent: `opencode --continue` |
+| Aider | not supported | restores the repo's chat history: `aider --restore-chat-history` |
+| Qwen Code | not supported | most recent: `qwen --continue` |
+| Copilot | not supported | most recent: `copilot --continue` |
+| Cursor Agent | not supported | most recent: `cursor-agent --continue` |
+| Goose | not supported | most recent used: `goose session --resume` |
+| Kimi CLI | not supported | not resumable |
+| Ollama | not supported | not resumable |
+
+Claude Code is the only CLI where Orion can resume an exact session: it is the only one whose
+launch id is confirmed and that takes the id back on resume. The templates for CLIs that are not
+installed on the machine where they were written come from their documentation, not from `--help`;
+the `ponytail:` comments in [`src/agents.rs`](../src/agents.rs) say which ones.
+
 ## Configuration and precedence
 
 `auto_executors = true` is the default, also when reading an older config. With `false`, the

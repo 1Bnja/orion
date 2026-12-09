@@ -3282,6 +3282,8 @@ mod tests {
             executor: None,
             command: "mi-agente".into(),
             worktree: true,
+            resume: None,
+            launch_with_id: None,
         });
         let choice = AgentChoice::Profile(0);
         assert_eq!(choice.name(&settings), "Mi agente");
