@@ -244,6 +244,24 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "Nueva terminal en el worktree",
+        [
+            "New terminal in the worktree",
+            "Novo terminal no worktree",
+            "Nouveau terminal dans le worktree",
+            "Neues Terminal im Worktree",
+        ],
+    ),
+    (
+        "Otra terminal en la carpeta de esta rama, colgada de su agente",
+        [
+            "Another terminal in this branch's folder, under its agent",
+            "Outro terminal na pasta desta branch, abaixo do seu agente",
+            "Un autre terminal dans le dossier de cette branche, sous son agent",
+            "Ein weiteres Terminal im Ordner dieses Branches, unter seinem Agenten",
+        ],
+    ),
+    (
         "Ver cambios",
         [
             "View changes",

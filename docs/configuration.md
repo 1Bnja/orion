@@ -14,11 +14,15 @@ except `renderer`, which applies on restart.
 > Saving from the Settings window rewrites `config.toml` from scratch, so comments you added by
 > hand are not preserved.
 
-Orion also stores two files next to `config.toml`:
+Orion also stores these files next to `config.toml`:
 
 - `projects.json` stores the projects saved from **New project** (`Ctrl+Shift+O`).
 - `window.json` stores the window size and maximized state. The position is intentionally not saved,
   so the window never opens off-screen on multi-monitor setups.
+- `session.json` stores the open terminals (folder, repo, worktree, name, colour and agent), so they
+  come back when Orion reopens, even after a crash. Their contents are not saved: each one starts a
+  new shell in its folder. A tab that had an agent asks whether to resume the conversation (Claude
+  Code) or start from scratch. Delete the file to open Orion without them.
 
 ## General
 

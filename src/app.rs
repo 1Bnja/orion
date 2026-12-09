@@ -40,6 +40,7 @@ mod palette;
 mod panes;
 mod project;
 mod render;
+mod restore;
 mod review;
 mod session;
 mod settings;
@@ -127,6 +128,9 @@ struct Tab {
     custom_title: Option<String>,
     /// El tinte de su fila en la barra lateral (ver `sidebar::TabColor`). Tampoco se guarda.
     color: Option<sidebar::TabColor>,
+    /// Volvió al abrir Orion con un agente: espera que elijas retomar o empezar de cero (ver
+    /// `restore`).
+    restore: Option<restore::Pending>,
 }
 
 impl Tab {
@@ -171,6 +175,7 @@ impl Tab {
             repo_check: None,
             custom_title: None,
             color: None,
+            restore: None,
             focus,
             content,
         }
@@ -489,6 +494,8 @@ pub(crate) struct Orion {
     update_asked: bool,
     /// Fallback grid size when no tab is open yet (from the initial window estimate).
     default_grid: (u16, u16),
+    /// Guarda las pestañas en session.json para volver a abrirlas (ver `restore`).
+    session: restore::Saver,
     /// Mac: la barra de menú del sistema, con las opciones de Orion.
     #[cfg(target_os = "macos")]
     mac_menu: macmenu::MacMenu,
@@ -610,6 +617,9 @@ enum Action {
     Rename(usize, Option<String>),
     /// Teñir la fila de la pestaña (None = sin color).
     SetColor(usize, Option<sidebar::TabColor>),
+    /// Otra terminal en el worktree de esa pestaña, colgada de su agente (ver
+    /// `new_worktree_terminal`).
+    NewWorktreeTerminal(usize),
 }
 
 /// Un agente esperando su worktree: su panel, por dónde llega la carpeta, y qué lanzar ahí.
@@ -826,10 +836,12 @@ impl Orion {
             updater: Updater::new(),
             update_asked: false,
             default_grid: grid,
+            session: restore::Saver::new(),
             #[cfg(target_os = "macos")]
             mac_menu: macmenu::MacMenu::install(&cc.egui_ctx),
         };
         orion.apply_window_look();
+        orion.restore_session(&cc.egui_ctx);
         if orion.orchestrate.paused() {
             orion.show_toast(t(
                 "Quedó un plan sin terminar: ábrelo en Orquestar tarea con agentes",
@@ -1054,7 +1066,8 @@ impl Orion {
             return false; // `new_tab` siempre abre una terminal
         };
         let shell = &crate::pty::SHELLS[session.kind];
-        let command = command(shell);
+        // Claude Code con un id propio: así se puede retomar si Orion se cierra.
+        let command = crate::agents::with_session_id(&command(shell));
         if let Some(rx) = pending {
             let job = WorktreeJob {
                 pane: session.id,
@@ -1078,6 +1091,32 @@ impl Orion {
         tab.started = agent.then(Instant::now);
         tab.agent_run = agent.then_some(tab.focus);
         true
+    }
+
+    /// Una terminal libre más en el worktree de la pestaña `i`, colgada del agente: si `i` es una
+    /// terminal colgada, de su mismo padre. No escribe ningún comando (el de `.orion/run` es solo
+    /// de «Probar»), así que cada una arranca limpia en esa carpeta.
+    fn new_worktree_terminal(&mut self, ctx: &egui::Context, i: usize) {
+        let Some(tab) = self.tabs.get(i) else {
+            return;
+        };
+        let (Some(repo), Some(worktree)) = (tab.repo.clone(), tab.worktree.clone()) else {
+            return;
+        };
+        let (branch, own_parent, id) = (tab.branch.clone(), tab.parent, tab.id);
+        // Una hija cuyo padre ya se cerró no tiene a quién colgar: queda suelta, como ella.
+        let parent = match self.parent_of(i) {
+            Some(p) => Some(self.tabs[p].id),
+            None if own_parent.is_none() => Some(id),
+            None => None,
+        };
+        if let Some(new) = self.new_tab_in(ctx, None, Some(&worktree)) {
+            let tab = &mut self.tabs[new];
+            tab.repo = Some(repo);
+            tab.worktree = Some(worktree);
+            tab.branch = branch;
+            tab.parent = parent;
+        }
     }
 
     /// Los worktrees que terminaron de crearse: su pestaña entra y lanza el agente. Si falló, la
@@ -1803,6 +1842,7 @@ impl Orion {
                     tab.color = color;
                 }
             }
+            Action::NewWorktreeTerminal(i) => self.new_worktree_terminal(ctx, i),
             Action::ForgetSaved(i) => {
                 if i < self.saved.len() {
                     self.saved.remove(i);
@@ -2030,12 +2070,14 @@ impl Orion {
         let focus = self.tabs.get(self.active).map(|t| t.id);
         let (mut open_menu, mut split, mut toast) = (false, None, None);
         let (mut close, mut finish) = (None, None);
+        let mut cards = Vec::new();
         for &(id, rect) in &rects {
             let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
                 continue;
             };
             let pane = tab.focus;
             let worktree = tab.worktree.is_some();
+            let restoring = tab.restore.is_some();
             let drag_title = several.then(|| tab.drag_title());
             let Some(session) = tab.focused_mut() else {
                 continue;
@@ -2044,6 +2086,9 @@ impl Orion {
             let band = bands.iter().find(|(pane, _)| *pane == id).map(|(_, b)| b);
             let head = band.map_or(0.0, |band| band.height(rect.height()));
             let terminal = rect.with_min_y(rect.min.y + head);
+            if restoring {
+                cards.push((id, terminal));
+            }
             // Cada panel dibuja en su pedazo; id_salt separa los ids de egui de un panel y otro.
             let mut pane_ui = ui.new_child(egui::UiBuilder::new().max_rect(terminal).id_salt(id));
             let active = Some(id) == focus;
@@ -2149,6 +2194,17 @@ impl Orion {
         }
         if let Some(text) = toast {
             self.show_toast(text);
+        }
+        // Las pestañas de agente que volvieron al abrir: retomar o empezar de cero.
+        // Se dibujan todas (cada panel a la vista tiene la suya); se aplica la que se eligió.
+        let mut picked = None;
+        for (id, rect) in cards {
+            if let Some(choice) = self.restore_card(ui, id, rect) {
+                picked = Some((id, choice));
+            }
+        }
+        if let Some((id, choice)) = picked {
+            self.apply_restore(id, choice);
         }
         self.drop_tab(ui, &rects);
         open_menu
@@ -2539,6 +2595,7 @@ impl eframe::App for Orion {
         if self.window_unsaved.take().is_some() {
             save_window(self.window_state);
         }
+        self.flush_session();
     }
 
     // logic corre antes de cada ui y también con la ventana oculta: así ningún canal se acumula.
@@ -2589,6 +2646,7 @@ impl eframe::App for Orion {
                 ctx.request_repaint_after(WINDOW_SAVE_DELAY - since.elapsed());
             }
         }
+        self.save_session();
         // Ctrl+= / Ctrl+- / Ctrl+0 son el zoom de egui: lo guardamos como ui_scale.
         let zoom = ctx.zoom_factor();
         if (zoom - self.settings.ui_scale).abs() > 0.001 {
@@ -3175,6 +3233,20 @@ mod tests {
         assert_eq!(
             grouped_order(&repos, &worktrees, &[None; 4]),
             vec![2, 0, 1, 3]
+        );
+    }
+
+    #[test]
+    fn several_children_stay_under_their_parent_in_opening_order() {
+        let a = PathBuf::from("/a");
+        // abiertas: agente 1, agente 2, la terminal del repo, y luego tres terminales: una del
+        // agente 1, una del agente 2 (entre medio) y otra del agente 1. Todas van bajo su padre.
+        let repos = [Some(&a); 6];
+        let worktrees = [true, true, false, true, true, true];
+        let parents = [None, None, None, Some(0), Some(1), Some(0)];
+        assert_eq!(
+            grouped_order(&repos, &worktrees, &parents),
+            vec![2, 0, 3, 5, 1, 4]
         );
     }
 
