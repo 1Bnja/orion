@@ -252,15 +252,55 @@ pub(crate) fn agent_command(
         .replace('"', "'")
         .replace(['!', '%'], "");
     let quoted = shell.quote_path(&prompt);
-    let template = (catalog.iter())
-        .find(|e| e.id == subtask.executor)
-        .map_or_else(
-            || format!("claude --model {} {{prompt}}", subtask.executor),
-            |e| e.command.clone(),
-        );
+    let template = executor_template(subtask, catalog);
     if template.contains("{prompt}") {
         template.replace("{prompt}", &quoted)
     } else {
         format!("{template} {quoted}")
     }
+}
+
+/// La plantilla del ejecutor de `subtask`; un id que no está en el catálogo se toma por un modelo
+/// de Claude Code.
+fn executor_template(subtask: &Subtask, catalog: &[Executor]) -> String {
+    (catalog.iter())
+        .find(|e| e.id == subtask.executor)
+        .map_or_else(
+            || format!("claude --model {} {{prompt}}", subtask.executor),
+            |e| e.command.clone(),
+        )
+}
+
+/// `command` con el id de sesión fijado, si su programa deja fijarlo (`launch_with_id` en
+/// `PROVIDERS`): el flag va justo después del programa, así que `claude --model x P` queda
+/// `claude --session-id ID --model x P`. `None` si el programa no lo admite.
+/// ponytail: solo los de `PROVIDERS`; un `[[agent]]` con su propio `launch_with_id` no entra.
+pub(crate) fn with_session_id(command: &str, id: &str) -> Option<String> {
+    let (program, rest) = command.split_once(' ').unwrap_or((command, ""));
+    let template = crate::agents::PROVIDERS
+        .iter()
+        .find(|p| p.command == program)?
+        .launch_with_id?;
+    let flags = crate::agents::launch_command_with_id(template, id);
+    let flags = flags.strip_prefix(program)?.trim();
+    Some(format!("{program} {flags} {rest}").trim_end().to_string())
+}
+
+/// Un id de sesión nuevo para `subtask`, si su ejecutor deja fijarlo.
+pub(crate) fn new_session_for(subtask: &Subtask, catalog: &[Executor]) -> Option<String> {
+    with_session_id(&executor_template(subtask, catalog), "x")?;
+    Some(crate::agents::new_session_id())
+}
+
+/// `agent_command` con el id de sesión `id` fijado, si hay.
+pub(crate) fn agent_command_with_id(
+    shell: &crate::pty::ShellKind,
+    subtask: &Subtask,
+    catalog: &[Executor],
+    map: Option<&str>,
+    id: Option<&str>,
+) -> String {
+    let command = agent_command(shell, subtask, catalog, map);
+    id.and_then(|id| with_session_id(&command, id))
+        .unwrap_or(command)
 }

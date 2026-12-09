@@ -19,15 +19,16 @@ mod view;
 pub(super) use view::{display_name, group_name, member_group};
 
 use super::overlay;
-use super::{AgentStatus, AgentWatch, Orion, Tab, folder_name, same_path_key};
+use super::tabs_store::Link;
+use super::{AgentStatus, AgentWatch, Launched, Orion, Tab, folder_name, same_path_key};
 use crate::agents::BranchSummary;
 use crate::file_graph::FileGraph;
 use crate::i18n::{t, tf};
 use crate::orchestrator::{
-    Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, add_subtask, agent_command, conflict_note,
-    forbid_parallel, gate, has_commits, launch_blocker, map_files, prepare_worktree, project_check,
-    project_instructions, project_run, remove_subtask, run_check, suggest_executors,
-    toggle_dependency,
+    Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, add_subtask, agent_command_with_id,
+    conflict_note, forbid_parallel, gate, has_commits, launch_blocker, map_files, new_session_for,
+    prepare_worktree, project_check, project_instructions, project_run, remove_subtask, run_check,
+    suggest_executors, toggle_dependency,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -107,6 +108,17 @@ impl Run {
             Run::Closed { .. } => Dep::Closed,
             Run::Blocked(_) => Dep::Blocked,
         }
+    }
+
+    /// Una subtarea interrumpida (`Closed`) recupera su agente, abierto en el panel `pane`.
+    /// Devuelve si lo era.
+    fn reattach(&mut self, pane: u64) -> bool {
+        let Run::Closed { branch, base } = self else {
+            return false;
+        };
+        let (branch, base) = (std::mem::take(branch), std::mem::take(base));
+        *self = Run::Working { pane, branch, base };
+        true
     }
 
     /// Terminó su agente: a revisión si salió bien y dejó commits, si no `Done` (que bloquea).
@@ -486,10 +498,29 @@ impl Orchestrators {
         })
     }
 
-    /// Si `branch` es la de una subtarea de algún plan (en marcha o terminada).
-    pub(super) fn has_branch(&self, branch: &str) -> bool {
-        let has = |o: &Orchestrate| o.plan.iter().any(|(_, run)| run.branch() == Some(branch));
-        self.list.iter().any(has)
+    /// Qué dice algún plan de `branch` (ver `Link`).
+    pub(super) fn link_of(&self, branch: &str) -> Link {
+        let run = (self.list.iter())
+            .flat_map(|o| &o.plan)
+            .find_map(|(_, run)| (run.branch() == Some(branch)).then_some(run));
+        match run {
+            None => Link::None,
+            Some(Run::Closed { .. }) => Link::Open,
+            Some(_) => Link::Over,
+        }
+    }
+
+    /// La subtarea de `branch` que quedó interrumpida pasa a tener a `pane` como su agente. Una
+    /// vez: con la subtarea ya en marcha no hace nada, y una segunda pestaña no la roba.
+    pub(super) fn relink(&mut self, branch: &str, pane: u64) {
+        for o in &mut self.list {
+            for (_, run) in &mut o.plan {
+                if run.branch() == Some(branch) && run.reattach(pane) {
+                    o.since.insert(pane, Instant::now());
+                    return;
+                }
+            }
+        }
     }
 
     /// Abre la ventana del orquestador mostrando el proyecto `k`.
@@ -1663,6 +1694,7 @@ impl Orion {
         );
         let catalog = crate::orchestrator::catalog(&self.settings);
         let map = crate::project_map::find(&repo);
+        let id = new_session_for(&s, &catalog);
         let found = pane.and_then(|pane| {
             let tab = self.tabs.iter_mut().find(|t| t.agent_run == Some(pane))?;
             tab.panes_mut()?.get_mut(pane)?;
@@ -1672,20 +1704,34 @@ impl Orion {
             (Some(tab), Some(pane)) => {
                 let session = tab.panes_mut().and_then(|p| p.get_mut(pane)).unwrap();
                 let shell = &crate::pty::SHELLS[session.kind];
-                let command = agent_command(shell, &s, &catalog, map);
+                let command = agent_command_with_id(shell, &s, &catalog, map, id.as_deref());
                 let input = crate::agents::launch_input(shell, None, &command);
                 session.write(input.as_bytes());
                 session.agent = Some(AgentWatch::new(0));
                 tab.agent_command = Some(command);
+                tab.session_id = id.clone();
                 tab.started = Some(Instant::now());
                 pane
             }
             // Sin su pestaña (se cerró, u Orion se volvió a abrir): una nueva en su worktree.
             _ => {
                 let path = crate::agents::worktree_path(&repo, &branch);
-                let command =
-                    |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog, map);
-                if !self.launch_agent(ctx, Some(path.clone()), &s.title, false, command) {
+                let command = |shell: &crate::pty::ShellKind| {
+                    agent_command_with_id(shell, &s, &catalog, map, id.as_deref())
+                };
+                let launched = Launched {
+                    id: id.clone(),
+                    original: None,
+                };
+                let opened = self.launch_agent_as(
+                    ctx,
+                    Some(path.clone()),
+                    &s.title,
+                    false,
+                    command,
+                    Some(launched),
+                );
+                if !opened {
                     self.show_toast(t("No pude abrir una pestaña para su agente"));
                     return;
                 }
@@ -1738,8 +1784,23 @@ impl Orion {
         }
         let catalog = crate::orchestrator::catalog(&self.settings);
         let map = crate::project_map::find(&repo);
-        let command = |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog, map);
-        if !self.launch_agent(ctx, Some(path.clone()), &s.title, false, command) {
+        // Con un id de sesión propio, la pestaña se puede retomar al reabrir Orion.
+        let id = new_session_for(&s, &catalog);
+        let command = |shell: &crate::pty::ShellKind| {
+            agent_command_with_id(shell, &s, &catalog, map, id.as_deref())
+        };
+        let launched = Launched {
+            id: id.clone(),
+            original: None,
+        };
+        if !self.launch_agent_as(
+            ctx,
+            Some(path.clone()),
+            &s.title,
+            false,
+            command,
+            Some(launched),
+        ) {
             return (Run::Blocked(t("no pude abrir su pestaña").into()), None);
         }
         // `launch_agent` la tomó por una terminal en esa carpeta: es un worktree de `repo`.
@@ -1801,6 +1862,39 @@ mod tests {
         assert!(plan[0].1.can_retry() && !plan[0].1.succeeded());
         assert!(plan[1].1.succeeded());
         assert_eq!(plan[2].1, Run::Waiting);
+    }
+
+    #[test]
+    fn a_reopened_agent_takes_over_only_the_subtask_the_plan_left_interrupted() {
+        let closed = || Run::Closed {
+            branch: "orion/a-1".into(),
+            base: "abc".into(),
+        };
+        let subtask = Subtask {
+            title: "a".into(),
+            ..Subtask::default()
+        };
+        let mut all = Orchestrators::default();
+        all.list.push(Orchestrate {
+            plan: vec![
+                (subtask.clone(), closed()),
+                (subtask.clone(), done(Some(0), true)),
+            ],
+            ..Orchestrate::default()
+        });
+        assert_eq!(all.link_of("orion/a-1"), Link::Open);
+        assert_eq!(all.link_of("otra"), Link::None);
+
+        all.relink("orion/a-1", 9);
+        assert_eq!(all.list[0].plan[0].1.pane(), Some(9));
+        assert!(all.list[0].since.contains_key(&9));
+        // Ya enlazada: otra pestaña de la misma rama no la roba y el plan no la lanza de nuevo.
+        assert_eq!(all.link_of("orion/a-1"), Link::Over);
+        all.relink("orion/a-1", 10);
+        assert_eq!(all.list[0].plan[0].1.pane(), Some(9));
+        // Las que terminaron no se tocan.
+        let mut finished = done(Some(0), true);
+        assert!(!finished.reattach(11) && finished == done(Some(0), true));
     }
 
     #[test]

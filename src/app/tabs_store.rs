@@ -3,8 +3,10 @@
 //! Se escribe desde `Orion::logic`, no en `on_exit`: si Orion se cae, ese hook no corre. Cada frame
 //! se arma la lista (barata: unas pocas rutas) y solo se escribe si difiere de lo último guardado.
 //! Al reabrir, una pestaña de agente que seguía corriendo retoma su sesión (`restore_agent`): lo que
-//! se escribe lo decide `restore_command`. Si ya había terminado, o es de una subtarea del
-//! orquestador, vuelve como terminal en su carpeta. Los splits de la vista no se guardan.
+//! se escribe lo decide `restore_command`. Si ya había terminado vuelve como terminal en su
+//! carpeta. Una pestaña de subtarea del orquestador solo se retoma si su plan la dejó interrumpida
+//! (`Link::Open`) y su worktree sigue ahí: entonces queda enlazada a esa subtarea (`relink`), para
+//! que el plan no abra otra al reanudar. Los splits de la vista no se guardan.
 //!
 //! Todo lleva `#[serde(default)]`: un tabs.json de otra versión de Orion se lee con lo que tenga.
 
@@ -110,18 +112,30 @@ pub(super) fn remap_parents(saved: &[SavedTab], opened: &[(u64, u64)]) -> Vec<(u
         .collect()
 }
 
+/// Qué dice el plan del orquestador (orchestrate.json) de la rama de una pestaña.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Link {
+    /// Su rama no es de ningún plan.
+    None,
+    /// Es de una subtarea que el plan dejó interrumpida (su agente estaba en marcha al cerrar):
+    /// se retoma y se enlaza a ella.
+    Open,
+    /// Es de una subtarea que ya terminó o que ya no espera a su agente: nada que retomar.
+    Over,
+}
+
 /// Lo que se escribe para retomar un agente al reabrir Orion; `None` = abrirlo como terminal sola.
-/// `resume` es la plantilla del agente (`resume_template_for`) y `in_plan` dice si su rama es de
-/// un plan del orquestador.
+/// `resume` es la plantilla del agente (`resume_template_for`), `link` lo que dice el plan de su
+/// rama y `worktree_gone` si su worktree se borró. Una pestaña de subtarea solo se retoma si el
+/// plan la espera (`Link::Open`) y su worktree existe: si no, retomarla dejaría un agente que el
+/// plan no conoce, o uno en el repo en vez de en su rama.
 pub(super) fn restore_command(
     saved: &SavedTab,
     resume: Option<&str>,
-    in_plan: bool,
+    link: Link,
+    worktree_gone: bool,
 ) -> Option<String> {
-    // ponytail: las subtareas del orquestador vuelven como terminal sola: las retoma otra etapa
-    // (que sabe en qué estado está su plan), y retomarlas acá las lanzaría dos veces.
-    let subtask = saved.task.is_some() || saved.model.is_some() || in_plan;
-    if !saved.agent_running || subtask {
+    if !saved.agent_running || (is_subtask(saved, link) && (link != Link::Open || worktree_gone)) {
         return None;
     }
     let original = saved.agent_command.as_deref().filter(|c| !c.is_empty())?;
@@ -130,6 +144,11 @@ pub(super) fn restore_command(
         original,
         saved.session_id.as_deref(),
     ))
+}
+
+/// Si la pestaña es de una subtarea del orquestador.
+fn is_subtask(saved: &SavedTab, link: Link) -> bool {
+    saved.task.is_some() || saved.model.is_some() || link != Link::None
 }
 
 /// La primera carpeta que existe entre `candidates`; el `bool` dice si la primera se perdió.
@@ -265,11 +284,8 @@ impl Orion {
         *lost += usize::from(gone && !worktree_gone);
         let name = s.agent.as_deref().unwrap_or_default();
         let template = resume_template_for(name, &self.settings.agents);
-        let in_plan = s
-            .branch
-            .as_deref()
-            .is_some_and(|b| self.orchestrate.has_branch(b));
-        let resumed = match restore_command(s, template.as_deref(), in_plan) {
+        let link = (s.branch.as_deref()).map_or(Link::None, |b| self.orchestrate.link_of(b));
+        let resumed = match restore_command(s, template.as_deref(), link, worktree_gone) {
             Some(command) => {
                 if worktree_gone {
                     self.show_toast(tf(
@@ -279,7 +295,7 @@ impl Orion {
                 }
                 let launched = Launched {
                     id: s.session_id.clone(),
-                    original: s.agent_command.clone().unwrap_or_default(),
+                    original: s.agent_command.clone(),
                 };
                 self.launch_agent_as(
                     ctx,
@@ -293,6 +309,15 @@ impl Orion {
             }
             None => None,
         };
+        if resumed.is_none() && s.agent_running && is_subtask(s, link) {
+            let title = s.task.as_deref().unwrap_or(name);
+            let note = if worktree_gone {
+                "El worktree de «{tarea}» ya no existe: se abrió una terminal en el repo"
+            } else {
+                "«{tarea}» ya terminó o su plan no la espera: se abrió una terminal sola"
+            };
+            self.show_toast(tf(note, &[("tarea", title)]));
+        }
         let i = match resumed {
             Some(i) => i,
             None => {
@@ -311,6 +336,13 @@ impl Orion {
         if s.worktree.as_deref().is_some_and(Path::is_dir) {
             tab.worktree = s.worktree.clone();
             tab.branch = s.branch.clone();
+        }
+        // Retomada, queda como el agente de su subtarea: sin esto el plan abriría otro al reanudar.
+        if resumed.is_some()
+            && link == Link::Open
+            && let (Some(branch), Some(pane)) = (s.branch.as_deref(), tab.agent_run)
+        {
+            self.orchestrate.relink(branch, pane);
         }
         Some(i)
     }
@@ -410,7 +442,7 @@ mod tests {
         let mut s = running("Claude Code", "claude", Some("abc"));
         s.agent_running = false;
         assert_eq!(
-            restore_command(&s, Some("claude --resume {id}"), false),
+            restore_command(&s, Some("claude --resume {id}"), Link::None, false),
             None
         );
     }
@@ -419,7 +451,7 @@ mod tests {
     fn restore_command_resumes_claude_by_id() {
         let s = running("Claude Code", "claude", Some("abc"));
         assert_eq!(
-            restore_command(&s, Some("claude --resume {id}"), false).as_deref(),
+            restore_command(&s, Some("claude --resume {id}"), Link::None, false).as_deref(),
             Some("claude --resume abc")
         );
     }
@@ -428,7 +460,7 @@ mod tests {
     fn restore_command_uses_last_session_for_providers_without_an_id() {
         let s = running("Codex", "codex", None);
         assert_eq!(
-            restore_command(&s, Some("codex resume --last"), false).as_deref(),
+            restore_command(&s, Some("codex resume --last"), Link::None, false).as_deref(),
             Some("codex resume --last")
         );
     }
@@ -437,7 +469,7 @@ mod tests {
     fn restore_command_relaunches_the_original_without_resume_support() {
         let s = running("Ollama", "ollama launch claude", None);
         assert_eq!(
-            restore_command(&s, None, false).as_deref(),
+            restore_command(&s, None, Link::None, false).as_deref(),
             Some("ollama launch claude")
         );
     }
@@ -447,20 +479,38 @@ mod tests {
         let s = running("mi-agente", "mi-agente --id {id}", Some("xyz"));
         let template = r#"mi-agente --resume "{id}""#;
         assert_eq!(
-            restore_command(&s, Some(template), false).as_deref(),
+            restore_command(&s, Some(template), Link::None, false).as_deref(),
             Some(r#"mi-agente --resume "xyz""#)
         );
     }
 
     #[test]
-    fn restore_command_skips_orchestrator_subtasks() {
+    fn restore_command_resumes_a_subtask_the_plan_left_open() {
+        let mut s = running("Claude Code", "claude --session-id abc x", Some("abc"));
+        s.task = Some("hacer algo".into());
+        s.model = Some("Opus 5.5".into());
+        let template = Some("claude --resume {id}");
+        assert_eq!(
+            restore_command(&s, template, Link::Open, false).as_deref(),
+            Some("claude --resume abc")
+        );
+        // Sin worktree no hay rama donde retomarla: terminal sola.
+        assert_eq!(restore_command(&s, template, Link::Open, true), None);
+    }
+
+    #[test]
+    fn restore_command_leaves_a_subtask_the_plan_does_not_wait_for_as_a_terminal() {
         let mut s = running("Claude Code", "claude", Some("abc"));
         let template = Some("claude --resume {id}");
-        assert_eq!(restore_command(&s, template, true), None);
+        // Terminó, o su plan ya no existe: por la rama (`Over`) o por lo que trae la pestaña.
+        assert_eq!(restore_command(&s, template, Link::Over, false), None);
         s.task = Some("hacer algo".into());
-        assert_eq!(restore_command(&s, template, false), None);
+        assert_eq!(restore_command(&s, template, Link::None, false), None);
         s.task = None;
         s.model = Some("Opus 5.5".into());
-        assert_eq!(restore_command(&s, template, false), None);
+        assert_eq!(restore_command(&s, template, Link::None, false), None);
+        // Un agente suelto no depende del worktree: se retoma en el repo.
+        let loose = running("Claude Code", "claude", Some("abc"));
+        assert!(restore_command(&loose, template, Link::None, true).is_some());
     }
 }

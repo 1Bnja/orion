@@ -1358,6 +1358,33 @@ executor = "mi-agente --interactive {prompt}"
         assert!(instructions("x", &all, None, None).contains("- junie: mix"));
     }
 
+    #[test]
+    fn session_id_goes_right_after_the_program_when_the_cli_accepts_it() {
+        assert_eq!(
+            with_session_id("claude --model opus 'haz algo'", "abc").as_deref(),
+            Some("claude --session-id abc --model opus 'haz algo'")
+        );
+        assert_eq!(
+            with_session_id("claude", "abc").as_deref(),
+            Some("claude --session-id abc")
+        );
+        // Sin `launch_with_id` (o sin ser un CLI conocido) no se inventa un flag.
+        assert_eq!(with_session_id("aider --model x 'p'", "abc"), None);
+        assert_eq!(with_session_id("claudette hola", "abc"), None);
+        let subtask = |executor: &str| Subtask {
+            executor: executor.into(),
+            ..Subtask::default()
+        };
+        assert!(new_session_for(&subtask("opus"), &[]).is_some());
+        assert!(
+            new_session_for(
+                &subtask("aider"),
+                &[executor("aider", "x", "aider {prompt}")]
+            )
+            .is_none()
+        );
+    }
+
     fn executor(id: &str, use_for: &str, command: &str) -> Executor {
         Executor {
             id: id.into(),

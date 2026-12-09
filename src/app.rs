@@ -627,10 +627,11 @@ struct WorktreeJob {
 }
 
 /// Lo que la pestaña de un agente guarda para retomarlo: su id de sesión (si el CLI dejó fijarlo)
-/// y el comando original, que el logo de la pestaña sigue usando aunque se haya escrito otro.
+/// y el comando original, que el logo de la pestaña sigue usando aunque se haya escrito otro
+/// (`None` = el que se escribió).
 struct Launched {
     id: Option<String>,
-    original: String,
+    original: Option<String>,
 }
 
 /// Un agente que se puede elegir para un proyecto: uno de los que Orion detecta solo, o un
@@ -1033,7 +1034,7 @@ impl Orion {
         };
         let launched = Launched {
             id,
-            original: command.to_string(),
+            original: Some(command.to_string()),
         };
         self.launch_agent_as(ctx, cwd, name, worktree, |_| run.clone(), Some(launched))
     }
@@ -1129,7 +1130,7 @@ impl Orion {
             .as_ref()
             .and_then(|l| l.id.clone())
             .filter(|_| agent);
-        tab.agent_command = agent.then(|| launched.map_or(command, |l| l.original));
+        tab.agent_command = agent.then(|| launched.and_then(|l| l.original).unwrap_or(command));
         tab.started = agent.then(Instant::now);
         tab.agent_run = agent.then_some(tab.focus);
         true
@@ -1178,7 +1179,8 @@ impl Orion {
             tab.session_id = (job.launched.as_ref())
                 .and_then(|l| l.id.clone())
                 .filter(|_| agent);
-            tab.agent_command = agent.then(|| job.launched.map_or(job.command, |l| l.original));
+            tab.agent_command =
+                agent.then(|| (job.launched.and_then(|l| l.original)).unwrap_or(job.command));
             tab.branch = crate::agents::worktree_branch(&path);
             tab.worktree = Some(path);
             tab.started = agent.then(Instant::now);

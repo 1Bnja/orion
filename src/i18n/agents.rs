@@ -3215,4 +3215,22 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Öffnet ein Terminal in seinem Worktree und gibt den Befehl aus .orion/run ein",
         ],
     ),
+    (
+        "El worktree de «{tarea}» ya no existe: se abrió una terminal en el repo",
+        [
+            "The worktree of «{tarea}» no longer exists: a terminal was opened in the repo",
+            "O worktree de «{tarea}» não existe mais: um terminal foi aberto no repo",
+            "Le worktree de «{tarea}» n'existe plus : un terminal s'est ouvert dans le dépôt",
+            "Der Worktree von «{tarea}» existiert nicht mehr: ein Terminal wurde im Repo geöffnet",
+        ],
+    ),
+    (
+        "«{tarea}» ya terminó o su plan no la espera: se abrió una terminal sola",
+        [
+            "«{tarea}» already finished or its plan is not waiting for it: a bare terminal was opened",
+            "«{tarea}» já terminou ou o plano não a espera: um terminal vazio foi aberto",
+            "«{tarea}» est déjà terminée ou son plan ne l'attend pas : un terminal seul s'est ouvert",
+            "«{tarea}» ist bereits fertig oder ihr Plan wartet nicht darauf: ein leeres Terminal wurde geöffnet",
+        ],
+    ),
 ];
