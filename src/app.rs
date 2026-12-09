@@ -127,7 +127,7 @@ struct Tab {
     custom_title: Option<String>,
     /// El tinte de su fila en la barra lateral (ver `sidebar::TabColor`).
     color: Option<sidebar::TabColor>,
-    /// El id de la sesión del agente (para retomarla al reabrir Orion). Por ahora nadie lo llena.
+    /// El id de la sesión del agente (para retomarla al reabrir Orion); lo fija `launch_with_session`.
     session_id: Option<String>,
 }
 
@@ -623,6 +623,14 @@ struct WorktreeJob {
     rx: Receiver<Result<PathBuf, String>>,
     name: String,
     command: String,
+    launched: Option<Launched>,
+}
+
+/// Lo que la pestaña de un agente guarda para retomarlo: su id de sesión (si el CLI dejó fijarlo)
+/// y el comando original, que el logo de la pestaña sigue usando aunque se haya escrito otro.
+struct Launched {
+    id: Option<String>,
+    original: String,
 }
 
 /// Un agente que se puede elegir para un proyecto: uno de los que Orion detecta solo, o un
@@ -990,9 +998,7 @@ impl Orion {
             .tabs
             .get(self.active)
             .and_then(|t| t.focused()?.cwd.clone());
-        self.launch_agent(ctx, cwd, &agent.name, agent.worktree, |_| {
-            agent.command.clone()
-        });
+        self.launch_with_session(ctx, cwd, &agent.name, agent.worktree, &agent.command);
     }
 
     /// Pestaña nueva con un agente de `agents::PROVIDERS`, en la carpeta actual.
@@ -1004,9 +1010,32 @@ impl Orion {
             .tabs
             .get(self.active)
             .and_then(|t| t.focused()?.cwd.clone());
-        self.launch_agent(ctx, cwd, provider.name, false, |_| {
-            provider.command.to_string()
-        });
+        self.launch_with_session(ctx, cwd, provider.name, false, provider.command);
+    }
+
+    /// Lanza `command`; si el agente `name` sabe fijar el id de su sesión (su plantilla
+    /// `launch_with_id`), le da uno nuevo para poder retomarla al reabrir Orion.
+    fn launch_with_session(
+        &mut self,
+        ctx: &egui::Context,
+        cwd: Option<PathBuf>,
+        name: &str,
+        worktree: bool,
+        command: &str,
+    ) -> bool {
+        let template = crate::agents::launch_template_for(name, &self.settings.agents);
+        let (run, id) = match template {
+            Some(t) => {
+                let id = crate::agents::new_session_id();
+                (crate::agents::launch_command_with_id(&t, &id), Some(id))
+            }
+            None => (command.to_string(), None),
+        };
+        let launched = Launched {
+            id,
+            original: command.to_string(),
+        };
+        self.launch_agent_as(ctx, cwd, name, worktree, |_| run.clone(), Some(launched))
     }
 
     /// Pestaña nueva que corre `command` (armado para su shell) en `cwd` o, con `worktree`, en un
@@ -1018,6 +1047,20 @@ impl Orion {
         name: &str,
         worktree: bool,
         command: impl Fn(&crate::pty::ShellKind) -> String,
+    ) -> bool {
+        self.launch_agent_as(ctx, cwd, name, worktree, command, None)
+    }
+
+    /// `launch_agent`, con lo que la pestaña guarda para retomar el agente (`launched`): si falta,
+    /// su `agent_command` es el comando que se escribió y no tiene id de sesión.
+    fn launch_agent_as(
+        &mut self,
+        ctx: &egui::Context,
+        cwd: Option<PathBuf>,
+        name: &str,
+        worktree: bool,
+        command: impl Fn(&crate::pty::ShellKind) -> String,
+        launched: Option<Launched>,
     ) -> bool {
         let repo = cwd
             .as_deref()
@@ -1068,6 +1111,7 @@ impl Orion {
                 rx,
                 name: name.to_string(),
                 command,
+                launched,
             };
             self.worktree_jobs.push(job);
             return true;
@@ -1081,7 +1125,11 @@ impl Orion {
             session.agent = Some(AgentWatch::new(usize::from(dir.is_some())));
         }
         tab.agent = agent.then(|| name.to_string());
-        tab.agent_command = agent.then_some(command);
+        tab.session_id = launched
+            .as_ref()
+            .and_then(|l| l.id.clone())
+            .filter(|_| agent);
+        tab.agent_command = agent.then(|| launched.map_or(command, |l| l.original));
         tab.started = agent.then(Instant::now);
         tab.agent_run = agent.then_some(tab.focus);
         true
@@ -1127,7 +1175,10 @@ impl Orion {
                 session.agent = Some(AgentWatch::new(1)); // antes va el `cd`
             }
             tab.agent = agent.then_some(job.name);
-            tab.agent_command = agent.then_some(job.command);
+            tab.session_id = (job.launched.as_ref())
+                .and_then(|l| l.id.clone())
+                .filter(|_| agent);
+            tab.agent_command = agent.then(|| job.launched.map_or(job.command, |l| l.original));
             tab.branch = crate::agents::worktree_branch(&path);
             tab.worktree = Some(path);
             tab.started = agent.then(Instant::now);
@@ -1218,9 +1269,7 @@ impl Orion {
         let name = choice.name(&self.settings).to_string();
         let command = choice.command(&self.settings);
         // La ventana se cierra solo si salió bien; si no, sigue abierta para corregir.
-        if self.launch_agent(ctx, Some(dir.clone()), &name, worktree, move |_| {
-            command.clone()
-        }) {
+        if self.launch_with_session(ctx, Some(dir.clone()), &name, worktree, &command) {
             self.project.open = false;
             self.project.error = None;
             // Una carpeta que no es repo hace de proyecto igual: la pestaña se agrupa bajo ella.

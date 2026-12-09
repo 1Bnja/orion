@@ -486,6 +486,12 @@ impl Orchestrators {
         })
     }
 
+    /// Si `branch` es la de una subtarea de algún plan (en marcha o terminada).
+    pub(super) fn has_branch(&self, branch: &str) -> bool {
+        let has = |o: &Orchestrate| o.plan.iter().any(|(_, run)| run.branch() == Some(branch));
+        self.list.iter().any(has)
+    }
+
     /// Abre la ventana del orquestador mostrando el proyecto `k`.
     pub(super) fn open_plan(&mut self, k: usize) {
         if k < self.list.len() {

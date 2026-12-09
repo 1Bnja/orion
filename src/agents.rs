@@ -33,11 +33,9 @@ pub(crate) struct Provider {
     pub(crate) install: &'static str,
     /// Plantilla para lanzarlo con un id de sesión que elige Orion, con `{id}`. None = el CLI no
     /// deja fijarlo al crear la sesión.
-    #[allow(dead_code)]
     pub(crate) launch_with_id: Option<&'static str>,
     /// Plantilla para retomarlo. Con `{id}`, retoma esa sesión exacta; sin él, la más reciente de
     /// la carpeta. None = no se puede retomar.
-    #[allow(dead_code)]
     pub(crate) resume: Option<&'static str>,
 }
 
@@ -477,9 +475,6 @@ pub(crate) fn launch_input(shell: &ShellKind, dir: Option<&Path>, command: &str)
 /// Un id de sesión nuevo: un UUID v4 en texto. Sin `uuid` ni `rand`: cada `RandomState` nuevo trae
 /// claves que el sistema siembra al azar, y el hash de nada con esas claves da 64 bits.
 // ponytail: no es criptográfico ni secreto; basta para que dos sesiones no compartan id.
-// ponytail: estas funciones y los dos campos de `Provider` los usa la restauración de pestañas;
-// hasta que se integre, `allow(dead_code)` evita que clippy (-D warnings) falle. Quitarlo al integrar.
-#[allow(dead_code)]
 pub(crate) fn new_session_id() -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
@@ -502,14 +497,12 @@ pub(crate) fn new_session_id() -> String {
 }
 
 /// Lo que se escribe para lanzar el agente con el id `id`: reemplaza `{id}` en la plantilla.
-#[allow(dead_code)]
 pub(crate) fn launch_command_with_id(template: &str, id: &str) -> String {
     template.replace("{id}", id)
 }
 
 /// Lo que se escribe para retomar un agente. Con `{id}` y un id, retoma esa sesión; sin `{id}`,
 /// retoma la más reciente de la carpeta; sin plantilla, o con `{id}` pero sin id, relanza `original`.
-#[allow(dead_code)]
 pub(crate) fn resume_command(
     resume: Option<&str>,
     original: &str,
@@ -525,7 +518,6 @@ pub(crate) fn resume_command(
 
 /// La plantilla de retomar del agente `name`, el nombre que guarda la pestaña. Gana el `[[agent]]`
 /// con ese nombre (aunque su `resume` sea None); si no hay, el de `PROVIDERS`.
-#[allow(dead_code)]
 pub(crate) fn resume_template_for(name: &str, agents: &[crate::config::Agent]) -> Option<String> {
     match agents.iter().find(|a| a.name == name) {
         Some(agent) => agent.resume.clone(),
@@ -538,7 +530,6 @@ pub(crate) fn resume_template_for(name: &str, agents: &[crate::config::Agent]) -
 }
 
 /// Lo mismo que `resume_template_for`, para la plantilla de lanzar con un id.
-#[allow(dead_code)]
 pub(crate) fn launch_template_for(name: &str, agents: &[crate::config::Agent]) -> Option<String> {
     match agents.iter().find(|a| a.name == name) {
         Some(agent) => agent.launch_with_id.clone(),

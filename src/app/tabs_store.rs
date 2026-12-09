@@ -2,12 +2,14 @@
 //!
 //! Se escribe desde `Orion::logic`, no en `on_exit`: si Orion se cae, ese hook no corre. Cada frame
 //! se arma la lista (barata: unas pocas rutas) y solo se escribe si difiere de lo último guardado.
-//! Al reabrir, una pestaña de agente vuelve como terminal en su carpeta, con los datos del agente
-//! (`restore_agent`) pero sin relanzarlo. Los splits de la vista no se guardan.
+//! Al reabrir, una pestaña de agente que seguía corriendo retoma su sesión (`restore_agent`): lo que
+//! se escribe lo decide `restore_command`. Si ya había terminado, o es de una subtarea del
+//! orquestador, vuelve como terminal en su carpeta. Los splits de la vista no se guardan.
 //!
 //! Todo lleva `#[serde(default)]`: un tabs.json de otra versión de Orion se lee con lo que tenga.
 
-use super::{Content, Orion, Tab, session::AgentStatus, sidebar::TabColor};
+use super::{Content, Launched, Orion, Tab, session::AgentStatus, sidebar::TabColor};
+use crate::agents::{resume_command, resume_template_for};
 use crate::config::{back_up, data_file, write_atomic};
 use crate::i18n::{t, tf};
 use crate::pty::{SHELLS, find_shell, usable_shell};
@@ -42,6 +44,9 @@ pub(super) struct SavedTab {
     pub(super) session_id: Option<String>,
     /// El agente seguía vivo al guardar (la etapa que lo retoma lo usa).
     pub(super) agent_running: bool,
+    /// Solo las pestañas de una subtarea del orquestador las traen (ver `restore_command`).
+    pub(super) task: Option<String>,
+    pub(super) model: Option<String>,
     pub(super) custom_title: Option<String>,
     pub(super) color: Option<TabColor>,
     pub(super) parent: Option<u64>,
@@ -80,6 +85,8 @@ pub(super) fn snapshot(tabs: &[Tab], active: usize) -> SavedTabs {
                     tab.agent_status(),
                     Some(AgentStatus::Starting | AgentStatus::Running)
                 ),
+                task: tab.task.clone(),
+                model: tab.model.clone(),
                 custom_title: tab.custom_title.clone(),
                 color: tab.color,
                 parent: tab.parent,
@@ -101,6 +108,28 @@ pub(super) fn remap_parents(saved: &[SavedTab], opened: &[(u64, u64)]) -> Vec<(u
         .iter()
         .filter_map(|s| Some((new_id(s.id)?, new_id(s.parent?)?)))
         .collect()
+}
+
+/// Lo que se escribe para retomar un agente al reabrir Orion; `None` = abrirlo como terminal sola.
+/// `resume` es la plantilla del agente (`resume_template_for`) y `in_plan` dice si su rama es de
+/// un plan del orquestador.
+pub(super) fn restore_command(
+    saved: &SavedTab,
+    resume: Option<&str>,
+    in_plan: bool,
+) -> Option<String> {
+    // ponytail: las subtareas del orquestador vuelven como terminal sola: las retoma otra etapa
+    // (que sabe en qué estado está su plan), y retomarlas acá las lanzaría dos veces.
+    let subtask = saved.task.is_some() || saved.model.is_some() || in_plan;
+    if !saved.agent_running || subtask {
+        return None;
+    }
+    let original = saved.agent_command.as_deref().filter(|c| !c.is_empty())?;
+    Some(resume_command(
+        resume,
+        original,
+        saved.session_id.as_deref(),
+    ))
 }
 
 /// La primera carpeta que existe entre `candidates`; el `bool` dice si la primera se perdió.
@@ -222,9 +251,9 @@ impl Orion {
         self.new_tab_in(ctx, kind, dir.as_deref())
     }
 
-    /// Una pestaña de agente. En esta etapa vuelve como terminal en su carpeta (en su repo si el
-    /// worktree se borró), con los datos del agente pero sin relanzarlo: la etapa que retoma la
-    /// sesión cambia esta función.
+    /// Una pestaña de agente: retoma su sesión (`restore_command`) en su carpeta, o en su repo si
+    /// el worktree se borró (con un aviso). Si no hay nada que retomar, vuelve como terminal sola,
+    /// con los datos del agente.
     fn restore_agent(
         &mut self,
         ctx: &egui::Context,
@@ -232,13 +261,51 @@ impl Orion {
         lost: &mut usize,
     ) -> Option<usize> {
         let (dir, gone) = first_dir(&[s.cwd.as_deref(), s.repo.as_deref()]);
-        *lost += usize::from(gone);
-        let kind = (s.shell.as_deref().and_then(find_shell)).map(usable_shell);
-        let i = self.new_tab_in(ctx, kind, dir.as_deref())?;
+        let worktree_gone = s.worktree.as_deref().is_some_and(|w| !w.is_dir());
+        *lost += usize::from(gone && !worktree_gone);
+        let name = s.agent.as_deref().unwrap_or_default();
+        let template = resume_template_for(name, &self.settings.agents);
+        let in_plan = s
+            .branch
+            .as_deref()
+            .is_some_and(|b| self.orchestrate.has_branch(b));
+        let resumed = match restore_command(s, template.as_deref(), in_plan) {
+            Some(command) => {
+                if worktree_gone {
+                    self.show_toast(tf(
+                        "El worktree de {agente} ya no existe: se retomó en el repo",
+                        &[("agente", name)],
+                    ));
+                }
+                let launched = Launched {
+                    id: s.session_id.clone(),
+                    original: s.agent_command.clone().unwrap_or_default(),
+                };
+                self.launch_agent_as(
+                    ctx,
+                    dir.clone(),
+                    name,
+                    false,
+                    |_| command.clone(),
+                    Some(launched),
+                )
+                .then_some(self.active)
+            }
+            None => None,
+        };
+        let i = match resumed {
+            Some(i) => i,
+            None => {
+                let kind = (s.shell.as_deref().and_then(find_shell)).map(usable_shell);
+                self.new_tab_in(ctx, kind, dir.as_deref())?
+            }
+        };
         let tab = &mut self.tabs[i];
         tab.agent = s.agent.clone();
         tab.agent_command = s.agent_command.clone();
         tab.session_id = s.session_id.clone();
+        tab.task = s.task.clone();
+        tab.model = s.model.clone();
         tab.repo = s.repo.clone();
         // Un worktree borrado no se conserva: la pestaña lo trataría como si existiera.
         if s.worktree.as_deref().is_some_and(Path::is_dir) {
@@ -326,5 +393,74 @@ mod tests {
         );
         assert_eq!(first_dir(&[Some(&gone)]), (None, true));
         assert_eq!(first_dir(&[None]), (None, false));
+    }
+
+    fn running(agent: &str, command: &str, id: Option<&str>) -> SavedTab {
+        SavedTab {
+            agent: Some(agent.into()),
+            agent_command: Some(command.into()),
+            session_id: id.map(String::from),
+            agent_running: true,
+            ..SavedTab::default()
+        }
+    }
+
+    #[test]
+    fn restore_command_leaves_a_finished_agent_as_a_bare_terminal() {
+        let mut s = running("Claude Code", "claude", Some("abc"));
+        s.agent_running = false;
+        assert_eq!(
+            restore_command(&s, Some("claude --resume {id}"), false),
+            None
+        );
+    }
+
+    #[test]
+    fn restore_command_resumes_claude_by_id() {
+        let s = running("Claude Code", "claude", Some("abc"));
+        assert_eq!(
+            restore_command(&s, Some("claude --resume {id}"), false).as_deref(),
+            Some("claude --resume abc")
+        );
+    }
+
+    #[test]
+    fn restore_command_uses_last_session_for_providers_without_an_id() {
+        let s = running("Codex", "codex", None);
+        assert_eq!(
+            restore_command(&s, Some("codex resume --last"), false).as_deref(),
+            Some("codex resume --last")
+        );
+    }
+
+    #[test]
+    fn restore_command_relaunches_the_original_without_resume_support() {
+        let s = running("Ollama", "ollama launch claude", None);
+        assert_eq!(
+            restore_command(&s, None, false).as_deref(),
+            Some("ollama launch claude")
+        );
+    }
+
+    #[test]
+    fn restore_command_uses_the_profile_resume_template() {
+        let s = running("mi-agente", "mi-agente --id {id}", Some("xyz"));
+        let template = r#"mi-agente --resume "{id}""#;
+        assert_eq!(
+            restore_command(&s, Some(template), false).as_deref(),
+            Some(r#"mi-agente --resume "xyz""#)
+        );
+    }
+
+    #[test]
+    fn restore_command_skips_orchestrator_subtasks() {
+        let mut s = running("Claude Code", "claude", Some("abc"));
+        let template = Some("claude --resume {id}");
+        assert_eq!(restore_command(&s, template, true), None);
+        s.task = Some("hacer algo".into());
+        assert_eq!(restore_command(&s, template, false), None);
+        s.task = None;
+        s.model = Some("Opus 5.5".into());
+        assert_eq!(restore_command(&s, template, false), None);
     }
 }

@@ -2056,6 +2056,15 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "El worktree de {agente} ya no existe: se retomó en el repo",
+        [
+            "The worktree of {agente} no longer exists: resumed in the repo",
+            "O worktree de {agente} não existe mais: retomado no repo",
+            "Le worktree de {agente} n'existe plus : repris dans le dépôt",
+            "Das Worktree von {agente} existiert nicht mehr: im Repo fortgesetzt",
+        ],
+    ),
+    (
         "No pude leer tabs.json: no se restauraron las pestañas",
         [
             "Couldn't read tabs.json: the tabs were not restored",
