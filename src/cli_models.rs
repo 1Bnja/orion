@@ -156,12 +156,17 @@ fn list_opencode_models() -> Vec<CliModel> {
     let Some(Located::Ready(path)) = locate("opencode") else {
         return Vec::new();
     };
-    crate::process::quiet(&path.to_string_lossy())
-        .args(["models", "--verbose"])
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| parse_opencode_models(&String::from_utf8_lossy(&out.stdout)))
+    // Un OpenCode sin `--verbose` sale con error: entonces, la lista sin nombres.
+    let run = |args: &[&str]| {
+        crate::process::quiet(&path.to_string_lossy())
+            .args(args)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| parse_opencode_models(&String::from_utf8_lossy(&out.stdout)))
+    };
+    run(&["models", "--verbose"])
+        .or_else(|| run(&["models"]))
         .unwrap_or_default()
 }
 
