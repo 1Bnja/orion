@@ -8,6 +8,8 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-10
+
 ### Added
 
 - **Tabs come back when Orion reopens**, also after a crash: each terminal opens again in its
