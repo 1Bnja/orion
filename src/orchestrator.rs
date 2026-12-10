@@ -786,23 +786,20 @@ mod tests {
                 .any(|id| id == "codex")
         );
 
-        // OpenCode igual: un ejecutor por modelo, con el modelo fijado, y ya no el genérico.
-        assert!(all.iter().any(|id| id == "opencode-ollama-qwen3-8b"));
-        assert!(!all.iter().any(|id| id == "opencode"));
+        // OpenCode: sin favoritos, el genérico; con favoritos, esos modelos fijados y no el genérico.
+        assert!(all.iter().any(|id| id == "opencode"));
+        assert!(!all.iter().any(|id| id.starts_with("opencode-")));
+        let mut off = Settings {
+            favorite_models: vec!["opencode-ollama-qwen3-8b".into()],
+            ..Settings::default()
+        };
+        let favorite = catalog_from(&off, &[], &opencode);
         assert!(
-            catalog_from(&Settings::default(), &[], &opencode)
+            favorite
                 .iter()
                 .any(|(e, _)| e.command == "opencode -m ollama/qwen3:8b --prompt {prompt}")
         );
-        let mut off = Settings {
-            disabled_executors: vec!["opencode-ollama-qwen3-8b".into()],
-            ..Settings::default()
-        };
-        assert!(
-            !catalog_from(&off, &[], &opencode)
-                .iter()
-                .any(|(e, _)| e.id.starts_with("opencode"))
-        );
+        assert!(!favorite.iter().any(|(e, _)| e.id == "opencode"));
         off.disabled_executors = vec!["opencode".into()];
         assert!(
             !catalog_from(&off, &[], &opencode)
@@ -833,6 +830,18 @@ mod tests {
             &[codex_model("ollama/qwen3:8b", "ollama/qwen3:8b")],
         );
         let args = |id: &str| planner_args(all.iter().find(|p| p.id == id).unwrap(), "{}", "P");
+        // Al elegir planificador, de OpenCode solo se ofrecen el genérico y los favoritos.
+        let shown = |favorites: &[String]| -> Vec<&str> {
+            (all.iter())
+                .filter(|p| p.binary == "opencode" && offered(p, favorites))
+                .map(|p| p.id.as_str())
+                .collect()
+        };
+        assert_eq!(shown(&[]), ["opencode"]);
+        assert_eq!(
+            shown(&["opencode-ollama-qwen3-8b".into()]),
+            ["opencode", "opencode-ollama-qwen3-8b"]
+        );
         assert_eq!(args("codex"), ["exec", "--sandbox", "read-only", "-"]);
         assert_eq!(
             args("codex-gpt-a"),
