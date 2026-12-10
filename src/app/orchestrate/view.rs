@@ -162,6 +162,8 @@ pub(in crate::app) fn member_group(id: &str) -> String {
         "Claude Code".into()
     } else if id == "codex" || id.starts_with("codex-") {
         "Codex".into()
+    } else if id.starts_with("opencode-") {
+        "OpenCode".into()
     } else if id.starts_with("ollama-") {
         "Ollama".into()
     } else if provider() {
@@ -271,7 +273,14 @@ const CHIP_GAP: f32 = 8.0;
 /// El equipo agrupado por CLI, siempre en el mismo orden. Dentro de Codex, el que usa el modelo de
 /// su config va primero, como en el planificador.
 fn team_groups(team: &[Member]) -> Vec<(String, Vec<&Member>)> {
-    const ORDER: [&str; 5] = ["Claude Code", "Codex", "Otros", "Ollama", "Tus agentes"];
+    const ORDER: [&str; 6] = [
+        "Claude Code",
+        "Codex",
+        "OpenCode",
+        "Otros",
+        "Ollama",
+        "Tus agentes",
+    ];
     let mut groups: Vec<(String, Vec<&Member>)> = Vec::new();
     for member in team {
         let group = member_group(&member.0.id);
@@ -587,7 +596,7 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
         t("analiza el repo y arma el plan, sin cambiar código"),
     );
     // Solo los instalados: si el elegido desaparece, pasa al primero que haya.
-    let available = crate::orchestrator::planners();
+    let available = crate::orchestrator::planners(&o.favorites);
     if !available.contains(&o.planner_model)
         && let Some(&first) = available.first()
     {
@@ -734,7 +743,7 @@ fn plan_blocker(o: &Orchestrate, team: &[Member]) -> Option<&'static str> {
         .any(|m| m.1.is_none() && !o.excluded.contains(&m.0.id))
     {
         Some(t("No hay ningún agente disponible en el equipo"))
-    } else if !crate::orchestrator::planners().contains(&o.planner_model) {
+    } else if !crate::orchestrator::planners(&o.favorites).contains(&o.planner_model) {
         Some(t("No hay ningún planificador instalado"))
     } else {
         None
@@ -2062,6 +2071,7 @@ mod tests {
             "copilot",
             "mi-agente",
             "codex",
+            "opencode-deepseek-deepseek-v4-pro",
         ]
         .map(member)
         .to_vec();
@@ -2069,13 +2079,20 @@ mod tests {
         let names: Vec<_> = groups.iter().map(|(g, _)| g.as_str()).collect();
         assert_eq!(
             names,
-            ["Claude Code", "Codex", "Otros", "Ollama", "Tus agentes"]
+            [
+                "Claude Code",
+                "Codex",
+                "OpenCode",
+                "Otros",
+                "Ollama",
+                "Tus agentes"
+            ]
         );
         let codex: Vec<_> = groups[1].1.iter().map(|m| m.0.id.as_str()).collect();
         assert_eq!(codex, ["codex", "codex-gpt-a"]);
         assert_eq!(member_label("codex", codex.len()), "Predeterminado");
         assert_eq!(member_label("codex", 1), "Codex");
-        let others: Vec<_> = groups[2].1.iter().map(|m| m.0.id.as_str()).collect();
+        let others: Vec<_> = groups[3].1.iter().map(|m| m.0.id.as_str()).collect();
         assert_eq!(others, ["gemini-cli", "copilot"]);
     }
 

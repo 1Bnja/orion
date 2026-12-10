@@ -66,12 +66,13 @@ automatic providers are skipped; the three Claude models, the profiles and the e
 
 Orion reads OpenCode's models with `opencode models` (one `provider/model` line each; Ollama models
 appear there when the `ollama` provider is configured) and, instead of the generic `opencode`
-executor, offers one per model: `opencode -m <provider/model> --prompt {prompt}`, with id
-`opencode-<model>`. The `-m` sets the model and wins over whichever one OpenCode has selected. In
-Settings → Agents each model can be turned off separately; turning off `opencode` turns off all of
-them. If `opencode models` fails or lists nothing, the generic executor remains.
+executor, offers one per **favorite** model: `opencode -m <provider/model> --prompt {prompt}`, with
+id `opencode-<model>`. The `-m` sets the model and wins over whichever one OpenCode has selected.
+OpenCode lists well over a hundred models, so favorites are picked in Settings → Agents (search and
+star them; saved as `favorite_models`). Turning off `opencode` turns off all of them. With no
+favorites, or if `opencode models` fails or lists nothing, the generic executor remains.
 
-The same models can **plan**: Orion runs `opencode run -m <model> --agent plan` (the `plan` agent is
+Favorite models can also **plan**: Orion runs `opencode run -m <model> --agent plan` (the `plan` agent is
 read-only) with the prompt on stdin, and reads the plan from the text as it does with Gemini or Qwen
 (it does not enforce the schema). An Ollama model without tool-calling may fail when reading the repo.
 

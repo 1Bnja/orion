@@ -1807,6 +1807,69 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "Modelos favoritos: el orquestador recibe solo estos",
+        [
+            "Favorite models: the orchestrator gets only these",
+            "Modelos favoritos: o orquestrador recebe só estes",
+            "Modèles favoris : l'orchestrateur ne reçoit que ceux-ci",
+            "Lieblingsmodelle: Der Orchestrator erhält nur diese",
+        ],
+    ),
+    (
+        "Busca entre {n} modelos",
+        [
+            "Search {n} models",
+            "Busque entre {n} modelos",
+            "Cherchez parmi {n} modèles",
+            "{n} Modelle durchsuchen",
+        ],
+    ),
+    (
+        "Sin favoritos, el orquestador usa el modelo que OpenCode tenga elegido.",
+        [
+            "With no favorites, the orchestrator uses the model OpenCode has selected.",
+            "Sem favoritos, o orquestrador usa o modelo que o OpenCode tiver escolhido.",
+            "Sans favoris, l'orchestrateur utilise le modèle sélectionné dans OpenCode.",
+            "Ohne Favoriten verwendet der Orchestrator das in OpenCode gewählte Modell.",
+        ],
+    ),
+    (
+        "Ningún modelo coincide.",
+        [
+            "No model matches.",
+            "Nenhum modelo corresponde.",
+            "Aucun modèle ne correspond.",
+            "Kein Modell passt.",
+        ],
+    ),
+    (
+        "Quitar de favoritos",
+        [
+            "Remove from favorites",
+            "Remover dos favoritos",
+            "Retirer des favoris",
+            "Aus den Favoriten entfernen",
+        ],
+    ),
+    (
+        "Marcar como favorito",
+        [
+            "Mark as favorite",
+            "Marcar como favorito",
+            "Ajouter aux favoris",
+            "Als Favorit markieren",
+        ],
+    ),
+    (
+        "{n} más: escribe algo más para acotar.",
+        [
+            "{n} more: type more to narrow it down.",
+            "Mais {n}: digite algo mais para filtrar.",
+            "{n} de plus : précisez la recherche.",
+            "{n} weitere: Gib mehr ein, um einzugrenzen.",
+        ],
+    ),
+    (
         "Modelos que recibe el orquestador",
         [
             "Models the orchestrator receives",
