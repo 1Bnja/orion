@@ -163,13 +163,19 @@ pub(super) fn build_planners(
     all
 }
 
-/// Los planificadores con su programa instalado, como índices en `all_planners()`.
-pub(crate) fn planners() -> Vec<usize> {
+/// Los planificadores con su programa instalado, como índices en `all_planners()`. De los modelos
+/// de OpenCode, solo los favoritos.
+pub(crate) fn planners(favorites: &[String]) -> Vec<usize> {
     use crate::agents::{Located, locate};
     let all = all_planners();
     (0..all.len())
+        .filter(|&i| offered(&all[i], favorites))
         .filter(|&i| matches!(locate(all[i].binary), Some(Located::Ready(_))))
         .collect()
+}
+
+pub(super) fn offered(planner: &PlannerCli, favorites: &[String]) -> bool {
+    planner.binary != "opencode" || planner.model.is_none() || favorites.contains(&planner.id)
 }
 
 /// Procedencia de la definición ganadora de un ejecutor.
@@ -222,7 +228,8 @@ pub(super) fn detected_opencode_models() -> Vec<crate::cli_models::CliModel> {
 /// `catalog_with_sources` con los modelos de Codex a la vista. Claude Code no entra como agente
 /// detectado: sus modelos ya están, y uno más «con el modelo por defecto» sobraría. Codex, con su
 /// lista de modelos, entra con uno por modelo en vez del genérico; sin lista, como `codex`.
-/// Igual con OpenCode, cuyos modelos (y los de Ollama que conoce) van fijados con `-m`.
+/// Con OpenCode entran solo sus modelos favoritos (OpenCode lista más de cien), fijados con `-m`;
+/// sin ninguno, como `opencode`.
 /// Apagar `codex` apaga también sus modelos; cada modelo se puede apagar por su id.
 pub(super) fn catalog_from(
     settings: &Settings,
@@ -247,6 +254,13 @@ pub(super) fn catalog_from(
             Some(old) => *old = (executor, source),
             None => all.push((executor, source)),
         };
+    let favorites: Vec<_> = (opencode.iter())
+        .filter(|m| {
+            let id = crate::cli_models::opencode_executor_id(m);
+            settings.favorite_models.contains(&id)
+        })
+        .cloned()
+        .collect();
     if settings.auto_executors {
         let off = |id: &str| settings.disabled_executors.iter().any(|d| d == id);
         for provider in PROVIDERS {
@@ -256,8 +270,8 @@ pub(super) fn catalog_from(
             }
             let per_model: Option<(_, fn(&_) -> Executor)> = match provider.command {
                 "codex" if !codex.is_empty() => Some((codex, crate::cli_models::codex_executor)),
-                "opencode" if !opencode.is_empty() => {
-                    Some((opencode, crate::cli_models::opencode_executor))
+                "opencode" if !favorites.is_empty() => {
+                    Some((&favorites[..], crate::cli_models::opencode_executor))
                 }
                 _ => None,
             };

@@ -8,15 +8,27 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-10
+
 ### Added
 
 - **Tabs come back when Orion reopens**, also after a crash: each terminal opens again in its
   folder, with its name and colour. A tab that had an agent asks whether to resume the
   conversation (Claude Code, which Orion now launches with its own session id) or start from
   scratch, and warns that the first message after resuming sends the whole conversation again.
+- **Favorite OpenCode models:** search and star them in Settings → Agents, and the orchestrator
+  can plan with them and assign them subtasks. They have their own «OpenCode» group in the team.
+
+### Changed
+
+- The orchestrator offers only your favorite OpenCode models instead of every model OpenCode
+  lists. With no favorites there is a single «OpenCode», with whatever model it has selected.
+- Less work per frame with agents running: their activity is now computed once.
 
 ### Fixed
 
+- On Windows, Orion now reads the models of an OpenCode installed with npm, which it never
+  listed.
 - Holding `Ctrl` (for example for `Ctrl+C`) with the mouse over a number in the terminal closed
   Orion.
 

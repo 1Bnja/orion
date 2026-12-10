@@ -72,6 +72,11 @@ pub(crate) fn config_text(settings: &Settings) -> String {
             .map(toml::Value::String)
             .collect(),
     );
+    let favorite_models = toml::Value::Array(
+        (settings.favorite_models.iter().cloned())
+            .map(toml::Value::String)
+            .collect(),
+    );
     let simple_executor = toml::Value::String(settings.simple_executor.clone());
     let complex_executor = toml::Value::String(settings.complex_executor.clone());
     let renderer = toml::Value::String(settings.renderer.clone());
@@ -183,6 +188,9 @@ auto_executors = {auto_executors}
 # Ids de los CLIs detectados que no quieres en el orquestador (Configuración → Agentes).
 # No afecta a tus [[agent]] ni [[executor]].
 disabled_executors = {disabled_executors}
+# Los modelos de OpenCode que recibe el orquestador (Configuración → Agentes), por id.
+# Vacío = OpenCode entra una sola vez, con el modelo que tenga elegido.
+favorite_models = {favorite_models}
 # Ejecutor que el orquestador preselecciona según la dificultad de cada subtarea
 # (Configuración → Agentes). Vacío = lo elige el planificador.
 simple_executor = {simple_executor}
@@ -328,6 +336,8 @@ pub(crate) struct Settings {
     pub(crate) auto_executors: bool,
     /// Ids de providers detectados que el usuario sacó del orquestador.
     pub(crate) disabled_executors: Vec<String>,
+    /// Ids de los modelos de OpenCode marcados como favoritos: los únicos que van al orquestador.
+    pub(crate) favorite_models: Vec<String>,
     /// Id del ejecutor preferido para las subtareas simples; vacío = el que elija el planificador.
     pub(crate) simple_executor: String,
     /// Lo mismo para las complejas.
@@ -616,6 +626,7 @@ impl Default for Settings {
             ui_scale: 1.0,
             auto_executors: true,
             disabled_executors: Vec::new(),
+            favorite_models: Vec::new(),
             simple_executor: "claude-haiku-5-5".into(),
             complex_executor: "claude-opus-5-5".into(),
             renderer: crate::renderer::GPUS[0].0.into(),
@@ -1210,6 +1221,7 @@ tokens = 800000
             worktree: true,
         }];
         s.disabled_executors = vec!["codex".into(), r#"raro "id" \x"#.into()];
+        s.favorite_models = vec!["opencode-deepseek-deepseek-v4-pro".into()];
         s.assistant = AssistantSettings {
             enabled: true,
             provider: crate::assistant::Protocol::OpenAi,

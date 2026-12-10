@@ -2,7 +2,7 @@
 //! Ollama y un formulario para sumar un agente sin editar config.toml a mano.
 
 use super::Orion;
-use super::chrome::{LOGO_SPACE, RADIUS, draw_logo, medium, toggle};
+use super::chrome::{LOGO_SPACE, RADIUS, draw_logo, medium, search_field, toggle};
 use super::orchestrate::{display_name, group_name, member_group};
 use super::settings::{disclosure, dropdown, group_heading, setting_row};
 use crate::agents::{Located, PROVIDERS, Provider, locate, slug};
@@ -30,6 +30,8 @@ pub(super) struct AgentsPanel {
     pub(super) test: Option<TestRun>,
     /// La lista de agentes que no están instalados, abierta.
     show_missing: bool,
+    /// Lo escrito en el buscador de modelos de OpenCode.
+    search: String,
 }
 
 /// Lo que se va a lanzar al probar un agente.
@@ -313,7 +315,8 @@ fn known_agents(ui: &mut egui::Ui, new: &mut Settings, panel: &mut AgentsPanel) 
     for (i, provider) in PROVIDERS.iter().enumerate() {
         let broken = broken.iter().find(|(j, _)| *j == i).map(|(_, path)| path);
         if installed.contains(&i) || broken.is_some() {
-            agent_card(ui, new, &catalog, provider, broken.map(|p| p.as_path()));
+            let broken = broken.map(|p| p.as_path());
+            agent_card(ui, new, &catalog, provider, broken, &mut panel.search);
         } else {
             missing.push(provider);
         }
@@ -343,13 +346,15 @@ fn known_agents(ui: &mut egui::Ui, new: &mut Settings, panel: &mut AgentsPanel) 
 }
 
 /// Una tarjeta por agente instalado: logo, nombre, de dónde es y si recibe tareas del orquestador.
-/// Debajo, sus modelos: los de Claude siempre están; los de Codex se prenden y apagan de a uno.
+/// Debajo, sus modelos: los de Claude siempre están; los de Codex se prenden y apagan de a uno;
+/// de OpenCode se marcan los favoritos.
 fn agent_card(
     ui: &mut egui::Ui,
     new: &mut Settings,
     catalog: &[(Executor, ExecutorSource)],
     provider: &Provider,
     broken: Option<&std::path::Path>,
+    search: &mut String,
 ) {
     let t = theme();
     let id = slug(provider.name);
@@ -412,15 +417,11 @@ fn agent_card(
                         "Codex todavía no guardó su lista de modelos: ábrelo una vez y vuelve. Mientras tanto, el orquestador usa el modelo de su config.toml.",
                     ),
                 ),
-                "opencode" if broken.is_none() => cli_models(
+                "opencode" if broken.is_none() => favorite_models(
                     ui,
                     new,
-                    &id,
                     &crate::cli_models::opencode_models(),
-                    crate::cli_models::opencode_executor_id,
-                    crate::i18n::t(
-                        "OpenCode no listó ningún modelo: configura un provider en él (`opencode providers`) y vuelve. Mientras tanto, el orquestador usa el modelo que tenga elegido.",
-                    ),
+                    search,
                 ),
                 _ => {}
             }
@@ -487,7 +488,7 @@ fn models_divider(ui: &mut egui::Ui) {
     ui.add_space(8.0);
 }
 
-/// Los modelos de un CLI (Codex, OpenCode) dentro de su tarjeta, cada uno con su interruptor.
+/// Los modelos de un CLI (Codex) dentro de su tarjeta, cada uno con su interruptor.
 /// Apagar el CLI entero (`cli_id`) los deja a todos fuera. `none` es lo que se dice sin modelos.
 fn cli_models(
     ui: &mut egui::Ui,
@@ -531,6 +532,137 @@ fn cli_models(
         if enabled && on != was {
             set_disabled(new, &id, !on);
         }
+    }
+}
+
+/// Cuántos resultados del buscador se dibujan: OpenCode lista más de cien modelos.
+const MATCHES: usize = 15;
+
+/// Las filas a mostrar: siempre los favoritos y, al buscar, hasta `MATCHES` de los demás que
+/// contengan todas las palabras. El número es cuántos coinciden y no caben.
+fn model_rows<'a>(
+    models: &'a [crate::cli_models::CliModel],
+    favorites: &[String],
+    search: &str,
+) -> (Vec<&'a crate::cli_models::CliModel>, usize) {
+    let words: Vec<String> = search.split_whitespace().map(str::to_lowercase).collect();
+    let (mut rows, rest): (Vec<_>, Vec<_>) = (models.iter())
+        .partition(|m| favorites.contains(&crate::cli_models::opencode_executor_id(m)));
+    if words.is_empty() {
+        return (rows, 0);
+    }
+    let found: Vec<_> = (rest.into_iter())
+        .filter(|m| {
+            let name = m.name.to_lowercase();
+            words.iter().all(|w| name.contains(w))
+        })
+        .collect();
+    let hidden = found.len().saturating_sub(MATCHES);
+    rows.extend(found.into_iter().take(MATCHES));
+    (rows, hidden)
+}
+
+/// El botón de favorito: una estrella llena o solo su contorno. Dibujada, porque las fuentes no
+/// traen ★ ni ☆.
+fn star(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+    let label = if on {
+        t("Quitar de favoritos")
+    } else {
+        t("Marcar como favorito")
+    };
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
+    let center = rect.center();
+    let points: Vec<egui::Pos2> = (0..10)
+        .map(|i| {
+            let angle = std::f32::consts::PI * (i as f32 / 5.0 - 0.5);
+            let radius = if i % 2 == 0 { 7.0 } else { 3.0 };
+            center + egui::vec2(angle.cos(), angle.sin()) * radius
+        })
+        .collect();
+    let lit = on || response.hovered() || response.has_focus();
+    let color = if lit { theme().fg } else { theme().muted() };
+    if on {
+        // La estrella no es convexa: se rellena en triángulos desde el centro.
+        for i in 0..10 {
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![center, points[i], points[(i + 1) % 10]],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+    }
+    ui.painter().add(egui::Shape::closed_line(
+        points,
+        egui::Stroke::new(1.0, color),
+    ));
+    response
+}
+
+/// Los modelos de OpenCode dentro de su tarjeta: se buscan y se marcan con una estrella.
+fn favorite_models(
+    ui: &mut egui::Ui,
+    new: &mut Settings,
+    models: &[crate::cli_models::CliModel],
+    search: &mut String,
+) {
+    models_divider(ui);
+    if models.is_empty() {
+        quiet(
+            ui,
+            t(
+                "OpenCode no listó ningún modelo: configura un provider en él (`opencode providers`) y vuelve. Mientras tanto, el orquestador usa el modelo que tenga elegido.",
+            ),
+        );
+        return;
+    }
+    quiet(ui, t("Modelos favoritos: el orquestador recibe solo estos"));
+    ui.add_space(4.0);
+    let hint = tf(
+        "Busca entre {n} modelos",
+        &[("n", &models.len().to_string())],
+    );
+    let width = ui.available_width();
+    search_field(ui, search, &hint, width);
+    ui.add_space(4.0);
+    let (rows, hidden) = model_rows(models, &new.favorite_models, search);
+    if rows.is_empty() {
+        quiet(
+            ui,
+            if search.trim().is_empty() {
+                t("Sin favoritos, el orquestador usa el modelo que OpenCode tenga elegido.")
+            } else {
+                t("Ningún modelo coincide.")
+            },
+        );
+    }
+    for model in rows {
+        let id = crate::cli_models::opencode_executor_id(model);
+        let on = new.favorite_models.contains(&id);
+        ui.horizontal(|ui| {
+            let tip = if on {
+                t("Quitar de favoritos")
+            } else {
+                t("Marcar como favorito")
+            };
+            if star(ui, on).on_hover_text(tip).clicked() {
+                if on {
+                    new.favorite_models.retain(|f| *f != id);
+                } else {
+                    new.favorite_models.push(id.clone());
+                }
+            }
+            ui.label(egui::RichText::new(&model.name).font(medium(12.5)));
+        });
+    }
+    if hidden > 0 {
+        quiet(
+            ui,
+            &tf(
+                "{n} más: escribe algo más para acotar.",
+                &[("n", &hidden.to_string())],
+            ),
+        );
     }
 }
 
@@ -831,6 +963,22 @@ fn own_entries(ui: &mut egui::Ui, new: &mut Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_adds_matches_below_the_favorites() {
+        let models = crate::cli_models::parse_opencode_models(
+            "a/one
+b/two
+b/three",
+        );
+        let favorites = vec!["opencode-a-one".to_string()];
+        let names = |search: &str| -> Vec<&str> {
+            let (rows, _) = model_rows(&models, &favorites, search);
+            rows.iter().map(|m| m.name.as_str()).collect()
+        };
+        assert_eq!(names(""), ["a/one"]);
+        assert_eq!(names("B tw"), ["a/one", "b/two"]);
+    }
     use crate::pty::SHELLS;
 
     fn custom() -> Form {

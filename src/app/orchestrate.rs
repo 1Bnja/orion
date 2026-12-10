@@ -255,6 +255,8 @@ pub(super) struct Orchestrate {
     plan: Vec<(Subtask, Run)>,
     /// Índice en `orchestrator::all_planners()`: quién arma el plan.
     planner_model: usize,
+    /// Copia de los favoritos de Configuración, al día en cada frame, para la ventana.
+    favorites: Vec<String>,
     /// El id del planificador que elegiste (None = ninguno todavía). Es lo que se guarda: si su
     /// CLI falta por un tiempo, `planner_model` pasa a otro sin olvidar tu elección.
     chosen: Option<String>,
@@ -307,6 +309,7 @@ impl Default for Orchestrate {
             planner: Planner::default(),
             plan: Vec::new(),
             planner_model: 0,
+            favorites: Vec::new(),
             chosen: None,
             excluded: HashSet::new(),
             expanded: None,
@@ -570,7 +573,9 @@ impl Orchestrators {
     /// Un orquestador nuevo de `dir`, con lo que elegiste ahí la última vez.
     fn new_for(&self, dir: PathBuf) -> Orchestrate {
         let prefs = self.prefs_of(&dir).cloned().unwrap_or_default();
-        let available = crate::orchestrator::planners();
+        // El guardado cuenta aunque sea un modelo de OpenCode: la ventana lo cambia si ya no es favorito.
+        let saved: Vec<String> = prefs.planner.clone().into_iter().collect();
+        let available = crate::orchestrator::planners(&saved);
         Orchestrate {
             dir,
             planner_model: planner_index(prefs.planner.as_deref(), &available),
@@ -994,6 +999,9 @@ impl Orion {
         let open = self.orchestrate.open;
         if !overlay::visible(ctx, "orquestador", open) {
             return None;
+        }
+        for o in &mut self.orchestrate.list {
+            o.favorites.clone_from(&self.settings.favorite_models);
         }
         let tabs = self.orchestrate.tabs();
         let catalog = crate::orchestrator::catalog(&self.settings);

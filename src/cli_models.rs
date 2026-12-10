@@ -5,6 +5,7 @@
 //! OpenCode lista los suyos (incluidos los de Ollama) con `opencode models`: una línea
 //! `provider/modelo` por modelo.
 
+use crate::agents::{Located, locate};
 use crate::config::Executor;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -120,25 +121,48 @@ pub(crate) fn codex_executor(model: &CliModel) -> Executor {
     }
 }
 
-/// Los modelos que conoce OpenCode (`opencode models`), con la caché de 30 s de Codex. Si falla
-/// (no está instalado, o sale con error), vacío, y el fallo también se cachea.
+/// Los modelos que conoce OpenCode (`opencode models`). Si falla (no está instalado, o sale con
+/// error), vacío, y el fallo también se cachea.
+/// `opencode models` tarda cerca de 2 s y la ventana lo pregunta en cada frame: como `locate`,
+/// solo la primera vez espera; después contesta con lo último y, pasados 30 s, renueva en un hilo.
+/// ponytail: esa primera vez frena la ventana; precargarla al abrir Orion si molesta.
 pub(crate) fn opencode_models() -> Vec<CliModel> {
     static CACHE: Mutex<Option<(Instant, Vec<CliModel>)>> = Mutex::new(None);
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    match &*cache {
-        Some((at, models)) if at.elapsed() < Duration::from_secs(30) => models.clone(),
-        _ => {
-            let models = crate::process::quiet("opencode")
-                .arg("models")
-                .output()
-                .ok()
-                .filter(|out| out.status.success())
-                .map(|out| parse_opencode_models(&String::from_utf8_lossy(&out.stdout)))
-                .unwrap_or_default();
+    let lock = || CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock();
+    match &mut *cache {
+        Some((at, models)) => {
+            if at.elapsed() >= Duration::from_secs(30) {
+                // Se marca antes de lanzar el hilo: así no sale uno por frame.
+                *at = Instant::now();
+                std::thread::spawn(move || {
+                    let found = list_opencode_models();
+                    *lock() = Some((Instant::now(), found));
+                });
+            }
+            models.clone()
+        }
+        None => {
+            let models = list_opencode_models();
             *cache = Some((Instant::now(), models.clone()));
             models
         }
     }
+}
+
+fn list_opencode_models() -> Vec<CliModel> {
+    // Con su ruta: en Windows npm lo instala como `opencode.cmd`, y `Command` por nombre solo
+    // encuentra `.exe`.
+    let Some(Located::Ready(path)) = locate("opencode") else {
+        return Vec::new();
+    };
+    crate::process::quiet(&path.to_string_lossy())
+        .arg("models")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| parse_opencode_models(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default()
 }
 
 /// Una línea `provider/modelo` por modelo. Se ignoran las vacías y las que no son de esa forma
