@@ -2,8 +2,8 @@
 //!
 //! Codex guarda la lista que le da su servidor en `~/.codex/models_cache.json` (o en `$CODEX_HOME`):
 //! la lee de ahí, sin red ni sesión. Los que su servidor marca como ocultos no se ofrecen.
-//! OpenCode lista los suyos (incluidos los de Ollama) con `opencode models`: una línea
-//! `provider/modelo` por modelo.
+//! OpenCode lista los suyos (incluidos los de Ollama) con `opencode models --verbose`: una línea
+//! `provider/modelo` por modelo, seguida de un JSON con su nombre para mostrar.
 
 use crate::agents::{Located, locate};
 use crate::config::Executor;
@@ -157,7 +157,7 @@ fn list_opencode_models() -> Vec<CliModel> {
         return Vec::new();
     };
     crate::process::quiet(&path.to_string_lossy())
-        .arg("models")
+        .args(["models", "--verbose"])
         .output()
         .ok()
         .filter(|out| out.status.success())
@@ -165,23 +165,56 @@ fn list_opencode_models() -> Vec<CliModel> {
         .unwrap_or_default()
 }
 
-/// Una línea `provider/modelo` por modelo. Se ignoran las vacías y las que no son de esa forma
-/// o llevan algo que una shell interpretaría; sin repetidos. El modelo puede llevar más `/`
-/// (`openrouter/anthropic/claude`).
+/// Una línea `provider/modelo` por modelo, que puede ir seguida (con `--verbose`) de un JSON
+/// indentado con su `name` («DeepSeek V4.1 Flash 1017»); sin JSON, el nombre es el slug.
+/// Se ignoran las vacías y las que no son de esa forma o llevan algo que una shell interpretaría;
+/// sin repetidos. El modelo puede llevar más `/` (`openrouter/anthropic/claude`).
 pub(crate) fn parse_opencode_models(stdout: &str) -> Vec<CliModel> {
     let mut models: Vec<CliModel> = Vec::new();
-    for line in stdout.lines().map(str::trim) {
+    // El modelo al que pertenecen las líneas de JSON que siguen, y esas líneas.
+    let mut current: Option<CliModel> = None;
+    let mut json = String::new();
+    let mut flush = |current: &mut Option<CliModel>, json: &mut String| {
+        if let Some(mut model) = current.take() {
+            let name = serde_json::from_str::<serde_json::Value>(json)
+                .ok()
+                .and_then(|v| v["name"].as_str().map(str::trim).map(String::from))
+                .filter(|n| !n.is_empty());
+            if let Some(name) = name {
+                model.name = name;
+            }
+            if !models.iter().any(|m| m.slug == model.slug) {
+                models.push(model);
+            }
+        }
+        json.clear();
+    };
+    // Dentro del JSON: de una línea que empieza con `{` hasta la `}` sin indentar que lo cierra.
+    let mut in_json = false;
+    for raw in stdout.lines() {
+        if in_json || raw.starts_with('{') {
+            in_json = raw != "}";
+            json.push_str(raw);
+            json.push('\n');
+            continue;
+        }
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        flush(&mut current, &mut json);
         let valid = line
             .split_once('/')
             .is_some_and(|(provider, model)| !provider.is_empty() && !model.is_empty());
-        if valid && safe_model(line) && !models.iter().any(|m| m.slug == line) {
-            models.push(CliModel {
+        if valid && safe_model(line) {
+            current = Some(CliModel {
                 slug: line.into(),
                 name: line.into(),
                 about: String::new(),
             });
         }
     }
+    flush(&mut current, &mut json);
     models
 }
 
@@ -285,6 +318,38 @@ foo/bar/baz
             ["opencode/big-pickle", "ollama/qwen3:8b", "foo/bar/baz"]
         );
         assert!(parse_opencode_models("").is_empty());
+    }
+
+    #[test]
+    fn verbose_opencode_output_gives_the_display_name() {
+        let out = r#"deepseek/deepseek-flash
+{
+  "id": "deepseek-flash",
+  "name": "DeepSeek V4.1 Flash 1017",
+  "limit": {
+    "context": 1048576
+  }
+}
+ollama/qwen3:8b
+{
+  "id": "qwen3:8b"
+}
+x;rm/y
+{
+  "name": "Malo"
+}
+"#;
+        let models = parse_opencode_models(out);
+        let pairs: Vec<_> = (models.iter())
+            .map(|m| (m.slug.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("deepseek/deepseek-flash", "DeepSeek V4.1 Flash 1017"),
+                ("ollama/qwen3:8b", "ollama/qwen3:8b"),
+            ]
+        );
     }
 
     #[test]
