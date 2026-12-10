@@ -8,6 +8,11 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **OpenCode models show the name OpenCode gives them** («DeepSeek V4.1 Flash 1017»), next to the
+  id that goes in `-m` (`deepseek/deepseek-flash`), and the favorites search finds them by either.
+
 ## [1.3.0] - 2026-12-10
 
 ### Added

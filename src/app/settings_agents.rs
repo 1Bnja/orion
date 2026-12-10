@@ -553,7 +553,8 @@ fn model_rows<'a>(
     }
     let found: Vec<_> = (rest.into_iter())
         .filter(|m| {
-            let name = m.name.to_lowercase();
+            // Por el nombre que muestra OpenCode y por el slug que va en `-m`.
+            let name = format!("{} {}", m.name, m.slug).to_lowercase();
             words.iter().all(|w| name.contains(w))
         })
         .collect();
@@ -653,6 +654,9 @@ fn favorite_models(
                 }
             }
             ui.label(egui::RichText::new(&model.name).font(medium(12.5)));
+            if model.name != model.slug {
+                ui.label(egui::RichText::new(&model.slug).color(theme().muted()));
+            }
         });
     }
     if hidden > 0 {
