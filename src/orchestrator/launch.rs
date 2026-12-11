@@ -1,5 +1,6 @@
 //! Poner en marcha una subtarea y comprobar lo que dejó: su worktree (con las ramas de sus
-//! dependencias), el comando que se escribe en la pestaña y la comprobación del proyecto.
+//! dependencias), la tarea que le deja en `.orion/task.md`, el comando que se escribe en la
+//! pestaña y la comprobación del proyecto.
 
 use super::*;
 
@@ -79,7 +80,7 @@ pub(crate) fn prepare_worktree(
 }
 
 /// Lo que se le dice primero al agente cuya fusión quedó a medias: qué chocó, cómo cerrarla y qué
-/// ramas le faltan. Sin comillas invertidas: el prompt viaja entre comillas por la shell.
+/// ramas le faltan.
 pub(crate) fn conflict_note(conflict: &Conflict) -> String {
     let mut note = format!(
         "Tu worktree arranca con una fusión a medias: al juntar la rama {} hubo conflictos en {}. \
@@ -94,7 +95,7 @@ pub(crate) fn conflict_note(conflict: &Conflict) -> String {
             conflict.rest.join(", ")
         );
     }
-    note + " Recién entonces sigue con la tarea:"
+    note + " Recién entonces sigue con la tarea."
 }
 
 /// Cuánto puede tardar una comprobación: más que eso, se da por colgada y se corta.
@@ -230,34 +231,124 @@ pub(super) fn program(p: &PlannerCli) -> Result<Command, String> {
     }
 }
 
-/// Lo que se escribe en la pestaña del subagente: la plantilla de su ejecutor con el prompt puesto,
-/// que empieza por leer el mapa del proyecto (`map`, de `project_map`) si el repo tiene uno, y
-/// sigue con la línea de archivos de la subtarea (`start_here`) si la tiene.
-/// El prompt va en una línea (un salto de línea en la shell sería un Enter), sin comillas dobles
-/// (cmd no las admite dentro de un argumento, y Windows PowerShell las pierde al pasarlas) y sin `!` ni `%`
-/// (los shims .bat/.cmd pasan por cmd, que los expande). Sin `{prompt}` en la plantilla, va al final.
+/// Dónde deja Orion la tarea de cada subtarea, relativo a su worktree. Va en un archivo y no en
+/// la línea de comandos: conserva sus saltos de línea y sus comillas, no hay que quitarle `!` ni
+/// `%`, no lo corta el límite de los shims .cmd (cerca de 8000 caracteres) y el agente puede
+/// volver a leerlo cuando se pierde.
+pub(crate) const TASK_FILE: &str = ".orion/task.md";
+
+/// Lo que se escribe en la pestaña del agente de una subtarea: siempre lo mismo, la tarea está en
+/// `TASK_FILE`.
+pub(crate) const TASK_PROMPT: &str =
+    "Tu tarea está en .orion/task.md: léelo entero antes de empezar y haz lo que pide.";
+
+/// El límite de cada subtarea, al pie de su tarea.
+pub(crate) const SCOPE: &str = "Haz solo lo que pide esta tarea, sin cambios de más: si el plan tiene otras \
+                     partes, las hacen otros agentes.";
+
+/// El texto de `TASK_FILE`: una sección por parte, y solo las que tienen algo. Primero lo que hay
+/// que hacer antes que nada (cerrar la fusión que chocó, leer el mapa `map`), después la tarea,
+/// sus archivos (`start_here`), lo que dejaron sus dependencias (`deps`, de `dependency_notes`),
+/// cómo verificarla (`check`, de `.orion/check`) y lo común del proyecto (`common`, de
+/// `.orion/instructions.md`).
+pub(crate) fn task_text(
+    s: &Subtask,
+    map: Option<&str>,
+    conflict: Option<&Conflict>,
+    deps: &str,
+    check: Option<&str>,
+    common: Option<&str>,
+) -> String {
+    let first: Vec<String> = (conflict.map(conflict_note).into_iter())
+        .chain(map.map(read_map_first))
+        .collect();
+    let verify = check.map_or_else(String::new, |c| {
+        format!(
+            "Antes del commit corre esto en la raíz del worktree y arregla lo que falle:\n\n\
+             ```\n{c}\n```\n\nOrion lo vuelve a correr cuando terminas: si falla, tu trabajo no \
+             se aprueba."
+        )
+    });
+    let sections = [
+        ("Antes de empezar", first.join("\n\n")),
+        // Sin esto, un agente "completa" la tarea tocando lo que el plan le dio a otra subtarea.
+        ("Tarea", format!("{}\n\n{SCOPE}", s.prompt.trim())),
+        ("Archivos", s.start_here.trim().to_string()),
+        ("Lo que ya está hecho", deps.trim().to_string()),
+        ("Cómo verificar", verify),
+        ("Al terminar", COMMIT_REQUEST.to_string()),
+        (
+            "Del proyecto",
+            common.unwrap_or_default().trim().to_string(),
+        ),
+    ];
+    let mut text = format!("# {}\n", s.title.trim());
+    for (title, body) in sections.iter().filter(|(_, body)| !body.is_empty()) {
+        text += &format!("\n## {title}\n\n{body}\n");
+    }
+    text
+}
+
+/// Lo que dejaron las dependencias de una subtarea, para que su agente sepa qué código nuevo trae
+/// su worktree sin leer diffs a ciegas: por cada una (título, rama, commit del que partió), el
+/// asunto de sus commits y cómo ver el detalle.
+pub(crate) fn dependency_notes(repo: &Path, deps: &[(String, String, String)]) -> String {
+    let mut text = String::new();
+    for (title, branch, base) in deps {
+        let range = format!("{base}..{branch}");
+        let log = git(repo, &["log", "--format=- %s", &range]).unwrap_or_default();
+        text += &format!(
+            "Tu worktree trae el trabajo de «{title}» (rama {branch}). Sus commits:\n\n{log}\n\n\
+             El detalle: git log -p {range}\n\n"
+        );
+    }
+    text
+}
+
+/// Escribe `text` en el `TASK_FILE` de `worktree`. La carpeta `.orion` del worktree lleva un
+/// `.gitignore` con `*` (como `setup.log`): la tarea no ensucia el `git status` ni entra en un
+/// commit, y el worktree se puede borrar.
+/// ponytail: si el repo ya sigue su propio `.orion/.gitignore`, no se toca, y task.md podría verse
+/// como archivo nuevo.
+pub(crate) fn write_task(worktree: &Path, text: &str) -> Result<(), String> {
+    let file = worktree.join(TASK_FILE);
+    let dir = file.parent().unwrap_or(worktree);
+    let failed = |e: std::io::Error| {
+        tf(
+            "no pude crear {ruta}: {e}",
+            &[("ruta", &file.display().to_string()), ("e", &e.to_string())],
+        )
+    };
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    let ignore = dir.join(".gitignore");
+    if !ignore.exists() {
+        std::fs::write(&ignore, "*\n").map_err(failed)?;
+    }
+    std::fs::write(&file, text).map_err(failed)
+}
+
+/// Lo que se escribe en la pestaña de un agente: la plantilla del ejecutor `executor` con `prompt`
+/// puesto. El prompt va en una línea (un salto de línea en la shell sería un Enter), sin comillas
+/// dobles (cmd no las admite dentro de un argumento, y Windows PowerShell las pierde al pasarlas) y
+/// sin `!` ni `%` (los shims .bat/.cmd pasan por cmd, que los expande). Sin `{prompt}` en la
+/// plantilla, va al final. Fuera del catálogo, `executor` es un modelo de Claude.
 pub(crate) fn agent_command(
     shell: &crate::pty::ShellKind,
-    subtask: &Subtask,
+    executor: &str,
     catalog: &[Executor],
-    map: Option<&str>,
+    prompt: &str,
 ) -> String {
-    let intro = map.map(read_map_first).unwrap_or_default();
-    // `split_whitespace` se lleva los espacios que sobren si falta alguna parte.
-    let full = format!("{intro} {} {}", subtask.start_here, subtask.prompt);
-    let prompt: String = full
+    let prompt: String = prompt
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .replace('"', "'")
         .replace(['!', '%'], "");
     let quoted = shell.quote_path(&prompt);
-    let template = (catalog.iter())
-        .find(|e| e.id == subtask.executor)
-        .map_or_else(
-            || format!("claude --model {} {{prompt}}", subtask.executor),
-            |e| e.command.clone(),
-        );
+    let template = (catalog.iter()).find(|e| e.id == executor).map_or_else(
+        || format!("claude --model {executor} {{prompt}}"),
+        |e| e.command.clone(),
+    );
     if template.contains("{prompt}") {
         template.replace("{prompt}", &quoted)
     } else {

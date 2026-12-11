@@ -115,8 +115,13 @@ Codex, Qwen Code, Antigravity or OpenCode (with at least one model listed by `op
 ### Shared instructions
 
 Rules that apply to every subtask ("run the tests", "commit on your branch") go once in
-`.orion/instructions.md` at the repository root. Orion appends that text to each subtask's prompt.
+`.orion/instructions.md` at the repository root. Orion appends that text to each subtask's task.
 Commit the file to share those rules with your team.
+
+Each agent gets its task in `.orion/task.md` inside its worktree, and its tab only asks it to read
+that file. The file keeps the task's line breaks and quotes, and has no length limit. It also tells
+the agent which files to start from, what its dependencies already did, and the `.orion/check`
+command to run before committing. Git ignores it, so it never ends up in a commit.
 
 ### Test and check commands
 
