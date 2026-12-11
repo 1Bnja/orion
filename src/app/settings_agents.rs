@@ -9,7 +9,7 @@ use crate::agents::{Located, PROVIDERS, Provider, locate, slug};
 use crate::colors::theme;
 use crate::config::{Agent, Executor, Settings};
 use crate::i18n::{t, tf};
-use crate::orchestrator::{ExecutorSource, Subtask, agent_command, catalog_with_sources};
+use crate::orchestrator::{ExecutorSource, agent_command, catalog_with_sources};
 use crate::pty::ShellKind;
 use eframe::egui;
 use std::time::{Duration, Instant};
@@ -184,19 +184,12 @@ fn test_command(shell: &ShellKind, run: &TestRun) -> String {
             .command
             .replace("{prompt}", &shell.quote_path(TEST_PROMPT));
     }
-    let subtask = Subtask {
-        title: String::new(),
-        prompt: TEST_PROMPT.into(),
-        executor: "prueba".into(),
-        after: Vec::new(),
-        ..Subtask::default()
-    };
     let executor = Executor {
         id: "prueba".into(),
         use_for: String::new(),
         command: run.command.clone(),
     };
-    agent_command(shell, &subtask, &[executor], None)
+    agent_command(shell, "prueba", &[executor], TEST_PROMPT)
 }
 
 impl Orion {
