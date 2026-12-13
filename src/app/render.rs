@@ -1196,6 +1196,10 @@ pub(crate) mod grid_build;
 #[allow(dead_code)]
 pub(crate) mod grid_frame;
 
+// La grilla dibujada en la GPU. Todavía no se conecta a `Session::draw`: ver su encabezado.
+#[allow(dead_code)]
+pub(crate) mod gpu;
+
 #[cfg(test)]
 mod frame_cost;
 
