@@ -55,14 +55,8 @@ pub(super) struct Session {
     pub(super) context_block: Option<usize>,
     /// Bloque marcado al navegar con Ctrl+↑/↓ (se resalta y Ctrl+C copia su salida).
     pub(super) marked_block: Option<usize>,
-    /// Las filas ya armadas del último frame, para no rehacer las que no cambiaron.
-    pub(super) painted_rows: super::render::PaintedRows,
-    /// Con qué estilo se armaron (`render::paint_style`): si cambia, se tiran.
-    pub(super) paint_style: u64,
-    /// Cuán lleno estaba el atlas de glifos de egui: si baja, se vació y lo guardado no sirve.
-    pub(super) atlas_fill: f32,
-    /// Anchos de glifos no ASCII ya medidos.
-    pub(super) glyph_widths: super::render::GlyphWidths,
+    /// Lo que el dibujo con egui guarda entre frames (las filas ya armadas).
+    pub(super) egui_grid: super::render::EguiGrid,
     /// Título que pone la shell (OSC 0). La integración pone el nombre de la carpeta actual.
     title: Rc<RefCell<Option<String>>>,
     /// Aviso pendiente ("Salida copiada"); la app lo toma y lo muestra.
@@ -296,10 +290,7 @@ impl Session {
             blocks: Blocks::default(),
             context_block: None,
             marked_block: None,
-            painted_rows: Default::default(),
-            paint_style: 0,
-            atlas_fill: 0.0,
-            glyph_widths: Default::default(),
+            egui_grid: Default::default(),
             title,
             toast: None,
             kind,
