@@ -181,7 +181,7 @@ fn global_key<T>(term: &Term<T>, style_key: u64, palette: &Palette) -> u64 {
     style_key.hash(&mut h);
     let grid = term.grid();
     (grid.columns(), grid.screen_lines(), grid.display_offset()).hash(&mut h);
-    palette.hash(&mut h);
+    palette.hash_colors(&mut h);
     h.finish()
 }
 

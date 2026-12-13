@@ -490,13 +490,15 @@ fn readable_against(fg: Color32, bg: Color32, text: Color32, background: Color32
 /// redefinió por OSC 4/10/11) y el texto, el fondo y la selección del tema, leídos una sola vez.
 /// `theme()` toma un candado en cada llamada, y resolver celda por celda una pantalla de 20 000
 /// celdas lo tomaba tres veces por celda.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Palette {
     /// Por índice, como `Colors`: 0-255 de la paleta, después los con nombre (`NamedColor`).
     colors: [Color32; COUNT],
     pub(crate) fg: Color32,
     pub(crate) bg: Color32,
     pub(crate) selection: Color32,
+    /// El último `readable` (texto, fondo → texto): el contraste son seis potencias por color, y
+    /// en una TUI que pinta fondos las celdas vecinas casi siempre repiten el mismo par.
+    last_readable: std::cell::Cell<Option<(Color32, Color32, Color32)>>,
 }
 
 impl Palette {
@@ -510,7 +512,14 @@ impl Palette {
             fg: theme.fg,
             bg: theme.bg,
             selection: theme.selection,
+            last_readable: Default::default(),
         }
+    }
+
+    /// Todo lo que decide cómo se resuelve una celda (para saber si cambió entre frames).
+    pub(crate) fn hash_colors<H: std::hash::Hasher>(&self, state: &mut H) {
+        use std::hash::Hash;
+        (self.colors, self.fg, self.bg, self.selection).hash(state);
     }
 
     /// Como `resolve`, sin volver a mirar el tema.
@@ -523,7 +532,14 @@ impl Palette {
     }
 
     pub(crate) fn readable(&self, fg: Color32, bg: Color32) -> Color32 {
-        readable_against(fg, bg, self.fg, self.bg)
+        if let Some((last_fg, last_bg, readable)) = self.last_readable.get()
+            && (last_fg, last_bg) == (fg, bg)
+        {
+            return readable;
+        }
+        let readable = readable_against(fg, bg, self.fg, self.bg);
+        self.last_readable.set(Some((fg, bg, readable)));
+        readable
     }
 
     /// Colores finales (texto, fondo) de una celda, ya aplicados dim, inverso y oculto.
@@ -603,7 +619,13 @@ mod tests {
         }
         let spec = Color::Spec(Rgb { r: 1, g: 2, b: 3 });
         assert_eq!(palette.resolve(spec), resolve(spec, colors));
-        for (fg, bg) in [(PALETTE[1], BG), (PALETTE[7], PALETTE[7]), (BG, PALETTE[4])] {
+        // Dos vueltas, con pares repetidos y alternados: el resultado guardado es el mismo.
+        let pairs = [
+            (PALETTE[1], BG),
+            (PALETTE[7], PALETTE[7]),
+            (PALETTE[7], PALETTE[7]),
+        ];
+        for (fg, bg) in pairs.into_iter().chain([(BG, PALETTE[4])]).cycle().take(8) {
             assert_eq!(palette.readable(fg, bg), readable(fg, bg));
         }
     }
