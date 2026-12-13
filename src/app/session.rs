@@ -57,6 +57,8 @@ pub(super) struct Session {
     pub(super) marked_block: Option<usize>,
     /// Lo que el dibujo con egui guarda entre frames (las filas ya armadas).
     pub(super) egui_grid: super::render::EguiGrid,
+    /// Las filas de la foto anterior de la grilla, para reusar las que no cambiaron.
+    pub(super) grid_cache: super::render::grid_build::GridCache,
     /// Título que pone la shell (OSC 0). La integración pone el nombre de la carpeta actual.
     title: Rc<RefCell<Option<String>>>,
     /// Aviso pendiente ("Salida copiada"); la app lo toma y lo muestra.
@@ -291,6 +293,7 @@ impl Session {
             context_block: None,
             marked_block: None,
             egui_grid: Default::default(),
+            grid_cache: Default::default(),
             title,
             toast: None,
             kind,

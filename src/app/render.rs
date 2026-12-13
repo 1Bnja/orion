@@ -41,7 +41,7 @@ use eframe::egui::text::ByteIndex;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::text::LayoutSection;
 use eframe::egui::text::TextFormat;
-use grid_build::{Geometry, build_frame};
+use grid_build::{Damage, Geometry, build_frame};
 use grid_frame::{CellStyle, CellView, GridFrame};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -956,7 +956,8 @@ impl Session {
                     tops: &tops,
                     hidden: &hidden,
                 };
-                let frame = build_frame(&self.term, geometry);
+                let damage = Damage::take(&mut self.term);
+                let frame = build_frame(&self.term, geometry, &damage, &mut self.grid_cache);
                 paint_grid_egui(&painter, &frame, &mut self.egui_grid);
                 if let Some((row, cols)) = underline {
                     let x = |c: usize| rect.min.x + c as f32 * cell.x;
