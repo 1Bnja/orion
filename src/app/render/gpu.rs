@@ -38,6 +38,8 @@ mod row;
 #[cfg(test)]
 mod compare;
 #[cfg(test)]
+mod cost;
+#[cfg(test)]
 mod headless;
 
 use super::grid_frame::GridFrame;
