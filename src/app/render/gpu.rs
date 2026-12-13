@@ -35,6 +35,11 @@ mod pane;
 mod pipeline;
 mod row;
 
+#[cfg(test)]
+mod compare;
+#[cfg(test)]
+mod headless;
+
 use super::grid_frame::GridFrame;
 use eframe::egui;
 use eframe::egui::epaint::text::TextOptions;
