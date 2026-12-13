@@ -5,7 +5,10 @@
 //! el frame en sus etapas de CPU:
 //!
 //! - **parser**: los bytes de la shell entrando al `Term` (`vte`).
-//! - **armar**: `draw` recorre la grilla, calcula el hash de cada fila y arma las formas de egui.
+//! - **armar**: todo `draw`: la foto de la grilla y las formas de egui.
+//! - **foto**: la parte de "armar" que saca del `Term` la foto de la grilla (`grid_build`):
+//!   recorrer las filas que cambiaron, resolver sus colores y calcular su clave. Es lo que el
+//!   renderer de GPU también necesita; el resto de "armar" es propio del camino de egui.
 //! - **teselar**: egui convierte todas las formas en triángulos. Pasa en *cada* frame, cambie o
 //!   no la pantalla, y es lo que un renderer por instancias en la GPU se ahorra.
 //! - **subida**: los bytes de vértices e índices que `egui_wgpu` copia a la GPU por frame.
@@ -145,6 +148,7 @@ fn full_screen(rng: &mut Lcg, cols: usize, rows: usize) -> Vec<u8> {
 struct Frame {
     parse: Duration,
     build: Duration,
+    grid: Duration,
     tessellate: Duration,
     upload_bytes: usize,
 }
@@ -204,6 +208,7 @@ fn run(screen: &Screen, scenario: Scenario) -> (Vec<Frame>, (u16, u16)) {
             session.draw(ui, &settings, false, true);
         });
         let build = t.elapsed();
+        let grid = session.grid_cache.last_build;
 
         let t = Instant::now();
         let primitives = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
@@ -223,6 +228,7 @@ fn run(screen: &Screen, scenario: Scenario) -> (Vec<Frame>, (u16, u16)) {
         Frame {
             parse,
             build,
+            grid,
             tessellate,
             upload_bytes,
         }
@@ -251,6 +257,7 @@ fn report(screen: &Screen, scenario: Scenario, frames: &[Frame], grid: (u16, u16
     };
     let parse = sorted(|f| f.parse);
     let build = sorted(|f| f.build);
+    let photo = sorted(|f| f.grid);
     let tess = sorted(|f| f.tessellate);
     let cpu = sorted(Frame::cpu);
     let upload = frames.iter().map(|f| f.upload_bytes).sum::<usize>() / frames.len();
@@ -261,6 +268,7 @@ fn report(screen: &Screen, scenario: Scenario, frames: &[Frame], grid: (u16, u16
          \x20 etapa       p50 ms   p95 ms   máx ms\n\
          \x20 parser     {:>7}  {:>7}  {:>7}\n\
          \x20 armar      {:>7}  {:>7}  {:>7}\n\
+         \x20  └ foto    {:>7}  {:>7}  {:>7}\n\
          \x20 teselar    {:>7}  {:>7}  {:>7}\n\
          \x20 total CPU  {:>7}  {:>7}  {:>7}\n\
          \x20 subida a la GPU por frame: {:.0} KB ({:.1} MB/s a 144 Hz)\n\
@@ -276,6 +284,9 @@ fn report(screen: &Screen, scenario: Scenario, frames: &[Frame], grid: (u16, u16
         ms(percentile(&build, 50)),
         ms(percentile(&build, 95)),
         ms(*build.last().unwrap()),
+        ms(percentile(&photo, 50)),
+        ms(percentile(&photo, 95)),
+        ms(*photo.last().unwrap()),
         ms(percentile(&tess, 50)),
         ms(percentile(&tess, 95)),
         ms(*tess.last().unwrap()),
