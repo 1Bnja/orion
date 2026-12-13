@@ -3,6 +3,13 @@
 //!
 //! En Windows, OpenGL frenaba el arrastre de la ventana: medido en un monitor de 144 Hz, la
 //! ventana se movía 49 veces por segundo; con wgpu, 144.
+//!
+//! En macOS, Automático usa Metal también con el material translúcido: OpenGL está deprecado ahí,
+//! y el renderer de la grilla en la GPU (`app::render::gpu`) solo existe sobre wgpu. Con Metal la
+//! ventana transparente funciona sin nada extra: egui-wgpu pide un `CompositeAlphaMode` con
+//! transparencia (Metal ofrece `PostMultiplied`), wgpu-hal deja la `CAMetalLayer` con
+//! `isOpaque = NO`, y Core Animation compone su contenido como alfa premultiplicado, que es justo
+//! lo que pinta egui (y `clear_color` en cero deja ver el `NSVisualEffectView` de `backdrop`).
 
 use crate::backdrop::Backdrop;
 use eframe::egui_wgpu::wgpu;
@@ -80,14 +87,11 @@ pub(crate) fn find_gpu(name: &str) -> Option<Gpu> {
     alias.or_else(|| GPUS.iter().find(|g| fold(g.0) == wanted).map(|g| g.1))
 }
 
-/// En qué orden probar los motores. Automático: el nativo primero. En macOS, con un material
-/// transparente se empieza por OpenGL: es el que se sabe que lo muestra bien detrás del texto
-/// (con Metal no está probado). Siempre termina en OpenGL, que funciona en casi cualquier equipo.
-pub(crate) fn attempts(choice: Gpu, backdrop: Backdrop) -> Vec<Gpu> {
+/// En qué orden probar los motores. Automático: el nativo primero, también en macOS con un
+/// material transparente (Metal lo muestra detrás del texto igual que OpenGL; ver el encabezado).
+/// Siempre termina en OpenGL, que funciona en casi cualquier equipo.
+pub(crate) fn attempts(choice: Gpu) -> Vec<Gpu> {
     let mut order = match choice {
-        Gpu::Auto if cfg!(target_os = "macos") && backdrop != Backdrop::None => {
-            vec![Gpu::OpenGl, Gpu::Metal]
-        }
         Gpu::Auto if cfg!(target_os = "macos") => vec![Gpu::Metal],
         Gpu::Auto => vec![Gpu::DirectX12, Gpu::Vulkan],
         chosen => vec![chosen],
@@ -96,15 +100,7 @@ pub(crate) fn attempts(choice: Gpu, backdrop: Backdrop) -> Vec<Gpu> {
         order.push(Gpu::OpenGl);
     }
     order.retain(|g| g.available());
-    // Sin duplicados en cualquier posición: `dedup` solo quita los consecutivos, y en macOS con
-    // fondo transparente la lista ya empieza por OpenGL.
-    let mut unique = Vec::with_capacity(order.len());
-    for gpu in order {
-        if !unique.contains(&gpu) {
-            unique.push(gpu);
-        }
-    }
-    unique
+    order
 }
 
 /// Las opciones de eframe para dibujar con `gpu`.
@@ -192,26 +188,19 @@ mod tests {
 
     #[test]
     fn the_native_api_goes_first_and_opengl_last() {
-        let auto = attempts(Gpu::Auto, Backdrop::None);
+        let auto = attempts(Gpu::Auto);
         assert_eq!(auto.last(), Some(&Gpu::OpenGl));
         if cfg!(windows) {
             assert_eq!(auto, [Gpu::DirectX12, Gpu::Vulkan, Gpu::OpenGl]);
-            assert_eq!(attempts(Gpu::Auto, Backdrop::Mica)[0], Gpu::DirectX12);
-            assert_eq!(
-                attempts(Gpu::Vulkan, Backdrop::None),
-                [Gpu::Vulkan, Gpu::OpenGl]
-            );
+            assert_eq!(attempts(Gpu::Vulkan), [Gpu::Vulkan, Gpu::OpenGl]);
             // Metal no existe en Windows: queda OpenGL.
-            assert_eq!(attempts(Gpu::Metal, Backdrop::None), [Gpu::OpenGl]);
+            assert_eq!(attempts(Gpu::Metal), [Gpu::OpenGl]);
         }
         if cfg!(target_os = "macos") {
+            // Metal primero aunque haya material: OpenGL queda solo de respaldo.
             assert_eq!(auto, [Gpu::Metal, Gpu::OpenGl]);
-            assert_eq!(
-                attempts(Gpu::Auto, Backdrop::Mica),
-                [Gpu::OpenGl, Gpu::Metal]
-            );
-            assert_eq!(attempts(Gpu::DirectX12, Backdrop::None), [Gpu::OpenGl]);
+            assert_eq!(attempts(Gpu::DirectX12), [Gpu::OpenGl]);
         }
-        assert_eq!(attempts(Gpu::OpenGl, Backdrop::None), [Gpu::OpenGl]);
+        assert_eq!(attempts(Gpu::OpenGl), [Gpu::OpenGl]);
     }
 }
