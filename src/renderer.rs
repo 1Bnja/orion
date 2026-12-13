@@ -3,8 +3,23 @@
 //!
 //! En Windows, OpenGL frenaba el arrastre de la ventana: medido en un monitor de 144 Hz, la
 //! ventana se movía 49 veces por segundo; con wgpu, 144.
+//!
+//! El renderer de la grilla en la GPU (`app::render::gpu`) solo existe sobre wgpu, así que importa
+//! que Automático elija wgpu siempre que pueda y, dentro de wgpu, la tarjeta correcta:
+//! - En macOS, Metal también con el material translúcido: OpenGL está deprecado ahí. Con Metal la
+//!   ventana transparente funciona sin nada extra: egui-wgpu pide un `CompositeAlphaMode` con
+//!   transparencia (Metal ofrece `PostMultiplied`), wgpu-hal deja la `CAMetalLayer` con
+//!   `isOpaque = NO`, y Core Animation compone su contenido como alfa premultiplicado, que es justo
+//!   lo que pinta egui (y `clear_color` en cero deja ver el `NSVisualEffectView` de `backdrop`).
+//! - En equipos con dos GPU, la dedicada: `PowerPreference::HighPerformance` en wgpu, y en Windows
+//!   los símbolos de NVIDIA Optimus y AMD PowerXpress para que el driver la elija también con
+//!   OpenGL (ver `NvOptimusEnablement`).
+//! - `note_adapter` guarda qué adaptador quedó (API, nombre y tipo), para mostrarlo en
+//!   Configuración y para `gpu_renderer_available`: con un adaptador por software (WARP, lavapipe,
+//!   llvmpipe) dibujar la grilla en la "GPU" sería más lento que en la CPU con egui.
 
 use crate::backdrop::Backdrop;
+use crate::i18n::t;
 use eframe::egui_wgpu::wgpu;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -80,14 +95,11 @@ pub(crate) fn find_gpu(name: &str) -> Option<Gpu> {
     alias.or_else(|| GPUS.iter().find(|g| fold(g.0) == wanted).map(|g| g.1))
 }
 
-/// En qué orden probar los motores. Automático: el nativo primero. En macOS, con un material
-/// transparente se empieza por OpenGL: es el que se sabe que lo muestra bien detrás del texto
-/// (con Metal no está probado). Siempre termina en OpenGL, que funciona en casi cualquier equipo.
-pub(crate) fn attempts(choice: Gpu, backdrop: Backdrop) -> Vec<Gpu> {
+/// En qué orden probar los motores. Automático: el nativo primero, también en macOS con un
+/// material transparente (Metal lo muestra detrás del texto igual que OpenGL; ver el encabezado).
+/// Siempre termina en OpenGL, que funciona en casi cualquier equipo.
+pub(crate) fn attempts(choice: Gpu) -> Vec<Gpu> {
     let mut order = match choice {
-        Gpu::Auto if cfg!(target_os = "macos") && backdrop != Backdrop::None => {
-            vec![Gpu::OpenGl, Gpu::Metal]
-        }
         Gpu::Auto if cfg!(target_os = "macos") => vec![Gpu::Metal],
         Gpu::Auto => vec![Gpu::DirectX12, Gpu::Vulkan],
         chosen => vec![chosen],
@@ -96,15 +108,7 @@ pub(crate) fn attempts(choice: Gpu, backdrop: Backdrop) -> Vec<Gpu> {
         order.push(Gpu::OpenGl);
     }
     order.retain(|g| g.available());
-    // Sin duplicados en cualquier posición: `dedup` solo quita los consecutivos, y en macOS con
-    // fondo transparente la lista ya empieza por OpenGL.
-    let mut unique = Vec::with_capacity(order.len());
-    for gpu in order {
-        if !unique.contains(&gpu) {
-            unique.push(gpu);
-        }
-    }
-    unique
+    order
 }
 
 /// Las opciones de eframe para dibujar con `gpu`.
@@ -115,6 +119,12 @@ pub(crate) fn options(gpu: Gpu) -> (eframe::Renderer, eframe::egui_wgpu::WgpuCon
     };
     let mut setup = WgpuSetupCreateNew::without_display_handle();
     setup.instance_descriptor.backends = backends;
+    // La GPU dedicada en equipos con dos (una RTX junto a la integrada de Intel o AMD): con
+    // LowPower, wgpu elegiría la integrada y la grilla en la GPU iría más lenta. Ya es lo que hace
+    // egui-wgpu por defecto, pero lo dejamos escrito para que no cambie con una versión nueva.
+    // WGPU_POWER_PREF=low sigue sirviendo para probar con la integrada.
+    setup.power_preference =
+        wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
     // DirectComposition en vez del HWND: es lo que deja ver Mica y acrílico detrás de Orion.
     // `with_env` deja probar la otra con WGPU_DX12_PRESENTATION_SYSTEM=hwnd.
     setup
@@ -131,10 +141,37 @@ pub(crate) fn options(gpu: Gpu) -> (eframe::Renderer, eframe::egui_wgpu::WgpuCon
     (eframe::Renderer::Wgpu, config)
 }
 
+/// Le pide al driver de NVIDIA (Optimus) la GPU dedicada en laptops con dos tarjetas. El driver
+/// busca este símbolo exportado en el .exe al arrancar; sirve también con el respaldo OpenGL,
+/// donde wgpu no elige el adaptador. `build.rs` le pide al linker que lo exporte: rustc no
+/// exporta símbolos de un ejecutable por su cuenta. `#[used]` evita que el linker lo descarte.
+#[cfg(windows)]
+#[allow(non_upper_case_globals)] // el nombre lo fija NVIDIA
+#[used]
+#[unsafe(no_mangle)]
+pub static NvOptimusEnablement: u32 = 1;
+
+/// Lo mismo para el driver de AMD (PowerXpress / Switchable Graphics).
+#[cfg(windows)]
+#[allow(non_upper_case_globals)] // el nombre lo fija AMD
+#[used]
+#[unsafe(no_mangle)]
+pub static AmdPowerXpressRequestHighPerformance: i32 = 1;
+
 /// El motor con el que arrancó la ventana.
 static ACTIVE: AtomicU8 = AtomicU8::new(Gpu::OpenGl as u8);
-/// La tarjeta gráfica que eligió wgpu ("NVIDIA GeForce RTX 5070"), para mostrarla.
-static ADAPTER: Mutex<String> = Mutex::new(String::new());
+/// El adaptador que eligió wgpu, para mostrarlo y para `gpu_renderer_available`.
+/// None con OpenGL (eframe no lo cuenta) o antes de crear la app.
+static ADAPTER: Mutex<Option<Adapter>> = Mutex::new(None);
+
+/// Lo que importa del adaptador de wgpu.
+#[derive(Clone, Debug, PartialEq)]
+struct Adapter {
+    /// "NVIDIA GeForce RTX 5070 Ti", "Apple M5".
+    name: String,
+    backend: wgpu::Backend,
+    device_type: wgpu::DeviceType,
+}
 
 pub(crate) fn set_active(gpu: Gpu) {
     ACTIVE.store(gpu as u8, Ordering::Relaxed);
@@ -148,19 +185,71 @@ pub(crate) fn active() -> Gpu {
         .unwrap_or(Gpu::OpenGl)
 }
 
-/// Anota la tarjeta en uso, al crear la app.
+/// Anota el adaptador en uso, al crear la app.
 pub(crate) fn note_adapter(cc: &eframe::CreationContext<'_>) {
-    if let Some(state) = &cc.wgpu_render_state {
-        *ADAPTER.lock().unwrap_or_else(|e| e.into_inner()) = state.adapter.get_info().name;
+    let adapter = cc.wgpu_render_state.as_ref().map(|state| {
+        let info = state.adapter.get_info();
+        Adapter {
+            name: info.name,
+            backend: info.backend,
+            device_type: info.device_type,
+        }
+    });
+    *ADAPTER.lock().unwrap_or_else(|e| e.into_inner()) = adapter;
+}
+
+fn adapter() -> Option<Adapter> {
+    ADAPTER.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Si la grilla se puede dibujar en la GPU: el motor es wgpu y el adaptador es una tarjeta de
+/// verdad. Con un adaptador por software (`DeviceType::Cpu`: WARP en Windows, lavapipe o llvmpipe
+/// en Linux) los shaders corren en la CPU, y ahí egui dibuja más barato.
+// La usa el renderer de la grilla en la GPU (`app::render::gpu`), que llega en otra rama de
+// `beta/aceleracion-gpu`. Cuando esté, este `allow` sobra.
+#[allow(dead_code)]
+pub(crate) fn gpu_renderer_available() -> bool {
+    let device = adapter().map(|a| a.device_type);
+    grid_on_gpu(active(), device)
+}
+
+/// La regla de `gpu_renderer_available`, aparte para probarla sin ventana.
+fn grid_on_gpu(gpu: Gpu, device: Option<wgpu::DeviceType>) -> bool {
+    gpu.backends().is_some() && device.is_some_and(|d| d != wgpu::DeviceType::Cpu)
+}
+
+/// El nombre del motor de un backend de wgpu; None si Orion no lo ofrece.
+fn backend_gpu(backend: wgpu::Backend) -> Option<Gpu> {
+    match backend {
+        wgpu::Backend::Dx12 => Some(Gpu::DirectX12),
+        wgpu::Backend::Vulkan => Some(Gpu::Vulkan),
+        wgpu::Backend::Metal => Some(Gpu::Metal),
+        wgpu::Backend::Gl => Some(Gpu::OpenGl),
+        _ => None,
     }
 }
 
-/// "DirectX 12 · NVIDIA GeForce RTX 5070", o solo el motor.
+/// Qué clase de tarjeta es, para la gente; None si wgpu no lo sabe.
+fn device_label(device: wgpu::DeviceType) -> Option<&'static str> {
+    match device {
+        wgpu::DeviceType::DiscreteGpu => Some(t("dedicada")),
+        wgpu::DeviceType::IntegratedGpu => Some(t("integrada")),
+        wgpu::DeviceType::VirtualGpu => Some(t("virtual")),
+        wgpu::DeviceType::Cpu => Some(t("por software")),
+        wgpu::DeviceType::Other => None,
+    }
+}
+
+/// "Metal · Apple M5 (integrada)", "DirectX 12 · NVIDIA GeForce RTX 5070 Ti (dedicada)", o solo
+/// el motor (con OpenGL eframe no cuenta qué tarjeta usa).
 pub(crate) fn describe() -> String {
-    let adapter = ADAPTER.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    match adapter.is_empty() {
-        true => active().name().to_string(),
-        false => format!("{} · {adapter}", active().name()),
+    let Some(adapter) = adapter() else {
+        return active().name().to_string();
+    };
+    let engine = backend_gpu(adapter.backend).unwrap_or(active()).name();
+    match device_label(adapter.device_type) {
+        Some(kind) => format!("{engine} · {} ({kind})", adapter.name),
+        None => format!("{engine} · {}", adapter.name),
     }
 }
 
@@ -192,26 +281,44 @@ mod tests {
 
     #[test]
     fn the_native_api_goes_first_and_opengl_last() {
-        let auto = attempts(Gpu::Auto, Backdrop::None);
+        let auto = attempts(Gpu::Auto);
         assert_eq!(auto.last(), Some(&Gpu::OpenGl));
         if cfg!(windows) {
             assert_eq!(auto, [Gpu::DirectX12, Gpu::Vulkan, Gpu::OpenGl]);
-            assert_eq!(attempts(Gpu::Auto, Backdrop::Mica)[0], Gpu::DirectX12);
-            assert_eq!(
-                attempts(Gpu::Vulkan, Backdrop::None),
-                [Gpu::Vulkan, Gpu::OpenGl]
-            );
+            assert_eq!(attempts(Gpu::Vulkan), [Gpu::Vulkan, Gpu::OpenGl]);
             // Metal no existe en Windows: queda OpenGL.
-            assert_eq!(attempts(Gpu::Metal, Backdrop::None), [Gpu::OpenGl]);
+            assert_eq!(attempts(Gpu::Metal), [Gpu::OpenGl]);
         }
         if cfg!(target_os = "macos") {
+            // Metal primero aunque haya material: OpenGL queda solo de respaldo.
             assert_eq!(auto, [Gpu::Metal, Gpu::OpenGl]);
-            assert_eq!(
-                attempts(Gpu::Auto, Backdrop::Mica),
-                [Gpu::OpenGl, Gpu::Metal]
-            );
-            assert_eq!(attempts(Gpu::DirectX12, Backdrop::None), [Gpu::OpenGl]);
+            assert_eq!(attempts(Gpu::DirectX12), [Gpu::OpenGl]);
         }
-        assert_eq!(attempts(Gpu::OpenGl, Backdrop::None), [Gpu::OpenGl]);
+        assert_eq!(attempts(Gpu::OpenGl), [Gpu::OpenGl]);
+    }
+
+    #[test]
+    fn the_grid_goes_to_the_gpu_only_with_wgpu_and_real_hardware() {
+        use wgpu::DeviceType::*;
+        assert!(grid_on_gpu(Gpu::Metal, Some(IntegratedGpu)));
+        assert!(grid_on_gpu(Gpu::DirectX12, Some(DiscreteGpu)));
+        assert!(grid_on_gpu(Gpu::Vulkan, Some(Other)));
+        // WARP, lavapipe, llvmpipe: los shaders corren en la CPU.
+        assert!(!grid_on_gpu(Gpu::DirectX12, Some(Cpu)));
+        // Con OpenGL dibuja egui; sin adaptador anotado tampoco.
+        assert!(!grid_on_gpu(Gpu::OpenGl, Some(DiscreteGpu)));
+        assert!(!grid_on_gpu(Gpu::Metal, None));
+    }
+
+    #[test]
+    fn backends_map_to_their_engine() {
+        assert_eq!(backend_gpu(wgpu::Backend::Dx12), Some(Gpu::DirectX12));
+        assert_eq!(backend_gpu(wgpu::Backend::Metal), Some(Gpu::Metal));
+        assert_eq!(backend_gpu(wgpu::Backend::Noop), None);
+        assert_eq!(
+            device_label(wgpu::DeviceType::DiscreteGpu),
+            Some("dedicada")
+        );
+        assert_eq!(device_label(wgpu::DeviceType::Other), None);
     }
 }
