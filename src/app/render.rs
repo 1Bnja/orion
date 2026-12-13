@@ -1202,6 +1202,9 @@ pub(crate) mod grid_frame;
 mod frame_cost;
 
 #[cfg(test)]
+mod golden;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
