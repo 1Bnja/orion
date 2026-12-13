@@ -3,7 +3,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # main y las ramas beta (por ejemplo beta/aceleracion-gpu), que se integran sin pasar por develop.
+    branches: [main, "beta/**"]
     paths-ignore: ["site/**", ".github/workflows/pages.yml"] # la landing tiene su workflow (pages.yml)
   pull_request:
     paths-ignore: ["site/**", ".github/workflows/pages.yml"]
@@ -37,5 +38,15 @@ jobs:
       - name: Clippy (advertencias = error)
         run: cargo clippy --all-targets -- -D warnings
 
+      # Las pruebas del renderer en la GPU se saltan si no hay adaptador. En Linux y Windows se
+      # exige uno, por software: lavapipe (el Vulkan de Mesa) y WARP (el DirectX 12 de Windows,
+      # que ya viene con el sistema). Así comparan imágenes de verdad en cada PR. Los Mac de
+      # GitHub no exponen Metal: ahí se saltan.
+      - name: GPU por software (lavapipe)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+
       - name: Tests
         run: cargo test
+        env:
+          ORION_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
