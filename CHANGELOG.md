@@ -8,6 +8,21 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **The terminal grid draws on the GPU** (Settings → Advanced → «Terminal grid», or `grid` in
+  `config.toml`): one instance per cell with its own glyph atlas, and only the rows that changed
+  are uploaded, much like Ghostty. With a full-screen TUI repainting at 60 fps, Orion's CPU per
+  frame drops from about 3.6 ms to 1 ms on an Apple M5. `Automático` uses it when the engine is
+  wgpu and the card is real hardware, and falls back to the previous path otherwise or if the GPU
+  fails. `ORION_FRAME_STATS=1` prints frames and their CPU cost every 5 seconds.
+
+### Changed
+
+- **macOS draws with Metal by default**, also with a translucent backdrop (it used OpenGL).
+- On machines with two GPUs Orion asks for the dedicated one, also with OpenGL on Windows.
+- The terminal grid only rebuilds the rows that changed, which halves the CPU of a still screen.
+
 ### Fixed
 
 - **OpenCode models show the name OpenCode gives them** («DeepSeek V4.1 Flash 1017»), next to the
