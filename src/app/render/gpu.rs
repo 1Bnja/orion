@@ -1,6 +1,6 @@
-//! La grilla de la terminal dibujada en la GPU, al estilo de Ghostty: una instancia por cosa que
-//! se ve (fondo, bloque, glifo, línea) en un buffer persistente, un atlas de glifos propio y una o
-//! dos llamadas de dibujo por panel. Solo se arman y suben las filas que cambiaron.
+//! La grilla de la terminal dibujada en la GPU: una instancia por cosa que se ve (fondo, bloque,
+//! glifo, línea) en un buffer persistente, un atlas de glifos propio y una o dos llamadas de dibujo
+//! por panel. Solo se arman y suben las filas que cambiaron.
 //!
 //! Por qué: el camino de egui (`render::build_row`) arma formas que egui convierte en triángulos
 //! en la CPU en cada frame, cambie o no la pantalla. Medido en un M5 a 1440p (`frame_cost`), una

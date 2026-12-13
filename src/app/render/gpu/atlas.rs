@@ -1,10 +1,10 @@
 //! Un atlas de glifos: una textura de la GPU con su copia en la CPU, repartida en estantes.
 //!
 //! Hay dos: uno de cobertura (`R8Unorm`, un byte por píxel) para el texto normal y otro a color
-//! (`Rgba8Unorm`, premultiplicado) para los emoji. Separarlos, como hace Ghostty, hace que el
-//! texto (casi todo) ocupe un cuarto de la memoria. Ninguno es sRGB, igual que las texturas de
-//! `egui_wgpu`: los valores se guardan y se filtran en espacio gamma, como allá, y así el
-//! filtrado de un glifo inclinado o achicado da lo mismo en los dos renderers.
+//! (`Rgba8Unorm`, premultiplicado) para los emoji. Separarlos hace que el texto (casi todo) ocupe
+//! un cuarto de la memoria. Ninguno es sRGB, igual que las texturas de `egui_wgpu`: los valores se
+//! guardan y se filtran en espacio gamma, como allá, y así el filtrado de un glifo inclinado o
+//! achicado da lo mismo en los dos renderers.
 //!
 //! El reparto es por estantes, como el `TextureAtlas` de epaint: los glifos se ponen en fila y
 //! cuando no caben se abre una fila nueva debajo. Entre glifo y glifo queda un píxel vacío para que

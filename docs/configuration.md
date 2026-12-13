@@ -64,9 +64,9 @@ OpenGL). Settings → Advanced shows the engine and the card in use, for example
 integrated GPU instead.
 
 `grid` chooses what draws the terminal text. `GPU` uploads one instance per cell to the graphics
-card and only re-uploads the rows that changed, with its own glyph atlas, much like Ghostty; the
-CPU barely works when the screen repaints. `egui` is the previous path: shapes tessellated on the
-CPU every frame. `Automático` uses the GPU when the engine is wgpu and the adapter is a real card,
+card and only re-uploads the rows that changed, with its own glyph atlas; the CPU barely works
+when the screen repaints. `egui` is the previous path: the whole screen is rebuilt as shapes and
+tessellated on the CPU every frame, even when a single character changed. `Automático` uses the GPU when the engine is wgpu and the adapter is a real card,
 and egui otherwise (OpenGL, or a software adapter such as WARP or lavapipe). Both read the same
 snapshot of the grid and look the same, and if the GPU fails Orion switches back to egui on the next
 frame. The change applies at once, so the two can be compared in the same window; Settings →
