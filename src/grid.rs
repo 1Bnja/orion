@@ -1,8 +1,5 @@
 //! Geometría de la grilla: qué celdas se ven, cuántas caben y qué celda hay bajo el mouse.
 
-use alacritty_terminal::Term;
-use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Column;
 use alacritty_terminal::index::Line;
 use alacritty_terminal::index::Point;
@@ -13,7 +10,12 @@ use alacritty_terminal::term::test::TermSize;
 use eframe::egui;
 
 /// Celdas visibles, una fila por línea de pantalla. El índice dentro de la fila es la columna.
-pub(crate) fn visible_rows<T: EventListener>(term: &Term<T>) -> Vec<Vec<&Cell>> {
+/// Copia la pantalla entera: la app ya no la usa al dibujar (ver `render::grid_build`), los tests sí.
+#[cfg(test)]
+pub(crate) fn visible_rows<T: alacritty_terminal::event::EventListener>(
+    term: &alacritty_terminal::Term<T>,
+) -> Vec<Vec<&Cell>> {
+    use alacritty_terminal::grid::Dimensions;
     let content = term.renderable_content();
     let mut rows = vec![Vec::with_capacity(term.columns()); term.screen_lines()];
     for indexed in content.display_iter {
@@ -66,6 +68,7 @@ pub(crate) fn grid_size(area: egui::Vec2, cell: egui::Vec2) -> (u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alacritty_terminal::Term;
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::grid::Scroll;
     use alacritty_terminal::selection::Selection;

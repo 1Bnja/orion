@@ -1,12 +1,16 @@
 //! Dibujar la terminal: celdas con sus colores y estilos, cursor, selección y mouse.
+//!
+//! La grilla se dibuja en dos pasos. Primero `grid_build` saca del `Term` la foto de lo que se ve
+//! (`grid_frame::GridFrame`: filas, colores ya resueltos con la selección, estilos); después un
+//! renderer la dibuja sin volver a mirar el `Term`. El de aquí es `paint_grid_egui`, con formas de
+//! egui; el de la GPU consume la misma foto. Lo que no es grilla (bloques, cursor, links, menús)
+//! se sigue dibujando con egui encima, en `Session::draw`.
 
 use super::chrome::{Icon, icon_button, medium, paint_icon};
 use super::session::Session;
 use crate::blocks::{
     Status, format_duration, logical_line, visible_logical_lines, visible_rows_of,
 };
-use crate::colors::cell_colors;
-use crate::colors::readable;
 use crate::colors::resolve;
 use crate::colors::surface;
 use crate::colors::theme;
@@ -16,7 +20,6 @@ use crate::grid::grid_size;
 use crate::grid::is_spacer;
 use crate::grid::pixel_to_point;
 use crate::grid::term_size;
-use crate::grid::visible_rows;
 use crate::i18n::{t, tf};
 use crate::input::mouse_report;
 use crate::input::scroll_lines;
@@ -24,7 +27,6 @@ use crate::pty::pty_size;
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::Column;
 use alacritty_terminal::index::Line;
-use alacritty_terminal::index::Point;
 use alacritty_terminal::selection::Selection;
 use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::TermMode;
@@ -39,6 +41,8 @@ use eframe::egui::text::ByteIndex;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::text::LayoutSection;
 use eframe::egui::text::TextFormat;
+use grid_build::{Damage, Geometry, build_frame};
+use grid_frame::{CellStyle, CellView, GridFrame};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -92,8 +96,8 @@ fn fit_gap(
     gap.min((spare / gaps as f32).floor()).max(0.0)
 }
 
-/// Las celdas de una fila de la pantalla (contando el scroll), sin copiar las demás como hace
-/// `visible_rows`. Para buscar de abajo hacia arriba se suele parar en las primeras filas.
+/// Las celdas de una fila de la pantalla (contando el scroll), sin copiar las demás. Para buscar
+/// de abajo hacia arriba se suele parar en las primeras filas.
 fn screen_row<T: alacritty_terminal::event::EventListener>(
     term: &alacritty_terminal::Term<T>,
     row: usize,
@@ -127,10 +131,19 @@ fn glyph_fit(advance: f32, slot: f32) -> Option<(f32, f32)> {
 }
 
 /// El ancho de cada glifo no ASCII ya medido, por fuente. Se vacía si cambia el estilo.
-pub(super) type GlyphWidths = HashMap<(u64, char), f32>;
+type GlyphWidths = HashMap<(u64, char), f32>;
 
-/// Las formas ya armadas de cada fila, por el hash de lo que muestra (ver `build_row`).
-pub(super) type PaintedRows = HashMap<u64, Arc<Vec<egui::Shape>>>;
+/// Lo que guarda el dibujo con egui entre frames, para no rehacer las filas que no cambiaron.
+#[derive(Default)]
+pub(super) struct EguiGrid {
+    /// Las formas ya armadas de cada fila, por su clave (`RowView::key`), con la fila en (0, 0).
+    painted_rows: HashMap<u64, Arc<Vec<egui::Shape>>>,
+    glyph_widths: GlyphWidths,
+    /// El `GridFrame::style_key` con que se armaron: si cambia, se tiran.
+    style: u64,
+    /// Cuánto del atlas de glifos estaba usado (ver `paint_grid_egui`).
+    atlas_fill: f32,
+}
 
 /// Un glifo que se dibuja aparte, en su propia columna.
 struct LooseGlyph {
@@ -189,7 +202,7 @@ fn push_cell(
 }
 
 /// Lo que cambia cómo se dibuja cualquier fila: si cambia, lo guardado ya no sirve.
-fn paint_style(settings: &FontSettings, ppp: f32, cell: egui::Vec2, text_dy: f32) -> u64 {
+fn grid_style_key(settings: &FontSettings, ppp: f32, cell: egui::Vec2, text_dy: f32) -> u64 {
     let mut h = DefaultHasher::new();
     settings.family.hash(&mut h);
     for f in [settings.size, ppp, cell.x, cell.y, text_dy] {
@@ -200,45 +213,39 @@ fn paint_style(settings: &FontSettings, ppp: f32, cell: egui::Vec2, text_dy: f32
     h.finish()
 }
 
-/// La medida y las fuentes con que se arma una fila.
-struct RowStyle<'a> {
-    cell: egui::Vec2,
-    text_dy: f32,
-    font: &'a egui::FontId,
-    bold_font: &'a egui::FontId,
-}
-
-/// Las formas de una fila (fondos, bloques, texto y glifos sueltos) con su esquina en (0, 0).
-/// `colors` son el frente y el fondo de cada celda, ya resueltos (con la selección).
+/// Las formas de una fila (fondos, bloques, texto y glifos sueltos) con su esquina en (0, 0),
+/// en el orden que fija el encabezado de `grid_frame`. La medida y las fuentes salen de `frame`.
 fn build_row(
     ctx: &egui::Context,
-    cells: &[&Cell],
-    colors: &[(egui::Color32, egui::Color32)],
-    style: RowStyle,
+    cells: &[CellView],
+    frame: &GridFrame,
     widths: &mut GlyphWidths,
 ) -> Vec<egui::Shape> {
-    let RowStyle {
+    let GridFrame {
         cell,
         text_dy,
-        font,
-        bold_font,
-    } = style;
-    let ppp = ctx.pixels_per_point();
+        pixels_per_point: ppp,
+        ref font,
+        ref bold_font,
+        default_bg,
+        ..
+    } = *frame;
     let mut shapes = Vec::new();
     let mut text = LayoutJob::default();
     let mut loose = Vec::new();
-    for (col, (c, &(fg, bg))) in cells.iter().zip(colors).enumerate() {
-        let width = if c.flags.contains(Flags::WIDE_CHAR) {
+    for (col, c) in cells.iter().enumerate() {
+        let CellView { fg, bg, style, .. } = *c;
+        let width = if style.contains(CellStyle::WIDE) {
             2
         } else {
             1
         };
         let min = egui::pos2(col as f32 * cell.x, 0.0);
         let slot = egui::Rect::from_min_size(min, egui::vec2(width as f32 * cell.x, cell.y));
-        if bg != theme().bg {
+        if bg != default_bg {
             shapes.push(egui::Shape::rect_filled(slot, 0.0, bg));
         }
-        if is_spacer(c) {
+        if style.contains(CellStyle::SPACER) {
             continue;
         }
         let line = |on: bool| {
@@ -249,16 +256,15 @@ fn build_row(
             }
         };
         let format = TextFormat {
-            font_id: if c.flags.contains(Flags::BOLD) {
+            font_id: if style.contains(CellStyle::BOLD) {
                 bold_font.clone()
             } else {
                 font.clone()
             },
             color: fg,
-            italics: c.flags.contains(Flags::ITALIC),
-            // ponytail: los 5 tipos de subrayado (doble, ondulado…) se ven como uno simple.
-            underline: line(c.flags.intersects(Flags::ALL_UNDERLINES)),
-            strikethrough: line(c.flags.contains(Flags::STRIKEOUT)),
+            italics: style.contains(CellStyle::ITALIC),
+            underline: line(style.contains(CellStyle::UNDERLINE)),
+            strikethrough: line(style.contains(CellStyle::STRIKE)),
             ..Default::default()
         };
         let blocks = block_rects(c.c, slot);
@@ -292,6 +298,46 @@ fn build_row(
         shapes.push(egui::Shape::galley(pos, galley, glyph.color));
     }
     shapes
+}
+
+/// Dibuja la grilla con formas de egui, que egui tesela en la CPU en cada frame: el camino de
+/// siempre, y el de respaldo cuando no hay GPU propia. Solo lee `frame`.
+///
+/// Cada fila se arma una vez y se reusa mientras no cambie su clave (sus celdas ya resueltas y el
+/// estilo). Así un frame en que solo gira un spinner no rehace las otras filas. Las formas se
+/// guardan con la fila en (0, 0) y se mueven a su lugar; van por contenido, así que sirven también
+/// cuando la fila sube al hacer scroll.
+pub(super) fn paint_grid_egui(painter: &egui::Painter, frame: &GridFrame, cache: &mut EguiGrid) {
+    let ctx = painter.ctx();
+    let painter = painter.with_clip_rect(frame.clip);
+    // Cuando el atlas de glifos se llena, egui lo vacía y lo vuelve a armar: las filas guardadas
+    // apuntarían a glifos que ya no están ahí. Se nota en que se vació.
+    let fill = ctx.fonts_mut(|f| f.font_atlas_fill_ratio());
+    let atlas_reset = fill < cache.atlas_fill;
+    cache.atlas_fill = fill;
+    if frame.style_key != cache.style || atlas_reset {
+        cache.style = frame.style_key;
+        cache.painted_rows.clear();
+        cache.glyph_widths.clear();
+    }
+    let mut painted = HashMap::with_capacity(frame.rows.len());
+    for row in &frame.rows {
+        let shapes = match cache.painted_rows.remove(&row.key) {
+            Some(shapes) => shapes,
+            None => match painted.get(&row.key) {
+                Some(shapes) => Arc::clone(shapes),
+                None => Arc::new(build_row(ctx, &row.cells, frame, &mut cache.glyph_widths)),
+            },
+        };
+        let shift = egui::vec2(frame.left, row.top);
+        painter.extend(shapes.iter().map(|shape| {
+            let mut shape = shape.clone();
+            shape.translate(shift);
+            shape
+        }));
+        painted.insert(row.key, shapes);
+    }
+    cache.painted_rows = painted;
 }
 
 /// Qué fila hay en la altura `y`. El aire entre bloques cuenta como parte de la fila de arriba.
@@ -862,8 +908,6 @@ impl Session {
                 // Recortado a la zona del texto: nada pisa el margen de arriba ni el de abajo.
                 let clip = egui::Rect::from_x_y_ranges(area.x_range(), rect.y_range());
                 let painter = ui.painter().with_clip_rect(clip);
-                let colors = self.term.colors();
-                let selected = self.term.renderable_content().selection;
 
                 // --- Bloques: debajo del texto van el tinte, el separador y la barra de color ---
                 let rows_rect = |first: usize, last: usize| {
@@ -899,71 +943,22 @@ impl Session {
                     painter.rect_filled(bar, 1.5, status_color(status));
                 }
 
-                // Cada fila se arma una vez y se reusa mientras no cambie: lo que se dibuja depende
-                // solo de sus caracteres, sus colores ya resueltos, la selección y el estilo. Así un
-                // frame en que solo gira un spinner no rehace las otras filas. Las formas se guardan
-                // con la fila en (0, 0) y se mueven a su lugar; van por contenido, así que sirven
-                // también cuando la fila sube al hacer scroll.
-                let style = paint_style(settings, ppp, cell, text_dy);
-                // Cuando el atlas de glifos se llena, egui lo vacía y lo vuelve a armar: las filas
-                // guardadas apuntarían a glifos que ya no están ahí. Se nota en que se vació.
-                let fill = ui.ctx().fonts_mut(|f| f.font_atlas_fill_ratio());
-                let atlas_reset = fill < self.atlas_fill;
-                self.atlas_fill = fill;
-                if style != self.paint_style || atlas_reset {
-                    self.paint_style = style;
-                    self.painted_rows.clear();
-                    self.glyph_widths.clear();
-                }
-                let mut painted = HashMap::with_capacity(rows);
-                let screen = visible_rows(&self.term);
-                let mut resolved = Vec::new();
-                for (row, cells) in screen.iter().enumerate() {
-                    if hidden[row] {
-                        continue; // salida de un bloque colapsado
-                    }
-                    resolved.clear();
-                    let mut key = DefaultHasher::new();
-                    style.hash(&mut key);
-                    for (col, c) in cells.iter().enumerate() {
-                        let (mut fg, mut bg) = cell_colors(c, colors);
-                        let point = Point::new(Line(row as i32 - offset as i32), Column(col));
-                        if selected.is_some_and(|s| s.contains(point)) {
-                            bg = theme().selection;
-                            fg = readable(fg, bg);
-                        }
-                        (c.c, fg, bg, c.flags.bits()).hash(&mut key);
-                        resolved.push((fg, bg));
-                    }
-                    let key = key.finish();
-                    let shapes = match self.painted_rows.remove(&key) {
-                        Some(shapes) => shapes,
-                        None => match painted.get(&key) {
-                            Some(shapes) => Arc::clone(shapes),
-                            None => Arc::new(build_row(
-                                ui.ctx(),
-                                cells,
-                                &resolved,
-                                RowStyle {
-                                    cell,
-                                    text_dy,
-                                    font: &font,
-                                    bold_font: &bold_font,
-                                },
-                                &mut self.glyph_widths,
-                            )),
-                        },
-                    };
-                    // Cada fila va en su posición: fila * alto de celda + el aire de los bloques de arriba.
-                    let shift = egui::vec2(rect.min.x, tops[row]);
-                    painter.extend(shapes.iter().map(|shape| {
-                        let mut shape = shape.clone();
-                        shape.translate(shift);
-                        shape
-                    }));
-                    painted.insert(key, shapes);
-                }
-                self.painted_rows = painted;
+                // --- La grilla: primero la foto (qué se ve, ya resuelto) y después su dibujo ---
+                let geometry = Geometry {
+                    left: rect.min.x,
+                    cell,
+                    text_dy,
+                    pixels_per_point: ppp,
+                    font: font.clone(),
+                    bold_font: bold_font.clone(),
+                    style_key: grid_style_key(settings, ppp, cell, text_dy),
+                    clip,
+                    tops: &tops,
+                    hidden: &hidden,
+                };
+                let damage = Damage::take(&mut self.term);
+                let frame = build_frame(&self.term, geometry, &damage, &mut self.grid_cache);
+                paint_grid_egui(&painter, &frame, &mut self.egui_grid);
                 if let Some((row, cols)) = underline {
                     let x = |c: usize| rect.min.x + c as f32 * cell.x;
                     let y = tops[row] + text_dy + text_height;
@@ -997,7 +992,7 @@ impl Session {
                     // Va en la primera fila del bloque cuyo texto no llega hasta ella: con un
                     // comando largo baja a su segunda línea (o a la salida) en vez de taparlo.
                     let text_end = |row: usize| {
-                        screen[row]
+                        screen_row(&self.term, row)
                             .iter()
                             .rposition(|c| c.c != ' ' && !is_spacer(c))
                             .map_or(rect.min.x, |col| rect.min.x + (col + 1) as f32 * cell.x)
@@ -1116,7 +1111,7 @@ impl Session {
                 }
 
                 // El cursor usa el color "Cursor" del Term (las apps pueden cambiarlo con OSC 12).
-                let color = resolve(Color::Named(NamedColor::Cursor), colors);
+                let color = resolve(Color::Named(NamedColor::Cursor), self.term.colors());
 
                 // --- Cursor ---
                 let content = self.term.renderable_content();
@@ -1194,12 +1189,18 @@ impl Session {
     }
 }
 
-// El contrato entre la grilla y los dos renderers. Lo usan los cambios que siguen en la rama beta.
+// El contrato entre la grilla y los dos renderers, y quien lo arma desde el `Term`.
+pub(crate) mod grid_build;
+// ponytail: `CellStyle::bits` todavía no lo usa nadie; es para el renderer de GPU, que sube el
+// estilo de cada celda tal cual. Cuando llegue, este `allow` sobra.
 #[allow(dead_code)]
 pub(crate) mod grid_frame;
 
 #[cfg(test)]
 mod frame_cost;
+
+#[cfg(test)]
+mod golden;
 
 #[cfg(test)]
 mod tests {
