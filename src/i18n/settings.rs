@@ -492,6 +492,17 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         "Automático",
         ["Automatic", "Automático", "Automatique", "Automatisch"],
     ),
+    // El tipo de tarjeta gráfica, entre paréntesis después de su nombre (`renderer::describe`).
+    ("dedicada", ["dedicated", "dedicada", "dédiée", "dediziert"]),
+    (
+        "integrada",
+        ["integrated", "integrada", "intégrée", "integriert"],
+    ),
+    ("virtual", ["virtual", "virtual", "virtuelle", "virtuell"]),
+    (
+        "por software",
+        ["software", "por software", "logicielle", "Software"],
+    ),
     (
         "Automático usa el nativo del sistema (DirectX 12 en Windows, Metal en macOS) y, si no arranca, prueba los demás. Cambia a OpenGL si algo se ve mal.",
         [
