@@ -68,6 +68,7 @@ impl Atlas {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn size(&self) -> [u32; 2] {
         [self.width, self.height]
     }

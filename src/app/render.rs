@@ -958,7 +958,13 @@ impl Session {
                 };
                 let damage = Damage::take(&mut self.term);
                 let frame = build_frame(&self.term, geometry, &damage, &mut self.grid_cache);
-                paint_grid_egui(&painter, &frame, &mut self.egui_grid);
+                // En la GPU si se pidió y está sana; si falla, `gpu::healthy` queda en false y desde
+                // el frame siguiente se vuelve a egui sin que se note más que un frame.
+                if crate::renderer::grid_wants_gpu() && gpu::healthy() {
+                    gpu::paint(&painter, egui::Id::unique(("grilla", self.id)), &frame);
+                } else {
+                    paint_grid_egui(&painter, &frame, &mut self.egui_grid);
+                }
                 if let Some((row, cols)) = underline {
                     let x = |c: usize| rect.min.x + c as f32 * cell.x;
                     let y = tops[row] + text_dy + text_height;
@@ -1191,13 +1197,9 @@ impl Session {
 
 // El contrato entre la grilla y los dos renderers, y quien lo arma desde el `Term`.
 pub(crate) mod grid_build;
-// ponytail: `CellStyle::bits` todavía no lo usa nadie; es para el renderer de GPU, que sube el
-// estilo de cada celda tal cual. Cuando llegue, este `allow` sobra.
-#[allow(dead_code)]
 pub(crate) mod grid_frame;
 
-// La grilla dibujada en la GPU. Todavía no se conecta a `Session::draw`: ver su encabezado.
-#[allow(dead_code)]
+// La grilla dibujada en la GPU: `Session::draw` la elige con `renderer::grid_wants_gpu`.
 pub(crate) mod gpu;
 
 #[cfg(test)]

@@ -56,10 +56,6 @@ impl CellStyle {
     pub(crate) fn insert(&mut self, other: Self) {
         self.0 |= other.0;
     }
-
-    pub(crate) const fn bits(self) -> u8 {
-        self.0
-    }
 }
 
 impl std::ops::BitOr for CellStyle {

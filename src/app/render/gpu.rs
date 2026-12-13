@@ -312,7 +312,8 @@ impl Renderer {
         }
     }
 
-    /// Los bytes subidos desde la última llamada.
+    /// Los bytes subidos desde la última llamada (los lee la medición, `cost`).
+    #[cfg(test)]
     fn take_uploaded(&mut self) -> usize {
         std::mem::take(&mut self.uploaded)
     }

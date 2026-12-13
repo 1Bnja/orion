@@ -15,7 +15,7 @@
 //!   los símbolos de NVIDIA Optimus y AMD PowerXpress para que el driver la elija también con
 //!   OpenGL (ver `NvOptimusEnablement`).
 //! - `note_adapter` guarda qué adaptador quedó (API, nombre y tipo), para mostrarlo en
-//!   Configuración y para `gpu_renderer_available`: con un adaptador por software (WARP, lavapipe,
+//!   Configuración y para `grid_wants_gpu`: con un adaptador por software (WARP, lavapipe,
 //!   llvmpipe) dibujar la grilla en la "GPU" sería más lento que en la CPU con egui.
 
 use crate::backdrop::Backdrop;
@@ -160,7 +160,7 @@ pub static AmdPowerXpressRequestHighPerformance: i32 = 1;
 
 /// El motor con el que arrancó la ventana.
 static ACTIVE: AtomicU8 = AtomicU8::new(Gpu::OpenGl as u8);
-/// El adaptador que eligió wgpu, para mostrarlo y para `gpu_renderer_available`.
+/// El adaptador que eligió wgpu, para mostrarlo y para `grid_wants_gpu`.
 /// None con OpenGL (eframe no lo cuenta) o antes de crear la app.
 static ADAPTER: Mutex<Option<Adapter>> = Mutex::new(None);
 
@@ -202,18 +202,9 @@ fn adapter() -> Option<Adapter> {
     ADAPTER.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Si la grilla se puede dibujar en la GPU: el motor es wgpu y el adaptador es una tarjeta de
-/// verdad. Con un adaptador por software (`DeviceType::Cpu`: WARP en Windows, lavapipe o llvmpipe
-/// en Linux) los shaders corren en la CPU, y ahí egui dibuja más barato.
-// La usa el renderer de la grilla en la GPU (`app::render::gpu`), que llega en otra rama de
-// `beta/aceleracion-gpu`. Cuando esté, este `allow` sobra.
-#[allow(dead_code)]
-pub(crate) fn gpu_renderer_available() -> bool {
-    let device = adapter().map(|a| a.device_type);
-    grid_on_gpu(active(), device)
-}
-
-/// La regla de `gpu_renderer_available`, aparte para probarla sin ventana.
+/// Si el motor y el adaptador sirven para dibujar la grilla en la GPU: el motor es wgpu y el
+/// adaptador es una tarjeta de verdad. Con uno por software (`DeviceType::Cpu`: WARP en Windows,
+/// lavapipe o llvmpipe en Linux) los shaders corren en la CPU, y ahí egui dibuja más barato.
 fn grid_on_gpu(gpu: Gpu, device: Option<wgpu::DeviceType>) -> bool {
     gpu.backends().is_some() && device.is_some_and(|d| d != wgpu::DeviceType::Cpu)
 }
@@ -259,6 +250,76 @@ pub(crate) fn shown_backdrop(wanted: Backdrop) -> Backdrop {
         wanted
     } else {
         Backdrop::None
+    }
+}
+
+/// Con qué se dibuja la grilla de la terminal (`app::render`). A diferencia del motor, se puede
+/// cambiar en vivo: las dos formas leen la misma foto (`GridFrame`) y se ven igual, así que
+/// alternarlas es la manera más directa de comparar su costo en la app real.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(crate) enum Grid {
+    /// En la GPU si hay una tarjeta de verdad (`grid_on_gpu`); si no, con egui.
+    Auto,
+    /// En la GPU siempre que wgpu esté activo, aunque el adaptador sea por software. Sirve para
+    /// probar el renderer en una máquina virtual o en la CI.
+    Gpu,
+    /// Con formas de egui teseladas en la CPU: el camino de siempre.
+    Egui,
+}
+
+/// Los nombres que se escriben en config.toml (`grid = ...`), en orden.
+pub(crate) const GRIDS: [(&str, Grid); 3] = [
+    ("Automático", Grid::Auto),
+    ("GPU", Grid::Gpu),
+    ("egui", Grid::Egui),
+];
+
+impl Grid {
+    pub(crate) fn name(self) -> &'static str {
+        GRIDS.iter().find(|g| g.1 == self).map_or("", |g| g.0)
+    }
+}
+
+/// La forma con ese nombre, sin importar mayúsculas ni tildes ("auto", "gpu", "egui", "cpu").
+pub(crate) fn find_grid(name: &str) -> Option<Grid> {
+    let wanted = name.trim().to_lowercase().replace('á', "a");
+    match wanted.as_str() {
+        "auto" | "automatic" | "automatico" => Some(Grid::Auto),
+        "gpu" => Some(Grid::Gpu),
+        "egui" | "cpu" => Some(Grid::Egui),
+        _ => None,
+    }
+}
+
+/// La forma elegida (Configuración, config.toml o `ORION_GRID`).
+static GRID: AtomicU8 = AtomicU8::new(Grid::Auto as u8);
+
+pub(crate) fn set_grid(grid: Grid) {
+    GRID.store(grid as u8, Ordering::Relaxed);
+}
+
+pub(crate) fn grid() -> Grid {
+    let n = GRID.load(Ordering::Relaxed);
+    GRIDS
+        .iter()
+        .map(|g| g.1)
+        .find(|&g| g as u8 == n)
+        .unwrap_or(Grid::Auto)
+}
+
+/// Si la grilla se dibuja en la GPU en este frame, según lo elegido y el adaptador. El renderer
+/// de la GPU además tiene que estar sano (`app::render::gpu::healthy`): eso lo mira quien dibuja.
+pub(crate) fn grid_wants_gpu() -> bool {
+    grid_wants_gpu_with(grid(), active(), adapter().map(|a| a.device_type))
+}
+
+/// La regla de `grid_wants_gpu`, aparte para probarla sin ventana.
+fn grid_wants_gpu_with(grid: Grid, gpu: Gpu, device: Option<wgpu::DeviceType>) -> bool {
+    match grid {
+        Grid::Auto => grid_on_gpu(gpu, device),
+        Grid::Gpu => gpu.backends().is_some() && device.is_some(),
+        Grid::Egui => false,
     }
 }
 
@@ -320,5 +381,32 @@ mod tests {
             Some("dedicada")
         );
         assert_eq!(device_label(wgpu::DeviceType::Other), None);
+    }
+
+    #[test]
+    fn the_grid_goes_to_the_gpu_only_when_it_should() {
+        use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu};
+        let wants = grid_wants_gpu_with;
+        // Automático: solo con una tarjeta de verdad sobre wgpu.
+        assert!(wants(Grid::Auto, Gpu::Metal, Some(IntegratedGpu)));
+        assert!(wants(Grid::Auto, Gpu::DirectX12, Some(DiscreteGpu)));
+        assert!(!wants(Grid::Auto, Gpu::DirectX12, Some(Cpu)));
+        assert!(!wants(Grid::Auto, Gpu::OpenGl, None));
+        // GPU: también por software, pero nunca sin wgpu.
+        assert!(wants(Grid::Gpu, Gpu::Vulkan, Some(Cpu)));
+        assert!(!wants(Grid::Gpu, Gpu::OpenGl, None));
+        // egui: nunca.
+        assert!(!wants(Grid::Egui, Gpu::Metal, Some(DiscreteGpu)));
+    }
+
+    #[test]
+    fn grid_names_and_aliases_are_found() {
+        for (name, grid) in GRIDS {
+            assert_eq!(find_grid(name), Some(grid));
+            assert_eq!(grid.name(), name);
+        }
+        assert_eq!(find_grid(" AUTO "), Some(Grid::Auto));
+        assert_eq!(find_grid("cpu"), Some(Grid::Egui));
+        assert_eq!(find_grid("vulkan"), None);
     }
 }
