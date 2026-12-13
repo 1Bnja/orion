@@ -170,7 +170,9 @@ pub(crate) fn apply(window: Window, backdrop: Backdrop, dark: bool) {
             effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
             // Siempre activo: si no, se apaga (queda gris liso) al perder el foco.
             effect.setState(NSVisualEffectState::Active);
-            // Hermano de la vista de Orion, debajo: así OpenGL dibuja encima y no lo tapa.
+            // Hermano de la vista de Orion, debajo: así Metal (o OpenGL) dibuja encima y no lo
+            // tapa. Con Metal, la `CAMetalLayer` de wgpu cuelga de la capa de esa vista y queda
+            // no opaca (ver el encabezado de `renderer`), así que el material se ve detrás.
             frame.addSubview_positioned_relativeTo(
                 &effect,
                 NSWindowOrderingMode::Below,

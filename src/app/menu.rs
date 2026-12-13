@@ -264,6 +264,12 @@ impl Orion {
         }
         crate::i18n::apply_language(new.language.as_deref());
         let backdrop_changed = new.backdrop != self.settings.backdrop;
+        if new.grid != self.settings.grid {
+            // Al instante: la grilla cambia de forma en el próximo frame.
+            if let Some(grid) = crate::renderer::find_grid(&new.grid) {
+                crate::renderer::set_grid(grid);
+            }
+        }
         if new.renderer != self.settings.renderer {
             self.show_toast(tr("Reinicia Orion para usar el motor gráfico nuevo"));
         }
