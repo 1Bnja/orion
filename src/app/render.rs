@@ -1194,6 +1194,10 @@ impl Session {
     }
 }
 
+// El contrato entre la grilla y los dos renderers. Lo usan los cambios que siguen en la rama beta.
+#[allow(dead_code)]
+pub(crate) mod grid_frame;
+
 #[cfg(test)]
 mod frame_cost;
 
