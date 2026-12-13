@@ -10,6 +10,10 @@
 //! transparencia (Metal ofrece `PostMultiplied`), wgpu-hal deja la `CAMetalLayer` con
 //! `isOpaque = NO`, y Core Animation compone su contenido como alfa premultiplicado, que es justo
 //! lo que pinta egui (y `clear_color` en cero deja ver el `NSVisualEffectView` de `backdrop`).
+//!
+//! En equipos con dos GPU, la dedicada: `PowerPreference::HighPerformance` en wgpu, y en Windows
+//! los símbolos de NVIDIA Optimus y AMD PowerXpress para que el driver la elija también con OpenGL
+//! (ver `NvOptimusEnablement`).
 
 use crate::backdrop::Backdrop;
 use eframe::egui_wgpu::wgpu;
@@ -111,6 +115,12 @@ pub(crate) fn options(gpu: Gpu) -> (eframe::Renderer, eframe::egui_wgpu::WgpuCon
     };
     let mut setup = WgpuSetupCreateNew::without_display_handle();
     setup.instance_descriptor.backends = backends;
+    // La GPU dedicada en equipos con dos (una RTX junto a la integrada de Intel o AMD): con
+    // LowPower, wgpu elegiría la integrada y la grilla en la GPU iría más lenta. Ya es lo que hace
+    // egui-wgpu por defecto, pero lo dejamos escrito para que no cambie con una versión nueva.
+    // WGPU_POWER_PREF=low sigue sirviendo para probar con la integrada.
+    setup.power_preference =
+        wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
     // DirectComposition en vez del HWND: es lo que deja ver Mica y acrílico detrás de Orion.
     // `with_env` deja probar la otra con WGPU_DX12_PRESENTATION_SYSTEM=hwnd.
     setup
@@ -126,6 +136,23 @@ pub(crate) fn options(gpu: Gpu) -> (eframe::Renderer, eframe::egui_wgpu::WgpuCon
     };
     (eframe::Renderer::Wgpu, config)
 }
+
+/// Le pide al driver de NVIDIA (Optimus) la GPU dedicada en laptops con dos tarjetas. El driver
+/// busca este símbolo exportado en el .exe al arrancar; sirve también con el respaldo OpenGL,
+/// donde wgpu no elige el adaptador. `build.rs` le pide al linker que lo exporte: rustc no
+/// exporta símbolos de un ejecutable por su cuenta. `#[used]` evita que el linker lo descarte.
+#[cfg(windows)]
+#[allow(non_upper_case_globals)] // el nombre lo fija NVIDIA
+#[used]
+#[unsafe(no_mangle)]
+pub static NvOptimusEnablement: u32 = 1;
+
+/// Lo mismo para el driver de AMD (PowerXpress / Switchable Graphics).
+#[cfg(windows)]
+#[allow(non_upper_case_globals)] // el nombre lo fija AMD
+#[used]
+#[unsafe(no_mangle)]
+pub static AmdPowerXpressRequestHighPerformance: i32 = 1;
 
 /// El motor con el que arrancó la ventana.
 static ACTIVE: AtomicU8 = AtomicU8::new(Gpu::OpenGl as u8);
