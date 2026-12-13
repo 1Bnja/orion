@@ -53,6 +53,15 @@ applies those colors on top of that theme.
 `Ctrl+click` on a file path opens it in your editor (`code`, if installed) or in the default
 application.
 
+`renderer = "Automático"` draws with the system's native API through wgpu: DirectX 12 on Windows
+(then Vulkan), Metal on macOS, also with a `backdrop`. OpenGL is the last fallback, tried only if
+the others fail to start. On machines with two GPUs Orion asks for the dedicated one (in wgpu, and
+on Windows through the NVIDIA Optimus and AMD PowerXpress exports, so it also applies with
+OpenGL). Settings → Advanced shows the engine and the card in use, for example
+"Metal · Apple M5 (integrated)". To try another engine without editing the file, start Orion with
+`ORION_RENDERER=opengl` (or `metal`, `dx12`, `vulkan`); `WGPU_POWER_PREF=low` makes wgpu pick the
+integrated GPU instead.
+
 ## Agent profiles: `[[agent]]`
 
 A profile adds an entry to the command palette and to the new tab menu. Orion opens a tab and
