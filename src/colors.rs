@@ -2,7 +2,7 @@
 
 use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::term::color::{COUNT, Colors};
 use alacritty_terminal::vte::ansi::Color;
 use alacritty_terminal::vte::ansi::NamedColor;
 use alacritty_terminal::vte::ansi::Rgb;
@@ -464,6 +464,12 @@ pub(crate) const MIN_CONTRAST: f64 = 3.0;
 /// Si `fg` casi no se distingue de `bg`, lo reemplaza por el fondo o el texto del tema, el que contraste más.
 /// Ej.: PowerShell pinta carpetas con fondo azul (ESC[44m); el azul de Tokyo Night es claro y el texto claro no se lee.
 pub(crate) fn readable(fg: Color32, bg: Color32) -> Color32 {
+    let theme = theme();
+    readable_against(fg, bg, theme.fg, theme.bg)
+}
+
+/// `readable` con el texto y el fondo del tema ya leídos.
+fn readable_against(fg: Color32, bg: Color32, text: Color32, background: Color32) -> Color32 {
     let rgb = |c: Color32| Rgb {
         r: c.r(),
         g: c.g(),
@@ -473,31 +479,72 @@ pub(crate) fn readable(fg: Color32, bg: Color32) -> Color32 {
     if contrast(fg) >= MIN_CONTRAST {
         return fg;
     }
-    if contrast(theme().bg) > contrast(theme().fg) {
-        theme().bg
+    if contrast(background) > contrast(text) {
+        background
     } else {
-        theme().fg
+        text
     }
 }
 
-/// Colores finales (texto, fondo) de una celda, ya aplicados dim, inverso y oculto.
-pub(crate) fn cell_colors(cell: &Cell, colors: &Colors) -> (Color32, Color32) {
-    let mut fg = resolve(cell.fg, colors);
-    let mut bg = resolve(cell.bg, colors);
-    if cell.flags.contains(Flags::DIM) {
-        fg = dim(fg);
+/// Los colores con que se resuelven las celdas de un frame: los de la paleta (con lo que la app
+/// redefinió por OSC 4/10/11) y el texto, el fondo y la selección del tema, leídos una sola vez.
+/// `theme()` toma un candado en cada llamada, y resolver celda por celda una pantalla de 20 000
+/// celdas lo tomaba tres veces por celda.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Palette {
+    /// Por índice, como `Colors`: 0-255 de la paleta, después los con nombre (`NamedColor`).
+    colors: [Color32; COUNT],
+    pub(crate) fg: Color32,
+    pub(crate) bg: Color32,
+    pub(crate) selection: Color32,
+}
+
+impl Palette {
+    pub(crate) fn new(colors: &Colors) -> Self {
+        let theme = theme();
+        Self {
+            // Si la app redefinió ese color, manda eso; si no, nuestra paleta (como `resolve`).
+            colors: std::array::from_fn(|idx| {
+                colors[idx].map_or_else(|| default_color(idx), |c| Color32::from_rgb(c.r, c.g, c.b))
+            }),
+            fg: theme.fg,
+            bg: theme.bg,
+            selection: theme.selection,
+        }
     }
-    if cell.flags.contains(Flags::INVERSE) {
-        std::mem::swap(&mut fg, &mut bg);
+
+    /// Como `resolve`, sin volver a mirar el tema.
+    pub(crate) fn resolve(&self, color: Color) -> Color32 {
+        match color {
+            Color::Spec(Rgb { r, g, b }) => Color32::from_rgb(r, g, b), // truecolor
+            Color::Indexed(i) => self.colors[i as usize],
+            Color::Named(n) => self.colors[n as usize],
+        }
     }
-    // Solo sobre fondos de color: el texto tenue sobre el fondo normal (sugerencias de PSReadLine) es intencional.
-    if bg != theme().bg {
-        fg = readable(fg, bg);
+
+    pub(crate) fn readable(&self, fg: Color32, bg: Color32) -> Color32 {
+        readable_against(fg, bg, self.fg, self.bg)
     }
-    if cell.flags.contains(Flags::HIDDEN) {
-        fg = bg;
+
+    /// Colores finales (texto, fondo) de una celda, ya aplicados dim, inverso y oculto.
+    pub(crate) fn cell_colors(&self, cell: &Cell) -> (Color32, Color32) {
+        let mut fg = self.resolve(cell.fg);
+        let mut bg = self.resolve(cell.bg);
+        if cell.flags.contains(Flags::DIM) {
+            fg = dim(fg);
+        }
+        if cell.flags.contains(Flags::INVERSE) {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        // Solo sobre fondos de color: el texto tenue sobre el fondo normal (sugerencias de PSReadLine) es intencional.
+        if bg != self.bg {
+            fg = self.readable(fg, bg);
+        }
+        if cell.flags.contains(Flags::HIDDEN) {
+            fg = bg;
+        }
+        (fg, bg)
     }
-    (fg, bg)
 }
 
 #[cfg(test)]
@@ -526,6 +573,42 @@ mod tests {
     }
 
     #[test]
+    fn palette_resolves_like_resolve() {
+        let mut term = Term::new(Config::default(), &term_size((10, 1)), VoidListener);
+        let mut processor: Processor = Processor::new();
+        // La app redefine el rojo y el texto (OSC 4 y OSC 10): manda lo suyo.
+        processor.advance(
+            &mut term,
+            b"\x1b]4;1;rgb:12/34/56\x07\x1b]10;rgb:ab/cd/ef\x07",
+        );
+        let colors = term.colors();
+        let palette = Palette::new(colors);
+        use NamedColor::*;
+        let named = [
+            Red,
+            BrightBlue,
+            Foreground,
+            Background,
+            Cursor,
+            DimRed,
+            DimWhite,
+            BrightForeground,
+            DimForeground,
+        ];
+        let all = (0..=255)
+            .map(Color::Indexed)
+            .chain(named.into_iter().map(Color::Named));
+        for color in all {
+            assert_eq!(palette.resolve(color), resolve(color, colors), "{color:?}");
+        }
+        let spec = Color::Spec(Rgb { r: 1, g: 2, b: 3 });
+        assert_eq!(palette.resolve(spec), resolve(spec, colors));
+        for (fg, bg) in [(PALETTE[1], BG), (PALETTE[7], PALETTE[7]), (BG, PALETTE[4])] {
+            assert_eq!(palette.readable(fg, bg), readable(fg, bg));
+        }
+    }
+
+    #[test]
     fn cells_get_sgr_colors() {
         let mut term = Term::new(Config::default(), &term_size((10, 1)), VoidListener);
         let mut processor: Processor = Processor::new();
@@ -536,13 +619,16 @@ mod tests {
         );
         let rows = visible_rows(&term);
         let colors = term.colors();
-        assert_eq!(cell_colors(rows[0][0], colors), (BG, PALETTE[1]));
         assert_eq!(
-            cell_colors(rows[0][1], colors).0,
+            Palette::new(colors).cell_colors(rows[0][0]),
+            (BG, PALETTE[1])
+        );
+        assert_eq!(
+            Palette::new(colors).cell_colors(rows[0][1]).0,
             Color32::from_rgb(1, 2, 3)
         );
         assert_eq!(
-            cell_colors(rows[0][2], colors).0,
+            Palette::new(colors).cell_colors(rows[0][2]).0,
             Color32::from_rgb(0, 255, 0)
         );
     }
@@ -555,8 +641,11 @@ mod tests {
         processor.advance(&mut term, b"\x1b[44;1mA\x1b[0m\x1b[90mB");
         let rows = visible_rows(&term);
         let colors = term.colors();
-        assert_eq!(cell_colors(rows[0][0], colors), (BG, PALETTE[4])); // texto oscuro sobre azul claro
-        assert_eq!(cell_colors(rows[0][1], colors).0, PALETTE[8]); // se respeta el gris tenue
+        assert_eq!(
+            Palette::new(colors).cell_colors(rows[0][0]),
+            (BG, PALETTE[4])
+        ); // texto oscuro sobre azul claro
+        assert_eq!(Palette::new(colors).cell_colors(rows[0][1]).0, PALETTE[8]); // se respeta el gris tenue
         assert_eq!(readable(PALETTE[1], BG), PALETTE[1]); // rojo sobre fondo oscuro ya contrasta
     }
 

@@ -17,7 +17,7 @@
 //! una armada desde cero.
 
 use super::grid_frame::{CellStyle, CellView, GridFrame, RowView};
-use crate::colors::{cell_colors, readable, theme};
+use crate::colors::Palette;
 use crate::grid::is_spacer;
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
@@ -26,7 +26,6 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::selection::SelectionRange;
 use alacritty_terminal::term::TermDamage;
 use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::term::color::{COUNT, Colors};
 use eframe::egui::{FontId, Rect, Vec2};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -50,11 +49,11 @@ pub(crate) struct Geometry<'a> {
 
 /// Cómo se ve una celda: sus colores (tema, paleta, inverso, contraste mínimo y, si está
 /// seleccionada, el color de la selección) y su estilo.
-fn cell_view(cell: &Cell, colors: &Colors, selected: bool) -> CellView {
-    let (mut fg, mut bg) = cell_colors(cell, colors);
+fn cell_view(cell: &Cell, palette: &Palette, selected: bool) -> CellView {
+    let (mut fg, mut bg) = palette.cell_colors(cell);
     if selected {
-        bg = theme().selection;
-        fg = readable(fg, bg);
+        bg = palette.selection;
+        fg = palette.readable(fg, bg);
     }
     let mut style = CellStyle::empty();
     let flags = cell.flags;
@@ -87,6 +86,7 @@ fn build_row<T>(
     term: &Term<T>,
     row: usize,
     selection: Option<&SelectionRange>,
+    palette: &Palette,
     style_key: u64,
 ) -> (u64, Arc<[CellView]>) {
     let grid = term.grid();
@@ -94,13 +94,12 @@ fn build_row<T>(
     let cols = grid.columns();
     // Solo se pregunta celda por celda si la selección toca esta línea.
     let selection = selection.filter(|s| (s.start.line..=s.end.line).contains(&line));
-    let colors = term.colors();
     let cells: Arc<[CellView]> = grid[line][..Column(cols)]
         .iter()
         .enumerate()
         .map(|(col, cell)| {
             let selected = selection.is_some_and(|s| s.contains(Point::new(line, Column(col))));
-            cell_view(cell, colors, selected)
+            cell_view(cell, palette, selected)
         })
         .collect();
     let mut key = DefaultHasher::new();
@@ -177,24 +176,12 @@ pub(crate) struct GridCache {
 /// que la app redefinió de la paleta). alacritty ya marca todo cuando cambian el tamaño, el scroll
 /// o la paleta; se repite aquí porque no cuesta nada y no depende de ese detalle. El tema es de
 /// Orion: alacritty no se entera.
-fn global_key<T>(term: &Term<T>, style_key: u64) -> u64 {
+fn global_key<T>(term: &Term<T>, style_key: u64, palette: &Palette) -> u64 {
     let mut h = DefaultHasher::new();
     style_key.hash(&mut h);
     let grid = term.grid();
     (grid.columns(), grid.screen_lines(), grid.display_offset()).hash(&mut h);
-    let theme = theme();
-    (
-        theme.fg,
-        theme.bg,
-        theme.selection,
-        theme.ansi,
-        theme.cursor,
-    )
-        .hash(&mut h);
-    let colors = term.colors();
-    for i in 0..COUNT {
-        colors[i].map(|c| (c.r, c.g, c.b)).hash(&mut h);
-    }
+    palette.hash(&mut h);
     h.finish()
 }
 
@@ -224,7 +211,8 @@ pub(crate) fn build_frame<T: EventListener>(
     let screen_lines = term.screen_lines();
     let offset = term.grid().display_offset() as i32;
     let selection = term.selection.as_ref().and_then(|s| s.to_range(term));
-    let global = global_key(term, style_key);
+    let palette = Palette::new(term.colors());
+    let global = global_key(term, style_key, &palette);
     if global != cache.global || cache.rows.len() != screen_lines {
         cache.rows = vec![None; screen_lines];
         cache.global = global;
@@ -253,7 +241,7 @@ pub(crate) fn build_frame<T: EventListener>(
             Some((key, cells)) => (*key, Arc::clone(cells)),
             None => {
                 cache.rebuilt += 1;
-                let (key, cells) = build_row(term, row, selection.as_ref(), style_key);
+                let (key, cells) = build_row(term, row, selection.as_ref(), &palette, style_key);
                 cache.rows[row] = Some((key, Arc::clone(&cells)));
                 (key, cells)
             }
@@ -272,7 +260,7 @@ pub(crate) fn build_frame<T: EventListener>(
         pixels_per_point,
         font,
         bold_font,
-        default_bg: theme().bg,
+        default_bg: palette.bg,
         style_key,
         clip,
         rows,
