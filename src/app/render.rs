@@ -1195,6 +1195,9 @@ impl Session {
 }
 
 #[cfg(test)]
+mod frame_cost;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
