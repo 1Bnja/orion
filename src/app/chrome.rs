@@ -70,6 +70,9 @@ pub(super) enum Icon {
     Robot = 42,
     /// El asistente: lo que sugiere un modelo.
     Sparkles = 43,
+    /// El grafo de dependencias (mapa de archivos): tres nodos unidos. No es de Tabler: está
+    /// dibujado para Orion con sus mismas reglas (ver `assets/icons/README.md`).
+    GraphNodes = 44,
 }
 
 impl Icon {
@@ -116,6 +119,7 @@ impl Icon {
             Icon::Sitemap => include_bytes!("../../assets/icons/sitemap.png"),
             Icon::Robot => include_bytes!("../../assets/icons/robot.png"),
             Icon::Sparkles => include_bytes!("../../assets/icons/sparkles.png"),
+            Icon::GraphNodes => include_bytes!("../../assets/icons/graph-nodes.png"),
         }
     }
 }
@@ -674,6 +678,7 @@ mod tests {
             Icon::Sitemap,
             Icon::Robot,
             Icon::Sparkles,
+            Icon::GraphNodes,
         ] {
             let image = image::load_from_memory(icon.png()).expect("png");
             assert_eq!(image.width(), 48);

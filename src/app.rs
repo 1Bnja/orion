@@ -214,6 +214,26 @@ impl Tab {
         (self.who()).unwrap_or_else(|| tab_label(None, plain_title(&self.title())))
     }
 
+    /// Su lugar dentro del grupo de su repo en la barra lateral (ver `grouped_order`). Las
+    /// sueltas (sin repo) no tienen espacios reservados: quedan en el orden en que se abrieron.
+    fn slot(&self) -> Slot {
+        let Some(repo) = &self.repo else {
+            return Slot::Terminal;
+        };
+        match &self.content {
+            // Solo el mapa del repo entero ocupa su espacio; el de un worktree es una pestaña más.
+            Content::FileGraph(fg) if same_path_key(fg.root()) == same_path_key(repo) => {
+                Slot::FileGraph
+            }
+            Content::Graph(_) => Slot::Graph,
+            Content::Orchestrate(_) => Slot::Orchestrate,
+            _ if self.agent.is_some() || self.agent_run.is_some() || self.worktree.is_some() => {
+                Slot::Agent
+            }
+            _ => Slot::Terminal,
+        }
+    }
+
     /// Si es una terminal (la única que puede compartir la vista con otras).
     fn is_terminal(&self) -> bool {
         matches!(self.content, Content::Terminal(_))
@@ -474,6 +494,8 @@ pub(crate) struct Orion {
     focused: bool,
     /// La barra lateral de pestañas está oculta: la terminal usa todo el ancho.
     sidebar_hidden: bool,
+    /// La lista de «Guardados» de la barra lateral está escondida (solo se ve su rótulo).
+    saved_collapsed: bool,
     /// Aviso breve ("Salida copiada") y desde cuándo se muestra.
     toast: Option<(String, Instant)>,
     /// La limpieza de worktrees en curso: avisa su resumen al terminar.
@@ -586,6 +608,8 @@ enum Action {
     Palette,
     /// Mostrar u ocultar la barra lateral de pestañas.
     ToggleSidebar,
+    /// Desplegar o esconder la lista de «Guardados» de la barra lateral.
+    ToggleSaved,
     OpenSettings,
     OpenUsageSettings,
     /// Abrir Configuración en la sección Agentes.
@@ -608,7 +632,7 @@ enum Action {
     /// Abrir (o enfocar) la pestaña del orquestador (una tarea → varios agentes, cada uno con su
     /// modelo) del repo de la pestaña actual.
     Orchestrate,
-    /// Abrir la del repo de esa pestaña (el botón del grupo en el sidebar).
+    /// Abrir la del repo de esa pestaña (su espacio en el bloque del proyecto, en el sidebar).
     OrchestrateIn(usize),
     /// Abrir la ventana de "Nuevo proyecto": un repo y un agente, en su propia pestaña.
     NewProject,
@@ -628,6 +652,9 @@ enum Action {
     Graph(usize),
     /// Abrir (o enfocar, si ya está) la pestaña Mapa de archivos de esa pestaña.
     FileGraph(usize),
+    /// Lo mismo, del repo entero (su espacio en la barra lateral): `FileGraph` de una pestaña
+    /// de agente abriría el de su worktree.
+    RepoFileGraph(PathBuf),
     /// Poner al día el mapa del proyecto (`AGENTS.md`) del repo de esa pestaña.
     UpdateMap(usize),
     /// Fusionar la rama de esa pestaña en la rama del repo principal.
@@ -691,13 +718,28 @@ impl AgentChoice {
     }
 }
 
+/// El lugar de una pestaña dentro del grupo de su repo, en el orden en que van: primero los tres
+/// espacios reservados del proyecto (siempre en este orden, se hayan abierto cuando sea), después
+/// las terminales del repo y al final los agentes.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Slot {
+    /// El mapa de archivos del repo entero.
+    FileGraph,
+    Graph,
+    Orchestrate,
+    /// Una terminal del repo (o cualquier otra pestaña que no sea de un agente).
+    Terminal,
+    /// Una pestaña de agente: con `agent`/`agent_run` o en un worktree.
+    Agent,
+}
+
 /// El orden en que la barra lateral muestra las pestañas, dado el repo de cada una: los repos en el
-/// orden en que aparecen y, al final, las terminales sueltas. Dentro de un grupo, el orden de apertura.
-/// `parents[i]`: el índice de la pestaña de la que cuelga `i`; cada hija va justo después de
-/// su padre, en el orden en que se abrieron.
+/// orden en que aparecen y, al final, las terminales sueltas. Dentro de un grupo, por su `Slot` y,
+/// en el mismo, por orden de apertura. `parents[i]`: el índice de la pestaña de la que cuelga
+/// `i`; cada hija va justo después de su padre, en el orden en que se abrieron.
 fn grouped_order(
     repos: &[Option<&PathBuf>],
-    worktrees: &[bool],
+    slots: &[Slot],
     parents: &[Option<usize>],
 ) -> Vec<usize> {
     let parent = |i: usize| parents.get(i).copied().flatten();
@@ -713,7 +755,7 @@ fn grouped_order(
         let group = repos[i]
             .and_then(|r| firsts.iter().position(|x| *x == r))
             .unwrap_or(usize::MAX);
-        (group, u8::from(worktrees.get(i).copied().unwrap_or(false)))
+        (group, slots.get(i).copied().unwrap_or(Slot::Terminal))
     });
     let children = |p: usize| (0..repos.len()).filter(move |&i| parent(i) == Some(p));
     order
@@ -856,6 +898,7 @@ impl Orion {
             saved: project::load_saved(),
             focused: true,
             sidebar_hidden: false,
+            saved_collapsed: false,
             toast: None,
             cleaning: None,
             closing: mpsc::channel(),
@@ -908,9 +951,9 @@ impl Orion {
     /// Los índices de `tabs` en el orden en que los muestra la barra lateral (y en que se navega).
     fn tab_order(&self) -> Vec<usize> {
         let repos: Vec<Option<&PathBuf>> = self.tabs.iter().map(|t| t.repo.as_ref()).collect();
-        let worktrees: Vec<bool> = self.tabs.iter().map(|t| t.worktree.is_some()).collect();
+        let slots: Vec<Slot> = self.tabs.iter().map(Tab::slot).collect();
         let parents: Vec<Option<usize>> = (0..self.tabs.len()).map(|i| self.parent_of(i)).collect();
-        grouped_order(&repos, &worktrees, &parents)
+        grouped_order(&repos, &slots, &parents)
     }
 
     /// El índice de la pestaña de la que cuelga la `i`, si sigue abierta. Solo un nivel: si el
@@ -1515,6 +1558,11 @@ impl Orion {
             self.show_toast(t("No sé en qué carpeta estás"));
             return;
         };
+        self.open_file_graph_at(target, repo);
+    }
+
+    /// Enfoca la pestaña con el mapa de archivos de `target`, o abre una.
+    fn open_file_graph_at(&mut self, target: PathBuf, repo: Option<PathBuf>) {
         let target_key = same_path_key(&target);
         let existing = self.tabs.iter().position(|t| match &t.content {
             Content::FileGraph(fg) => same_path_key(fg.root()) == target_key,
@@ -1836,6 +1884,7 @@ impl Orion {
                     | Action::ForgetSaved(_)
                     | Action::Palette
                     | Action::ToggleSidebar
+                    | Action::ToggleSaved
                     | Action::OpenSettings
                     | Action::OpenUsageSettings
                     | Action::AddAgent
@@ -1873,6 +1922,7 @@ impl Orion {
             Action::Review(i) => self.open_review(i),
             Action::Graph(i) => self.open_graph(i),
             Action::FileGraph(i) => self.open_file_graph(i),
+            Action::RepoFileGraph(repo) => self.open_file_graph_at(repo.clone(), Some(repo)),
             Action::UpdateMap(i) => self.update_map(i),
             Action::Merge(i) => self.merge_tab(i),
             Action::Discard(i) => self.discard_tab(ctx, i),
@@ -1911,6 +1961,7 @@ impl Orion {
             }
             Action::Palette => self.palette.toggle(),
             Action::ToggleSidebar => self.sidebar_hidden = !self.sidebar_hidden,
+            Action::ToggleSaved => self.saved_collapsed = !self.saved_collapsed,
             Action::OpenSettings => self.open_menu(),
             Action::OpenUsageSettings => {
                 self.open_section_settings(ctx, settings::Section::Consumo);
@@ -3259,10 +3310,10 @@ mod tests {
         let (a, b) = (PathBuf::from("/a"), PathBuf::from("/b"));
         // abiertas: terminal, a, b, a, terminal
         let repos = [None, Some(&a), Some(&b), Some(&a), None];
-        let plain = [false; 5];
+        let plain = [Slot::Terminal; 5];
         assert_eq!(grouped_order(&repos, &plain, &[]), vec![1, 3, 2, 0, 4]);
         assert_eq!(
-            grouped_order(&[None, None], &[false, false], &[]),
+            grouped_order(&[None, None], &[Slot::Terminal; 2], &[]),
             vec![0, 1]
         );
     }
@@ -3272,17 +3323,11 @@ mod tests {
         let a = PathBuf::from("/a");
         // abiertas: agente 1, agente 2, la terminal del repo y la de prueba del agente 1.
         let repos = [Some(&a); 4];
-        let worktrees = [true, true, false, true];
+        let slots = [Slot::Agent, Slot::Agent, Slot::Terminal, Slot::Agent];
         let parents = [None, None, None, Some(0)];
-        assert_eq!(
-            grouped_order(&repos, &worktrees, &parents),
-            vec![2, 0, 3, 1]
-        );
+        assert_eq!(grouped_order(&repos, &slots, &parents), vec![2, 0, 3, 1]);
         // Sin padre (se cerró) vuelve a ser una pestaña más, al final de las ramas.
-        assert_eq!(
-            grouped_order(&repos, &worktrees, &[None; 4]),
-            vec![2, 0, 1, 3]
-        );
+        assert_eq!(grouped_order(&repos, &slots, &[None; 4]), vec![2, 0, 1, 3]);
     }
 
     #[test]
@@ -3291,10 +3336,17 @@ mod tests {
         // abiertas: agente 1, agente 2, la terminal del repo, y luego tres terminales: una del
         // agente 1, una del agente 2 (entre medio) y otra del agente 1. Todas van bajo su padre.
         let repos = [Some(&a); 6];
-        let worktrees = [true, true, false, true, true, true];
+        let slots = [
+            Slot::Agent,
+            Slot::Agent,
+            Slot::Terminal,
+            Slot::Agent,
+            Slot::Agent,
+            Slot::Agent,
+        ];
         let parents = [None, None, None, Some(0), Some(1), Some(0)];
         assert_eq!(
-            grouped_order(&repos, &worktrees, &parents),
+            grouped_order(&repos, &slots, &parents),
             vec![2, 0, 3, 5, 1, 4]
         );
     }
@@ -3304,11 +3356,48 @@ mod tests {
         let a = PathBuf::from("/a");
         // abiertas: una rama de agente, la terminal del repo, otra rama.
         let repos = [Some(&a), Some(&a), Some(&a)];
+        let slots = [Slot::Agent, Slot::Terminal, Slot::Agent];
         assert_eq!(
-            grouped_order(&repos, &[true, false, true], &[]),
+            grouped_order(&repos, &slots, &[]),
             vec![1, 0, 2],
             "primero la terminal del repo y después sus ramas, en el orden en que se abrieron"
         );
+    }
+
+    #[test]
+    fn the_reserved_tabs_go_first_in_their_order_even_when_opened_later() {
+        let (a, b) = (PathBuf::from("/a"), PathBuf::from("/b"));
+        // abiertas: terminal de a, agente de a, orquestador de a, terminal de b, grafo de a,
+        // mapa de a.
+        let repos = [Some(&a), Some(&a), Some(&a), Some(&b), Some(&a), Some(&a)];
+        let slots = [
+            Slot::Terminal,
+            Slot::Agent,
+            Slot::Orchestrate,
+            Slot::Terminal,
+            Slot::Graph,
+            Slot::FileGraph,
+        ];
+        assert_eq!(
+            grouped_order(&repos, &slots, &[]),
+            vec![5, 4, 2, 0, 1, 3],
+            "mapa, grafo y orquestador; después las terminales y al final los agentes"
+        );
+    }
+
+    #[test]
+    fn only_the_repo_map_and_the_project_views_take_a_reserved_slot() {
+        let repo = PathBuf::from("/a");
+        let mut orchestrate = Tab::orchestrate(repo.clone());
+        assert_eq!(orchestrate.slot(), Slot::Orchestrate);
+        let whole = Tab::file_graph(repo.clone(), Some(repo.clone()));
+        assert_eq!(whole.slot(), Slot::FileGraph);
+        // El mapa de un worktree es una pestaña más del repo.
+        let branch = Tab::file_graph(repo.join(".orion/worktrees/x-1"), Some(repo.clone()));
+        assert_eq!(branch.slot(), Slot::Terminal);
+        // Sin repo no hay espacios reservados.
+        orchestrate.repo = None;
+        assert_eq!(orchestrate.slot(), Slot::Terminal);
     }
 
     #[test]

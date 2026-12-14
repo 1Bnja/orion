@@ -1,6 +1,13 @@
 //! The tab sidebar: the "new tab" button, one row per tab (grouped by repo), the saved projects
 //! and the version at the bottom. Its right edge can be dragged to make it wider or narrower.
-//! Cada grupo de repo lleva, a la derecha, su orquestador, su grafo y «otro agente».
+//!
+//! Cada proyecto (repo) se lee como un bloque: su nombre, más grande, con la carpeta y el «+» a la
+//! derecha; debajo, con sangría y una línea tenue a la izquierda que abarca todo el bloque, tres
+//! espacios reservados siempre en el mismo orden (Grafo de dependencias, Grafo de git y
+//! Orquestador: la pestaña si está abierta, una fila atenuada que la abre si no), después las
+//! terminales del repo y, bajo «Agentes», las pestañas de agentes, cada una con sus hijas. El
+//! orden de las filas es el de `Orion::tab_order` (`grouped_order`), así los atajos ⌘1… y
+//! Ctrl+Tab siguen lo que se ve. «Guardados» va aparte, más abajo, y se esconde con su flecha.
 
 use super::agentbar;
 use super::chrome::{
@@ -9,7 +16,7 @@ use super::chrome::{
 };
 use super::orchestrate::Orchestrators;
 use super::{
-    Action, Content, MAC, Orion, Tab, TabDrag, custom_name, default_shell, folder_name,
+    Action, Content, MAC, Orion, Slot, Tab, TabDrag, custom_name, default_shell, folder_name,
     plain_title, render, row_title, tab_label,
 };
 use crate::blocks::Status;
@@ -19,7 +26,7 @@ use crate::pty::{SHELLS, installed_shells};
 use crate::update::{self, State as UpdateState};
 use crate::usage::{self, LimitLevel};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// A tab row has two lines: the name and a detail.
 const TAB_ROW: f32 = 42.0;
@@ -36,6 +43,12 @@ const ROW: f32 = 26.0;
 const TEXT_X: f32 = 26.0;
 /// La sangría de una pestaña hija (la terminal de «Probar» bajo su agente).
 const CHILD_INDENT: f32 = 16.0;
+/// La sangría de las filas de un proyecto, a la derecha de la línea que lo abarca.
+const GROUP_INDENT: f32 = 10.0;
+/// El nombre de un proyecto: más grande que las filas, para que se lea que todo lo de abajo es suyo.
+const PROJECT_FONT: f32 = 13.5;
+/// Los tres espacios reservados de un proyecto, en el orden en que van.
+const RESERVED: [Slot; 3] = [Slot::FileGraph, Slot::Graph, Slot::Orchestrate];
 /// Una vuelta del destello de la fila de un agente que trabaja (la misma que la banda).
 const SWEEP: f32 = 1.6;
 
@@ -245,70 +258,62 @@ fn side_button(row: Rect, line_y: f32) -> Rect {
     Rect::from_center_size(pos2(row.max.x - 15.0, row.min.y + line_y), vec2(20.0, 20.0))
 }
 
-/// The buttons of a repo header.
-struct HeaderButtons {
-    /// Another agent or a terminal in that repo.
-    plus: egui::Response,
-    /// Its Grafo tab.
-    graph: egui::Response,
-    orchestrate: egui::Response,
-}
-
-/// El nombre de un grupo de pestañas (con la carpeta delante, si es un proyecto) y los accesos del
-/// repo a su derecha.
-fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<HeaderButtons> {
+/// El nombre de un grupo de pestañas y, si es un proyecto (`repo`), su carpeta delante y el «+»
+/// a la derecha (que devuelve). Un proyecto va más grande y con más contraste; los rótulos de
+/// adentro («Agentes») y los de fuera de un proyecto («Terminales», «Guardados»), chicos y tenues.
+fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<egui::Response> {
     ui.add_space(6.0);
     let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let plus_rect = side_button(rect, ROW / 2.0);
-    let orchestrate_rect = plus_rect.translate(vec2(-22.0, 0.0));
-    let graph_rect = orchestrate_rect.translate(vec2(-22.0, 0.0));
-    let end = if repo.is_some() {
-        graph_rect
-    } else {
-        plus_rect
-    };
-    // La carpeta va solo en un proyecto real (no en «Terminales» ni en «Ramas de agentes») y
-    // antes de `repo?`, para que se vea siempre y no solo con el mouse encima. El texto corre a
-    // su derecha lo justo para no pisarla.
-    let mut start = 10.0;
-    if repo.is_some() {
-        draw_icon(
-            ui,
-            Icon::Folder,
-            pos2(rect.min.x + 18.0, rect.center().y),
-            theme().muted(),
+    let Some(repo) = repo else {
+        let text = Rect::from_min_max(
+            rect.min + vec2(10.0, 0.0),
+            pos2(plus_rect.min.x - 4.0, rect.max.y),
         );
-        start += 18.0;
-    }
-    let text = Rect::from_min_max(
-        rect.min + vec2(start, 0.0),
-        pos2(end.min.x - 4.0, rect.max.y),
-    );
-    label(ui.painter(), text, name, medium(11.5), theme().muted());
-    let repo = repo?;
-    // Los accesos del repo aparecen con el mouse encima (o con el menú de «+» abierto): con
-    // poco abierto, íconos fijos eran más ruido que ayuda.
-    let menu = egui::Popup::is_id_open(ui.ctx(), row.id.with("mas").with("popup"));
-    if !(ui.rect_contains_pointer(rect) || menu) {
-        row.on_hover_text(repo.display().to_string());
+        label(ui.painter(), text, name, medium(11.5), theme().muted());
         return None;
-    }
-    // Dos íconos que no se confunden: el orquestador reparte una tarea (el mismo que encabeza
-    // su ventana) y el grafo es el de git. El mapa de archivos va en el menú de «+».
-    let graph = icon_button(ui, graph_rect, row.id.with("grafo"), Icon::GitBranch);
-    let orchestrate = icon_button(
+    };
+    // La carpeta se ve siempre, no solo con el mouse encima; el texto corre a su derecha lo justo
+    // para no pisarla.
+    draw_icon(
         ui,
-        orchestrate_rect,
-        row.id.with("orquestar"),
-        Icon::Sitemap,
+        Icon::Folder,
+        pos2(rect.min.x + 14.0, rect.center().y),
+        theme().secondary(),
     );
-    let plus = icon_button(ui, plus_rect, row.id.with("mas"), Icon::Plus);
+    let text = Rect::from_min_max(
+        rect.min + vec2(TEXT_X, 0.0),
+        pos2(plus_rect.min.x - 4.0, rect.max.y),
+    );
+    label(ui.painter(), text, name, medium(PROJECT_FONT), theme().fg);
+    // El «+» aparece con el mouse encima (o con su menú abierto): fijo era más ruido que ayuda.
+    let plus_id = row.id.with("mas");
+    let menu = egui::Popup::is_id_open(ui.ctx(), plus_id.with("popup"));
+    let shown = ui.rect_contains_pointer(rect) || menu;
     row.on_hover_text(repo.display().to_string());
-    Some(HeaderButtons {
-        plus: plus.on_hover_text(t("Otro agente en este proyecto")),
-        graph: graph.on_hover_text(t("Ver grafo de ramas")),
-        orchestrate: orchestrate.on_hover_text(t("Orquestar este proyecto")),
+    shown.then(|| {
+        let plus = icon_button(ui, plus_rect, plus_id, Icon::Plus);
+        plus.on_hover_text(t("Otro agente en este proyecto"))
     })
+}
+
+/// El nombre de un espacio reservado, el mismo con la pestaña abierta o cerrada.
+fn reserved_name(slot: Slot) -> &'static str {
+    match slot {
+        Slot::FileGraph => t("Grafo de dependencias"),
+        Slot::Graph => t("Grafo de git"),
+        _ => t("Orquestador"),
+    }
+}
+
+/// El ícono que lleva delante el título de una pestaña que no es una terminal.
+fn view_icon(content: &Content) -> Option<Icon> {
+    match content {
+        Content::FileGraph(_) => Some(Icon::GraphNodes),
+        Content::Graph(_) => Some(Icon::GitBranch),
+        Content::Orchestrate(_) => Some(Icon::Sitemap),
+        Content::Terminal(_) => None,
+    }
 }
 
 impl Orion {
@@ -504,49 +509,154 @@ impl Orion {
     /// One row per tab, grouped by repo: the repos in the order they appear and the loose
     /// terminals last. Without any repo open the list is flat.
     fn tab_rows(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        let has_repos = self.tabs.iter().any(|t| t.repo.is_some());
-        let mut shown: Option<Option<&PathBuf>> = None;
-        // Si ya se puso el rótulo de las ramas de este repo (`tab_order` las deja al final), y si
-        // el grupo tiene una terminal del repo de la que haya que separarlas.
-        let (mut branches, mut parent) = (false, false);
-        for (place, i) in self.tab_order().into_iter().enumerate() {
-            let tab = &self.tabs[i];
-            if has_repos && shown != Some(tab.repo.as_ref()) {
-                let name = tab
-                    .repo
-                    .as_deref()
-                    .map_or(t("Terminales").into(), folder_name);
-                // En el título del grupo, cuántos agentes de ese repo están trabajando ahora.
-                let working = self.working_in(tab.repo.as_deref());
-                let title = match working {
-                    0 => name.clone(),
-                    1 => tf("{nombre}  ·  1 trabajando", &[("nombre", &name)]),
-                    n => tf(
-                        "{nombre}  ·  {n} trabajando",
-                        &[("nombre", &name), ("n", &n.to_string())],
-                    ),
-                };
-                if let Some(buttons) = group_header(ui, &title, tab.repo.as_deref()) {
-                    self.repo_menu(&buttons.plus, i, action);
-                    if buttons.graph.clicked() {
-                        *action = Some(Action::Graph(i));
-                    }
-                    if buttons.orchestrate.clicked() {
-                        *action = Some(Action::OrchestrateIn(i));
+        // (lugar en la barra, índice en `tabs`): el lugar es el del atajo ⌘1….
+        let order: Vec<(usize, usize)> = self.tab_order().into_iter().enumerate().collect();
+        if !self.tabs.iter().any(|t| t.repo.is_some()) {
+            for &(place, i) in &order {
+                self.tab_row(ui, i, place, action);
+            }
+            return;
+        }
+        let mut rest = order.as_slice();
+        while let Some(&(_, first)) = rest.first() {
+            let repo = self.tabs[first].repo.as_deref();
+            // Una hija va con su padre aunque su repo sea otro: si no, abriría un grupo suelto.
+            let len = 1
+                + (rest[1..].iter())
+                    .take_while(|&&(_, i)| {
+                        self.parent_of(i).is_some() || self.tabs[i].repo.as_deref() == repo
+                    })
+                    .count();
+            let (group, after) = rest.split_at(len);
+            match repo {
+                Some(repo) => self.project_rows(ui, repo, group, action),
+                None => {
+                    group_header(ui, t("Terminales"), None);
+                    for &(place, i) in group {
+                        self.tab_row(ui, i, place, action);
                     }
                 }
-                (shown, branches, parent) = (Some(tab.repo.as_ref()), false, false);
             }
-            // Dentro de un repo, sus ramas van bajo su propio rótulo: arriba queda la terminal
-            // del repo (la «padre»), abajo los agentes, cada uno en la suya.
-            if tab.worktree.is_some() && !branches {
-                branches = true;
-                if parent {
-                    group_header(ui, t("Ramas de agentes"), None);
+            rest = after;
+        }
+    }
+
+    /// El bloque de un proyecto: su nombre, sus tres espacios reservados, sus terminales y sus
+    /// agentes. `group` son sus pestañas, en el orden de `tab_order` (las reservadas primero).
+    fn project_rows(
+        &self,
+        ui: &mut egui::Ui,
+        repo: &Path,
+        group: &[(usize, usize)],
+        action: &mut Option<Action>,
+    ) {
+        // Cualquier pestaña del repo sirve para las acciones que lo buscan por una pestaña.
+        let any = group[0].1;
+        let name = folder_name(repo);
+        // En el título, cuántos agentes de ese repo están trabajando ahora.
+        let title = match self.working_in(Some(repo)) {
+            0 => name.clone(),
+            1 => tf("{nombre}  ·  1 trabajando", &[("nombre", &name)]),
+            n => tf(
+                "{nombre}  ·  {n} trabajando",
+                &[("nombre", &name), ("n", &n.to_string())],
+            ),
+        };
+        if let Some(plus) = group_header(ui, &title, Some(repo)) {
+            self.repo_menu(&plus, any, action);
+        }
+        let mut style = (**ui.style()).clone();
+        style.spacing.indent = GROUP_INDENT;
+        style.visuals.indent_has_left_vline = false;
+        let body = ui.scope(|ui| {
+            ui.set_style(style);
+            ui.indent(repo, |ui| {
+                // Las de `group` que ocupan un espacio reservado ya van primero (`grouped_order`).
+                for slot in RESERVED {
+                    match group.iter().find(|&&(_, i)| self.tabs[i].slot() == slot) {
+                        Some(&(place, i)) => self.tab_row(ui, i, place, action),
+                        None => self.reserved_row(ui, repo, slot, any, action),
+                    }
                 }
+                let mut agents = false;
+                for &(place, i) in group {
+                    let slot = self.tabs[i].slot();
+                    if RESERVED.contains(&slot) {
+                        continue;
+                    }
+                    // El rótulo antes del primer agente; una hija va con su padre, sin rótulo.
+                    if slot == Slot::Agent && !agents && self.parent_of(i).is_none() {
+                        agents = true;
+                        group_header(ui, t("Agentes"), None);
+                    }
+                    self.tab_row(ui, i, place, action);
+                }
+            })
+        });
+        // Una línea tenue a la izquierda, del nombre a la última fila: el bloque se lee como uno
+        // solo sin cajas que peleen con el fondo de la fila activa (sirve igual en temas claros).
+        let rect = body.inner.response.rect;
+        let x = rect.min.x - GROUP_INDENT + 4.0;
+        let line = Stroke::new(1.0, theme().line());
+        ui.painter()
+            .vline(x, rect.min.y + 2.0..=rect.max.y - 2.0, line);
+    }
+
+    /// Un espacio reservado sin su pestaña: una fila atenuada que la abre. `tab` es cualquier
+    /// pestaña del repo.
+    fn reserved_row(
+        &self,
+        ui: &mut egui::Ui,
+        repo: &Path,
+        slot: Slot,
+        tab: usize,
+        action: &mut Option<Action>,
+    ) {
+        let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+        let (icon, open, tip) = match slot {
+            Slot::FileGraph => (
+                Icon::GraphNodes,
+                Action::RepoFileGraph(repo.to_path_buf()),
+                t("Abrir el grafo de dependencias del proyecto"),
+            ),
+            Slot::Graph => (Icon::GitBranch, Action::Graph(tab), t("Ver grafo de ramas")),
+            _ => (
+                Icon::Sitemap,
+                Action::OrchestrateIn(tab),
+                t("Orquestar este proyecto"),
+            ),
+        };
+        let color = if row.hovered() {
+            ui.painter().rect_filled(rect, RADIUS, theme().hover());
+            theme().secondary()
+        } else {
+            theme().muted()
+        };
+        // El ícono y el nombre en el mismo lugar que cuando la pestaña está abierta.
+        let center = pos2(rect.min.x + TEXT_X + LOGO / 2.0, rect.center().y);
+        draw_icon_size(ui, icon, center, color, LOGO);
+        let mut text = Rect::from_min_max(
+            pos2(rect.min.x + TEXT_X + LOGO_SPACE, rect.min.y),
+            pos2(rect.max.x - 10.0, rect.max.y),
+        );
+        // Un plan en marcha se sigue viendo con la pestaña cerrada: su avance, a la derecha.
+        if slot == Slot::Orchestrate {
+            let detail = orchestrate_detail(&self.orchestrate, repo);
+            if !detail.state.is_empty() {
+                let drawn = ui.painter().text(
+                    pos2(text.max.x, rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    &detail.state,
+                    FontId::proportional(11.5),
+                    detail.color,
+                );
+                text.max.x = drawn.min.x - 8.0;
             }
-            parent |= tab.worktree.is_none();
-            self.tab_row(ui, i, place, action);
+        }
+        let font = FontId::proportional(13.0);
+        label(ui.painter(), text, reserved_name(slot), font, color);
+        if row.on_hover_text(tip).clicked() {
+            *action = Some(open);
         }
     }
 
@@ -742,15 +852,18 @@ impl Orion {
             draw_logo(ui, logo, title_line.left_center(), tint);
             title_line.min.x += LOGO_SPACE;
             title = plain_title(&title).to_string();
-        } else if matches!(tab.content, Content::Orchestrate(_)) {
+        } else if let Some(icon) = view_icon(&tab.content) {
             let center = title_line.left_center() + vec2(LOGO / 2.0, 0.0);
-            draw_icon_size(ui, Icon::Sitemap, center, tint, LOGO);
+            draw_icon_size(ui, icon, center, tint, LOGO);
             title_line.min.x += LOGO_SPACE;
         }
         // Una pestaña de agente dice arriba solo quién trabaja (el agente, o su modelo en las de
-        // un plan): la carpeta ya está en su grupo y la tarea, en su propia línea.
+        // un plan): la carpeta ya está en su grupo y la tarea, en su propia línea. La de un espacio
+        // reservado se llama como su espacio, abierta o no.
+        let slot = tab.slot();
         let auto = match tab.who() {
             Some(who) => who,
+            None if RESERVED.contains(&slot) => reserved_name(slot).into(),
             None => tab_label(tab.agent.as_deref(), &title),
         };
         let title = row_title(tab.custom_title.as_deref(), auto);
@@ -919,8 +1032,22 @@ impl Orion {
         let closed: Vec<usize> = (0..self.saved.len())
             .filter(|&i| !self.repo_busy(&self.saved[i].dir))
             .collect();
-        if !closed.is_empty() {
-            group_header(ui, t("Guardados"), None);
+        if closed.is_empty() {
+            return;
+        }
+        // Aparte de lo abierto: un espacio claro y un separador antes de su rótulo.
+        if !self.tabs.is_empty() {
+            ui.add_space(12.0);
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            let x = line.x_range().shrink(6.0);
+            ui.painter()
+                .hline(x, line.center().y, Stroke::new(1.0, theme().line()));
+        }
+        if self.saved_header(ui).clicked() {
+            *action = Some(Action::ToggleSaved);
+        }
+        if self.saved_collapsed {
+            return;
         }
         for i in closed {
             let saved = &self.saved[i];
@@ -958,6 +1085,31 @@ impl Orion {
                 *action = Some(Action::OpenSaved(i));
             }
         }
+    }
+
+    /// El rótulo «Guardados», chico y tenue como los otros, con la flecha que despliega y esconde
+    /// la lista: hacia abajo desplegada, hacia la derecha escondida. Un clic en toda la fila sirve.
+    fn saved_header(&self, ui: &mut egui::Ui) -> egui::Response {
+        ui.add_space(4.0);
+        let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+        let color = if row.hovered() {
+            ui.painter().rect_filled(rect, RADIUS, theme().hover());
+            theme().secondary()
+        } else {
+            theme().muted()
+        };
+        let text = Rect::from_min_max(
+            rect.min + vec2(10.0, 0.0),
+            pos2(rect.max.x - 28.0, rect.max.y),
+        );
+        label(ui.painter(), text, t("Guardados"), medium(11.5), color);
+        let (chevron, tip) = if self.saved_collapsed {
+            (Icon::ChevronRight, t("Mostrar los guardados"))
+        } else {
+            (Icon::Chevron, t("Esconder los guardados"))
+        };
+        draw_icon(ui, chevron, pos2(rect.max.x - 14.0, rect.center().y), color);
+        row.on_hover_text(tip)
     }
 
     /// El total de hoy abre el desglose y los topes configurados.

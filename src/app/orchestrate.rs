@@ -998,7 +998,7 @@ impl Orion {
         }
     }
 
-    /// El botón del sidebar: el orquestador del repo de la pestaña `i`.
+    /// Su espacio en el sidebar: el orquestador del repo de la pestaña `i`.
     pub(super) fn orchestrate_in(&mut self, i: usize) {
         if let Some(repo) = self.tabs.get(i).and_then(|t| t.repo.clone()) {
             self.open_orchestrate_tab(repo);
