@@ -214,24 +214,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "Nueva rama en {nombre}",
-        [
-            "New branch in {nombre}",
-            "Nova branch em {nombre}",
-            "Nouvelle branche dans {nombre}",
-            "Neuer Branch in {nombre}",
-        ],
-    ),
-    (
-        "En la carpeta del repo",
-        [
-            "In the repo folder",
-            "Na pasta do repo",
-            "Dans le dossier du dépôt",
-            "Im Repo-Ordner",
-        ],
-    ),
-    (
         "No hay agentes",
         ["No agents", "Nenhum agente", "Aucun agent", "Keine Agenten"],
     ),
