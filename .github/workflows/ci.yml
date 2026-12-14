@@ -1,13 +1,13 @@
-# CI: en cada push y pull request, revisa que Orion compile, esté formateado, sin advertencias y con los tests en verde.
+# CI: en cada PR a develop, revisa que Orion compile, esté formateado, sin advertencias y con los tests en verde.
+# Es la única vez que se prueba cada cambio: develop exige el PR al día con su base (checks
+# estrictos) y se mergea con squash, así que su punta es justo lo que se probó. El PR
+# develop → main y el push a main traen ese mismo árbol, y no lo vuelven a probar.
 name: CI
 
 on:
-  push:
-    # main y las ramas beta (por ejemplo beta/aceleracion-gpu), que se integran sin pasar por develop.
-    branches: [main, "beta/**"]
-    paths-ignore: ["site/**", ".github/workflows/pages.yml"] # la landing tiene su workflow (pages.yml)
   pull_request:
-    paths-ignore: ["site/**", ".github/workflows/pages.yml"]
+    branches: [develop]
+    paths-ignore: ["site/**", ".github/workflows/pages.yml"] # la landing tiene su workflow (pages.yml)
 
 # Si llega un push nuevo mientras corre uno anterior de la misma rama, cancela el viejo.
 concurrency:

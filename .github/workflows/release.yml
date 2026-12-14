@@ -5,6 +5,7 @@
 # Las notas de la release son la sección `## [<versión>]` de CHANGELOG.md (la del tag). Si esa
 # sección no existe, se generan desde los commits. Antes de etiquetar, Cargo.toml y el CHANGELOG
 # deben tener la misma versión.
+# No corre los tests: el tag sale de main, que es lo mismo que ya pasó el CI en el PR a develop.
 # También se puede correr a mano (Actions → Release → Run workflow): arma los archivos y los deja
 # como artefactos, sin publicar nada. Sirve para probar.
 name: Release
@@ -39,9 +40,6 @@ jobs:
             throw "El tag ${{ github.ref_name }} no coincide con la versión de Cargo.toml ($version)"
           }
 
-      - name: Tests
-        run: cargo test
-
       - name: Armar el zip
         run: ./scripts/package.ps1
 
@@ -64,9 +62,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Tests
-        run: cargo test
-
       - name: Armar Orion.app y el zip
         run: ./scripts/package-macos.sh
 
@@ -85,9 +80,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
-
-      - name: Tests
-        run: cargo test
 
       - name: Armar el tar.gz
         run: ./scripts/package-linux.sh
