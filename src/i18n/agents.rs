@@ -653,6 +653,15 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "Quitar esta imagen",
+        [
+            "Remove this image",
+            "Remover esta imagem",
+            "Retirer cette image",
+            "Dieses Bild entfernen",
+        ],
+    ),
+    (
         "subtarea",
         ["subtask", "subtarefa", "sous-tâche", "Teilaufgabe"],
     ),

@@ -79,6 +79,10 @@ pub(super) enum Intent {
     Switch(usize),
     /// Cerrar la pestaña de ese proyecto (solo si no tiene un plan en curso).
     CloseProject(usize),
+    /// Se pegó una imagen con el foco en la tarea: se guarda y se suma a la lista.
+    Paste(std::sync::Arc<egui::ColorImage>),
+    /// Quitar de la tarea la imagen con ese índice.
+    RemoveImage(usize),
 }
 
 /// Una pestaña de la fila de proyectos: el nombre de la carpeta del repo, su ruta, cómo va y si
@@ -552,6 +556,21 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
     let focus = ui
         .ctx()
         .animate_bool_with_time(id.with("foco"), focused, 0.08);
+    // Con el foco en la tarea, una imagen pegada va a su lista; el campo no la muestra.
+    if focused {
+        let pasted = ui.input_mut(|i| {
+            let mut found = Vec::new();
+            i.events.retain(|e| match e {
+                egui::Event::PasteImage(image) => {
+                    found.push(image.clone());
+                    false
+                }
+                _ => true,
+            });
+            found
+        });
+        out.extend(pasted.into_iter().map(Intent::Paste));
+    }
     egui::Frame::new()
         .fill(tint(0.028))
         .stroke(Stroke::new(1.0, tint(0.14 + 0.22 * focus)))
@@ -575,6 +594,26 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
                 edit.request_focus();
             }
         });
+    if !o.images.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (k, path) in o.images.iter().enumerate() {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned();
+                overlay::badge(ui, &name, dim_text()).on_hover_text(path.display().to_string());
+                let (rect, _) = ui.allocate_exact_size(vec2(18.0, 26.0), Sense::hover());
+                let rect = Rect::from_center_size(rect.center(), vec2(18.0, 18.0));
+                let id = ui.scope_id().with(("quitar-imagen", k));
+                let close = chrome::icon_button(ui, rect, id, Icon::Close);
+                if close.on_hover_text(t("Quitar esta imagen")).clicked() {
+                    out.push(Intent::RemoveImage(k));
+                }
+            }
+        });
+    }
     ui.horizontal(|ui| {
         ui.set_height(26.0);
         note(ui, t("Empezar con:"));
@@ -736,7 +775,7 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
 
 /// Por qué no se puede planificar todavía; None = se puede.
 fn plan_blocker(o: &Orchestrate, team: &[Member]) -> Option<&'static str> {
-    if o.task.trim().is_empty() {
+    if o.task.trim().is_empty() && o.images.is_empty() {
         Some(t("Escribe la tarea para continuar"))
     } else if !team
         .iter()

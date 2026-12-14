@@ -19,6 +19,7 @@ mod view;
 pub(super) use view::{display_name, group_name, member_group};
 
 use super::overlay;
+use super::session::save_pasted_image;
 use super::{AgentStatus, AgentWatch, Orion, Tab, folder_name, same_path_key};
 use crate::agents::BranchSummary;
 use crate::file_graph::FileGraph;
@@ -27,7 +28,7 @@ use crate::orchestrator::{
     Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, TASK_PROMPT, add_subtask, agent_command,
     dependency_notes, forbid_parallel, gate, has_commits, launch_blocker, map_files,
     prepare_worktree, project_check, project_instructions, project_run, remove_subtask, run_check,
-    suggest_executors, task_text, toggle_dependency, write_task,
+    suggest_executors, task_text, toggle_dependency, with_images, write_task,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -245,6 +246,10 @@ impl Run {
 /// El orquestador de un proyecto.
 pub(super) struct Orchestrate {
     task: String,
+    /// Las imágenes pegadas en la tarea: la ruta de cada PNG, en el orden en que se pegaron.
+    images: Vec<PathBuf>,
+    /// Las que se están guardando en un hilo: cada una llega por su canal con la ruta de su PNG.
+    pasting: Vec<Receiver<PathBuf>>,
     /// El repo raíz donde se planifica y se crean los worktrees: identifica al orquestador.
     dir: PathBuf,
     /// Lo escribe el hilo que planifica. Cancelar pone uno nuevo: el hilo viejo escribe en el suyo y nadie lo mira.
@@ -304,6 +309,8 @@ impl Default for Orchestrate {
     fn default() -> Self {
         Self {
             task: String::new(),
+            images: Vec::new(),
+            pasting: Vec::new(),
             dir: PathBuf::new(),
             step: Arc::new(Mutex::new(Step::Writing)),
             planner: Planner::default(),
@@ -758,7 +765,10 @@ impl Orchestrate {
 
     /// Sin tarea escrita, sin planificación y sin plan: nada que perder si se olvida.
     fn idle(&self) -> bool {
-        self.plan.is_empty() && self.task.trim().is_empty() && matches!(self.step(), Step::Writing)
+        self.plan.is_empty()
+            && self.task.trim().is_empty()
+            && self.images.is_empty()
+            && matches!(self.step(), Step::Writing)
     }
 
     /// Cómo va, para su pestaña.
@@ -788,6 +798,7 @@ impl Orchestrate {
     /// abierta, lista para otra tarea. El archivo se pone al día al final del frame (`advance_plan`).
     fn forget(&mut self) {
         (self.plan, self.paused) = (Vec::new(), false);
+        (self.images, self.pasting) = (Vec::new(), Vec::new());
         self.starting = None;
         self.cleanup = None;
         (self.expanded, self.linking) = (None, None);
@@ -796,6 +807,20 @@ impl Orchestrate {
 
     fn set(&mut self, step: Step) {
         self.step = Arc::new(Mutex::new(step));
+    }
+
+    /// Suma a la tarea las imágenes que ya se guardaron, en el orden en que llegaron.
+    fn poll_pastes(&mut self) {
+        let mut saved = Vec::new();
+        self.pasting.retain(|rx| match rx.try_recv() {
+            Ok(path) => {
+                saved.push(path);
+                false
+            }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => false,
+        });
+        self.images.extend(saved);
     }
 
     /// Si la subtarea `i` quedó por revisar y el proyecto tiene `.orion/check`, pasa a
@@ -1095,6 +1120,7 @@ impl Orion {
                     {
                         self.orchestrate.open = false;
                         o.task = String::new();
+                        (o.images, o.pasting) = (Vec::new(), Vec::new());
                         (o.expanded, o.linking) = (None, None);
                         o.set(Step::Writing);
                         launch = Some((k, subtasks));
@@ -1142,6 +1168,11 @@ impl Orion {
                     }
                 }
                 Intent::CloseInspect => o.inspecting = None,
+                Intent::Paste(image) => o.pasting.push(save_pasted_image(ctx, image)),
+                Intent::RemoveImage(i) if i < o.images.len() => {
+                    o.images.remove(i);
+                }
+                Intent::RemoveImage(_) => {}
                 // Antes de lanzar va al plan que se revisa; en marcha, al plan lanzado.
                 Intent::Auto(round, on) if o.plan.is_empty() => o.edit(Intent::Auto(round, on)),
                 Intent::Auto(round, on) => set_auto(o.plan.iter_mut().map(|(s, _)| s), round, on),
@@ -1249,7 +1280,7 @@ impl Orion {
             self.settings.complex_executor.clone(),
         );
         let (task, dir, step, planner, ctx) = (
-            o.task.clone(),
+            with_images(&o.task, &o.images),
             o.dir.clone(),
             o.step.clone(),
             o.planner.clone(),
@@ -1314,6 +1345,7 @@ impl Orion {
         for k in 0..self.orchestrate.list.len() {
             let mut mine = self.advance_one(ctx, k);
             let o = &mut self.orchestrate.list[k];
+            o.poll_pastes();
             if let Some(rx) = &o.integrating {
                 match rx.try_recv() {
                     Ok(text) => {
