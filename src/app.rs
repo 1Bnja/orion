@@ -70,7 +70,7 @@ use panes::{Side, Split};
 use portable_pty::{Child, MasterPty};
 use project::Project;
 use session::{AgentStatus, AgentWatch, Session};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -83,6 +83,9 @@ enum Content {
     Graph(Box<graph::GraphTab>),
     /// El mapa de archivos y dependencias de una carpeta (`FileGraphTab`).
     FileGraph(Box<file_graph::FileGraphTab>),
+    /// El orquestador del repo: su estado vive en `Orion::orchestrate` (lo busca por esta ruta),
+    /// así cerrar la pestaña no pierde el plan. Como el Grafo, sin shell ni splits.
+    Orchestrate(PathBuf),
 }
 
 /// Una pestaña: una fila de la barra lateral y, en la vista, un panel.
@@ -161,6 +164,13 @@ impl Tab {
         tab
     }
 
+    /// La pestaña del orquestador de `repo` (ver `Content::Orchestrate`).
+    fn orchestrate(repo: PathBuf) -> Self {
+        let mut tab = Self::with(Content::Orchestrate(repo.clone()), 0);
+        tab.repo = Some(repo);
+        tab
+    }
+
     fn with(content: Content, focus: u64) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
@@ -192,7 +202,7 @@ impl Tab {
     fn panes(&self) -> Option<&Split<Session>> {
         match &self.content {
             Content::Terminal(panes) => Some(panes),
-            Content::Graph(_) | Content::FileGraph(_) => None,
+            Content::Graph(_) | Content::FileGraph(_) | Content::Orchestrate(_) => None,
         }
     }
 
@@ -212,7 +222,7 @@ impl Tab {
     fn panes_mut(&mut self) -> Option<&mut Split<Session>> {
         match &mut self.content {
             Content::Terminal(panes) => Some(panes),
-            Content::Graph(_) | Content::FileGraph(_) => None,
+            Content::Graph(_) | Content::FileGraph(_) | Content::Orchestrate(_) => None,
         }
     }
 
@@ -226,13 +236,14 @@ impl Tab {
         self.panes_mut()?.get_mut(focus)
     }
 
-    /// El título del panel con foco, o "Grafo" / "Mapa de archivos".
+    /// El título del panel con foco, o "Grafo" / "Mapa de archivos" / "Orquestador".
     fn title(&self) -> String {
         match &self.content {
             Content::Terminal(_) => self
                 .focused()
                 .map_or_else(|| t("Grafo").into(), Session::title),
             Content::Graph(_) => t("Grafo").into(),
+            Content::Orchestrate(_) => t("Orquestador").into(),
             Content::FileGraph(fg) => {
                 if self.repo.is_some() {
                     t("Mapa de archivos").into()
@@ -449,7 +460,8 @@ pub(crate) struct Orion {
     settings: Settings,
     menu: SettingsMenu,
     palette: Palette,
-    /// Un orquestador por proyecto (repo raíz) y su ventana.
+    /// Un orquestador por proyecto (repo raíz); cada uno se ve en su pestaña
+    /// (`Content::Orchestrate`).
     orchestrate: orchestrate::Orchestrators,
     /// Tokens y costo de hoy y de los agentes del plan.
     usage: crate::usage::Monitor,
@@ -593,10 +605,10 @@ enum Action {
     Agent(usize),
     /// Abrir el agente preinstalado con ese índice en `agents::PROVIDERS`.
     Provider(usize),
-    /// Abrir la ventana del orquestador (una tarea → varios agentes, cada uno con su modelo) en
-    /// el repo de la pestaña actual.
+    /// Abrir (o enfocar) la pestaña del orquestador (una tarea → varios agentes, cada uno con su
+    /// modelo) del repo de la pestaña actual.
     Orchestrate,
-    /// Abrirla en el orquestador del repo de esa pestaña (el botón del grupo en el sidebar).
+    /// Abrir la del repo de esa pestaña (el botón del grupo en el sidebar).
     OrchestrateIn(usize),
     /// Abrir la ventana de "Nuevo proyecto": un repo y un agente, en su propia pestaña.
     NewProject,
@@ -1450,6 +1462,10 @@ impl Orion {
             Content::Terminal(panes) => (panes.into_leaves().into_iter())
                 .map(|session| (session.shell.master, session.shell.child))
                 .collect(),
+            Content::Orchestrate(dir) => {
+                self.orchestrate.closed(&dir);
+                Vec::new()
+            }
             Content::Graph(_) | Content::FileGraph(_) => Vec::new(),
         };
         if self.tabs.is_empty() {
@@ -2028,11 +2044,7 @@ impl Orion {
         // renombra una pestaña, tampoco: la terminal activa pide el foco en cada frame y se lo
         // quitaría al campo del nombre.
         let renaming = sidebar::renaming(&ctx);
-        let menu_open = self.menu.open
-            || self.palette.open
-            || self.orchestrate.open
-            || self.project.open
-            || renaming;
+        let menu_open = self.menu.open || self.palette.open || self.project.open || renaming;
         // The panes float inside the frame: a gap on the right, below and between them. The
         // title bar and the sidebar already frame the other two sides.
         let left = if self.sidebar_hidden { PANE_GAP } else { 0.0 };
@@ -2040,10 +2052,9 @@ impl Orion {
             area.min + egui::vec2(left, 0.0),
             area.max - egui::Vec2::splat(PANE_GAP),
         );
-        // Con una ventana de Orion encima, el teclado no es del Grafo.
+        // Con una ventana de Orion encima, el teclado no es del Grafo ni del orquestador.
         let keys = !(self.menu.open
             || self.palette.open
-            || self.orchestrate.open
             || self.project.open
             || self.review.is_some()
             || renaming);
@@ -2218,7 +2229,9 @@ impl Orion {
             && let Some((k, i)) = self.orchestrate.working_subtask(pane)
         {
             self.finish_subtask(&ctx, k, i);
-            self.orchestrate.open_plan(k);
+            if let Some(dir) = self.orchestrate.dir(k).map(Path::to_path_buf) {
+                self.open_orchestrate_tab(dir);
+            }
         }
         if let Some(text) = toast {
             self.show_toast(text);
@@ -2238,8 +2251,8 @@ impl Orion {
         open_menu
     }
 
-    /// Una pestaña Grafo o Mapa de archivos, que ocupa toda la vista: un solo "panel", con el
-    /// mismo marco y fondo que una terminal.
+    /// Una pestaña Grafo, Mapa de archivos u Orquestador, que ocupa toda la vista: un solo
+    /// "panel", con el mismo marco y fondo que una terminal.
     fn draw_alone(
         &mut self,
         ui: &mut egui::Ui,
@@ -2251,25 +2264,34 @@ impl Orion {
         let frame = surface(theme().sidebar());
         let hole = [inner.shrink(1.0)];
         chrome::paint_around(ui.painter(), area, hole, PANE_RADIUS - 1.0, frame);
-        let salt = match self.tabs[i].content {
-            Content::Graph(_) => "grafo",
-            _ => "mapa-archivos",
+        let (salt, orchestrate) = match &self.tabs[i].content {
+            Content::Graph(_) => ("grafo", None),
+            Content::Orchestrate(dir) => ("orquestador", Some(dir.clone())),
+            _ => ("mapa-archivos", None),
         };
         let builder = egui::UiBuilder::new().max_rect(inner).id_salt(salt);
         let mut pane_ui = ui.new_child(builder);
         egui::Frame::central_panel(pane_ui.style())
             .fill(surface(theme().bg))
             .corner_radius(PANE_RADIUS)
-            .show(&mut pane_ui, |ui| match &mut self.tabs[i].content {
-                Content::Graph(graph) => {
-                    graph.keys = keys;
-                    graph.ui(ui);
+            .show(&mut pane_ui, |ui| {
+                // El orquestador necesita todo `Orion` (abre y cierra pestañas): no se toma la
+                // pestaña prestada.
+                if let Some(dir) = &orchestrate {
+                    self.orchestrate_tab(ui, dir, keys);
+                    return;
                 }
-                Content::FileGraph(fg) => {
-                    fg.keys = keys;
-                    fg.ui(ui);
+                match &mut self.tabs[i].content {
+                    Content::Graph(graph) => {
+                        graph.keys = keys;
+                        graph.ui(ui);
+                    }
+                    Content::FileGraph(fg) => {
+                        fg.keys = keys;
+                        fg.ui(ui);
+                    }
+                    Content::Terminal(_) | Content::Orchestrate(_) => {}
                 }
-                Content::Terminal(_) => {}
             });
         let stroke = egui::Stroke::new(1.0, theme().line());
         ui.painter()
@@ -2825,7 +2847,7 @@ impl eframe::App for Orion {
                 Content::FileGraph(fg) => {
                     fg.poll(ctx, i == self.active);
                 }
-                Content::Terminal(_) => {}
+                Content::Terminal(_) | Content::Orchestrate(_) => {}
             }
         }
         // "Abrir una terminal aquí" en un worktree: igual que "Terminal en la carpeta del repo".
@@ -2936,17 +2958,17 @@ impl eframe::App for Orion {
             self.menu.open = false;
         } else if !self.menu.open
             && !self.palette.open
-            && !self.orchestrate.open
             && !self.project.open
             && self.close_ask.is_none()
             && !sidebar::renaming(&ctx)
             && !toggle
             && let Some(session) = self.session()
         {
-            // En una pestaña Grafo no hay shell: el teclado queda para la vista.
+            // En una pestaña Grafo u Orquestador no hay shell (`session` es None, y no comparten
+            // la vista con una terminal): el teclado queda para la vista y su campo de texto.
             session.send_input(ui);
         }
-        // Con el menú, la paleta o el orquestador abiertos, el teclado es para ellos, no para la shell.
+        // Con el menú o la paleta abiertos, el teclado es para ellos, no para la shell.
 
         let area = ui.available_rect_before_wrap();
         if empty {
@@ -2986,9 +3008,6 @@ impl eframe::App for Orion {
         self.settings_window(&ctx);
         if let Some(action) = self.review_window(&ctx) {
             self.apply_action(&ctx, action);
-        }
-        if let Some((k, subtasks)) = self.orchestrate_window(&ctx) {
-            self.launch_plan(&ctx, k, subtasks);
         }
         self.advance_plan(&ctx);
         self.finish_worktrees();

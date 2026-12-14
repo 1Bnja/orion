@@ -1,4 +1,4 @@
-//! La ventana del orquestador: escribes la tarea, Claude Code la planifica en un hilo aparte,
+//! El orquestador, en su pestaña: escribes la tarea, Claude Code la planifica en un hilo aparte,
 //! revisas y editas las subtareas, sus modelos y sus dependencias, y con un clic se abre una pestaña
 //! de agente por cada una.
 //! Las que dependen de otras (`after`) esperan: arrancan, desde las ramas de aquellas, cuando sus
@@ -7,9 +7,10 @@
 //! `diff --stat`, y puedes aprobar, pedir cambios o descartar. Al aprobarlas todas, «Integrar»
 //! fusiona sus ramas en una `feat/…` nueva, por rondas. «Revisar cambios» abre el diff entero de
 //! una subtarea (`review`), y una ronda con «Aprobar sola» se aprueba sin esperarte.
-//! Hay un orquestador por proyecto (repo raíz), cada uno con su tarea, su planificación y su plan;
-//! todos avanzan en cada frame aunque la ventana muestre uno solo, y arriba de ella una pestaña
-//! por proyecto deja cambiar de uno a otro.
+//! Hay un orquestador por proyecto (repo raíz), cada uno con su tarea, su planificación y su plan,
+//! y una pestaña por proyecto (`Content::Orchestrate`, como el Grafo) que lo muestra. El estado
+//! vive en `Orchestrators`, no en la pestaña: todos avanzan en cada frame aunque su pestaña no se
+//! vea o esté cerrada, y reabrirla muestra el plan igual.
 //! Cada repo recuerda entre sesiones su planificador y sus ejecutores apagados, con o sin plan.
 
 mod cleanup;
@@ -18,9 +19,8 @@ mod review;
 mod view;
 pub(super) use view::{display_name, group_name, member_group};
 
-use super::overlay;
 use super::session::save_pasted_image;
-use super::{AgentStatus, AgentWatch, Orion, Tab, folder_name, same_path_key};
+use super::{AgentStatus, AgentWatch, Content, Orion, Tab, folder_name, same_path_key};
 use crate::agents::BranchSummary;
 use crate::file_graph::FileGraph;
 use crate::i18n::{t, tf};
@@ -219,7 +219,7 @@ impl Run {
         }
     }
 
-    /// Lo que muestra la ventana, y si es un problema.
+    /// Lo que muestra la pestaña, y si es un problema.
     fn label(&self, title: &str) -> (String, bool) {
         match self {
             Run::Waiting => (t("esperando").into(), false),
@@ -260,7 +260,7 @@ pub(super) struct Orchestrate {
     plan: Vec<(Subtask, Run)>,
     /// Índice en `orchestrator::all_planners()`: quién arma el plan.
     planner_model: usize,
-    /// Copia de los favoritos de Configuración, al día en cada frame, para la ventana.
+    /// Copia de los favoritos de Configuración, al día en cada frame, para la pestaña.
     favorites: Vec<String>,
     /// El id del planificador que elegiste (None = ninguno todavía). Es lo que se guarda: si su
     /// CLI falta por un tiempo, `planner_model` pasa a otro sin olvidar tu elección.
@@ -301,7 +301,7 @@ pub(super) struct Orchestrate {
     integrating: Option<Receiver<String>>,
     /// Las comprobaciones en curso, por rama: cada hilo manda su resultado por su canal.
     checks: HashMap<String, Receiver<Result<(), String>>>,
-    /// La revisión grande abierta: la ventana la muestra en vez del plan.
+    /// La revisión grande abierta: la pestaña la muestra en vez del plan.
     inspecting: Option<review::Inspect>,
 }
 
@@ -461,14 +461,24 @@ fn interrupted(mut plan: Vec<(Subtask, Run)>) -> Vec<(Subtask, Run)> {
     plan
 }
 
-/// Los orquestadores, uno por repo raíz en el orden en que se abrieron, y cuál se ve.
+/// Cómo va el plan lanzado de un proyecto, para su fila en la barra lateral.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Progress {
+    /// Las subtareas que terminaron bien (`Run::succeeded`).
+    pub(super) done: usize,
+    pub(super) total: usize,
+    /// Las que tienen a su agente trabajando o su comprobación corriendo.
+    pub(super) working: usize,
+    /// Es un plan recuperado que espera «Reanudar».
+    pub(super) paused: bool,
+}
+
+/// Los orquestadores, uno por repo raíz en el orden en que se abrieron. Cada uno se ve en su
+/// pestaña (`Content::Orchestrate`, que lo busca por `dir`); el estado vive acá, no en la
+/// pestaña: cerrarla no pierde el plan.
 #[derive(Default)]
 pub(super) struct Orchestrators {
-    /// Si la ventana está abierta.
-    pub(super) open: bool,
     list: Vec<Orchestrate>,
-    /// El que muestra la ventana; con ella cerrada, el último que se vio.
-    shown: usize,
     /// Las preferencias por repo: sobreviven a que su orquestador se olvide o se cierre.
     prefs: Vec<(PathBuf, Prefs)>,
     /// Cambiaron y falta guardarlas.
@@ -496,12 +506,29 @@ impl Orchestrators {
         })
     }
 
-    /// Abre la ventana del orquestador mostrando el proyecto `k`.
-    pub(super) fn open_plan(&mut self, k: usize) {
-        if k < self.list.len() {
-            self.shown = k;
+    /// El repo del proyecto `k`.
+    pub(super) fn dir(&self, k: usize) -> Option<&Path> {
+        self.list.get(k).map(|o| o.dir.as_path())
+    }
+
+    /// Cómo va el plan lanzado en `dir`; None si no hay orquestador ahí o no lanzó nada.
+    pub(super) fn progress(&self, dir: &Path) -> Option<Progress> {
+        let o = &self.list[self.index_of(dir)?];
+        if o.plan.is_empty() {
+            return None;
         }
-        self.open = true;
+        let count = |f: fn(&Run) -> bool| o.plan.iter().filter(|(_, run)| f(run)).count();
+        Some(Progress {
+            done: count(Run::succeeded),
+            total: o.plan.len(),
+            working: count(|run| matches!(run, Run::Working { .. } | Run::Checking { .. })),
+            paused: o.paused,
+        })
+    }
+
+    /// Cómo va el orquestador de `dir` antes de lanzar un plan («planificando», «por revisar»…).
+    pub(super) fn status(&self, dir: &Path) -> Option<&'static str> {
+        self.list[self.index_of(dir)?].status()
     }
 
     /// Las preferencias de cada repo y los planes que quedaron sin terminar la última vez, cada
@@ -580,7 +607,7 @@ impl Orchestrators {
     /// Un orquestador nuevo de `dir`, con lo que elegiste ahí la última vez.
     fn new_for(&self, dir: PathBuf) -> Orchestrate {
         let prefs = self.prefs_of(&dir).cloned().unwrap_or_default();
-        // El guardado cuenta aunque sea un modelo de OpenCode: la ventana lo cambia si ya no es favorito.
+        // El guardado cuenta aunque sea un modelo de OpenCode: la pestaña lo cambia si ya no es favorito.
         let saved: Vec<String> = prefs.planner.clone().into_iter().collect();
         let available = crate::orchestrator::planners(&saved);
         Orchestrate {
@@ -621,79 +648,40 @@ impl Orchestrators {
         self.list.iter().flat_map(Orchestrate::worktrees).collect()
     }
 
-    fn shown(&self) -> Option<&Orchestrate> {
-        self.list.get(self.shown)
+    fn index_of(&self, dir: &Path) -> Option<usize> {
+        let key = same_path_key(dir);
+        self.list.iter().position(|o| same_path_key(&o.dir) == key)
     }
 
-    fn shown_mut(&mut self) -> Option<&mut Orchestrate> {
-        self.list.get_mut(self.shown)
+    /// El orquestador de `dir`, creándolo si no había.
+    fn ensure(&mut self, dir: &Path) -> usize {
+        self.index_of(dir).unwrap_or_else(|| {
+            let new = self.new_for(dir.to_path_buf());
+            self.list.push(new);
+            self.list.len() - 1
+        })
     }
 
-    /// Abre la ventana en el orquestador de `dir`, creándolo si no había.
-    fn show(&mut self, dir: PathBuf) {
-        let key = same_path_key(&dir);
-        let k = match self.list.iter().position(|o| same_path_key(&o.dir) == key) {
-            Some(k) => k,
-            None => {
-                let new = self.new_for(dir);
-                self.list.push(new);
-                self.list.len() - 1
-            }
-        };
-        self.switch(k);
-        self.open = true;
-        // Un error de la vez anterior no se queda: se vuelve a escribir la tarea.
-        if let Some(o) = self.shown_mut()
-            && matches!(o.step(), Step::Failed(_))
-        {
+    /// Se abre (o se enfoca) la pestaña de `dir`: crea su orquestador si no había. Un error de la
+    /// vez anterior no se queda: se vuelve a escribir la tarea.
+    fn open(&mut self, dir: &Path) {
+        let k = self.ensure(dir);
+        let o = &mut self.list[k];
+        if matches!(o.step(), Step::Failed(_)) {
             o.set(Step::Writing);
         }
     }
 
-    /// Pasa a ver el proyecto `k`. Los que quedaron sin nada (ni tarea ni plan) y no se ven se
-    /// olvidan: no merecen pestaña.
-    fn switch(&mut self, k: usize) {
-        let Some(dir) = self.list.get(k).map(|o| same_path_key(&o.dir)) else {
-            return;
-        };
-        // Una confirmación que quedó de antes (se cambió de proyecto o se salió) ya no vale.
-        for o in &mut self.list {
-            o.cleanup = None;
+    /// Se cerró la pestaña de `dir`. Lo que se estaba mirando (una confirmación, la revisión
+    /// grande) no se queda; el plan, la tarea escrita y una planificación en curso sí: reabrirla
+    /// los muestra igual. Uno sin nada que perder se olvida.
+    pub(super) fn closed(&mut self, dir: &Path) {
+        let Some(k) = self.index_of(dir) else { return };
+        let o = &mut self.list[k];
+        (o.cleanup, o.inspecting, o.linking) = (None, None, None);
+        if o.idle() {
+            self.list.remove(k);
         }
-        self.list
-            .retain(|o| same_path_key(&o.dir) == dir || !o.idle());
-        self.shown = (self.list.iter())
-            .position(|o| same_path_key(&o.dir) == dir)
-            .unwrap_or(0);
-    }
-
-    /// Cierra la pestaña del proyecto `k` si no tiene un plan en curso (una planificación a
-    /// medias se corta). Sin proyectos, se cierra la ventana.
-    fn close(&mut self, k: usize) {
-        if self.list.get(k).is_none_or(|o| !o.plan.is_empty()) {
-            return;
-        }
-        let o = self.list.remove(k);
-        crate::orchestrator::cancel(&o.planner);
-        if self.shown > k {
-            self.shown -= 1;
-        }
-        self.shown = self.shown.min(self.list.len().saturating_sub(1));
-        if self.list.is_empty() {
-            self.open = false;
-        }
-    }
-
-    /// Las pestañas de arriba de la ventana.
-    fn tabs(&self) -> Vec<view::ProjectTab> {
-        (self.list.iter())
-            .map(|o| view::ProjectTab {
-                name: folder_name(&o.dir),
-                path: o.dir.display().to_string(),
-                status: o.status(),
-                closable: o.plan.is_empty(),
-            })
-            .collect()
     }
 
     /// Guarda planes y preferencias si algo cambió. Si no se puede escribir, solo se pierden al
@@ -771,16 +759,11 @@ impl Orchestrate {
             && matches!(self.step(), Step::Writing)
     }
 
-    /// Cómo va, para su pestaña.
+    /// Cómo va antes de lanzar un plan, para su fila en la barra lateral (con un plan lanzado,
+    /// lo dice `Orchestrators::progress`).
     fn status(&self) -> Option<&'static str> {
         if !self.plan.is_empty() {
-            return Some(if self.plan.iter().all(|(_, run)| run.succeeded()) {
-                t("listo")
-            } else if self.paused {
-                t("en pausa")
-            } else {
-                t("en curso")
-            });
+            return None;
         }
         match self.step() {
             Step::Planning => Some(t("planificando")),
@@ -794,7 +777,7 @@ impl Orchestrate {
         self.step.lock().unwrap().clone()
     }
 
-    /// Deja de seguir el plan y vuelve a la tarea, en el mismo repo. No toca la ventana: sigue
+    /// Deja de seguir el plan y vuelve a la tarea, en el mismo repo. No toca la pestaña: sigue
     /// abierta, lista para otra tarea. El archivo se pone al día al final del frame (`advance_plan`).
     fn forget(&mut self) {
         (self.plan, self.paused) = (Vec::new(), false);
@@ -937,7 +920,7 @@ fn set_auto<'a>(plan: impl Iterator<Item = &'a mut Subtask>, round: usize, on: b
     }
 }
 
-/// "después de 1 y 2", con los números que muestra la ventana (desde 1).
+/// "después de 1 y 2", con los números que muestra la pestaña (desde 1).
 fn after_text(after: &[usize]) -> String {
     let n: Vec<String> = after.iter().map(|j| (j + 1).to_string()).collect();
     tf("después de {lista}", &[("lista", &n.join(", "))])
@@ -973,12 +956,27 @@ impl Orion {
             .find(|o| has(o))
             .map(|o| o.dir.clone())
         {
-            self.orchestrate.show(dir);
+            self.open_orchestrate_tab(dir);
         }
     }
 
-    /// Abre la ventana en el orquestador del repo de la pestaña actual (lo crea si no hay). Si la
-    /// pestaña no está en un repo pero ya hay orquestadores, vuelve al último que se vio.
+    /// Enfoca la pestaña del orquestador de `dir`, o abre una (una por repo, como el Grafo).
+    pub(super) fn open_orchestrate_tab(&mut self, dir: PathBuf) {
+        self.orchestrate.open(&dir);
+        let key = same_path_key(&dir);
+        let mine =
+            |t: &Tab| matches!(&t.content, Content::Orchestrate(d) if same_path_key(d) == key);
+        self.active = match self.tabs.iter().position(mine) {
+            Some(open) => open,
+            None => {
+                self.tabs.push(Tab::orchestrate(dir));
+                self.tabs.len() - 1
+            }
+        };
+    }
+
+    /// Abre la pestaña del orquestador del repo de la pestaña actual (lo crea si no hay). Si la
+    /// pestaña no está en un repo pero ya hay orquestadores, vuelve al último que se abrió.
     pub(super) fn open_orchestrate(&mut self) {
         // El repo raíz que Orion ya le conoce (también el de un worktree o un Grafo); si no, el
         // de la carpeta de su shell.
@@ -993,42 +991,26 @@ impl Orion {
                 Some(cwd) => crate::agents::repo_root(&cwd),
             },
         };
-        let o = &mut self.orchestrate;
-        match root {
-            Ok(dir) => o.show(dir),
-            Err(_) if !o.list.is_empty() => {
-                let last = o.shown.min(o.list.len() - 1);
-                o.switch(last);
-                o.open = true;
-            }
-            Err(e) => self.show_toast(tf("Orquestar: {e}", &[("e", &e)])),
+        let last = self.orchestrate.list.last().map(|o| o.dir.clone());
+        match (root, last) {
+            (Ok(dir), _) | (Err(_), Some(dir)) => self.open_orchestrate_tab(dir),
+            (Err(e), None) => self.show_toast(tf("Orquestar: {e}", &[("e", &e)])),
         }
     }
 
     /// El botón del sidebar: el orquestador del repo de la pestaña `i`.
     pub(super) fn orchestrate_in(&mut self, i: usize) {
         if let Some(repo) = self.tabs.get(i).and_then(|t| t.repo.clone()) {
-            self.orchestrate.show(repo);
+            self.open_orchestrate_tab(repo);
         }
     }
 
-    /// Dibuja la ventana si está abierta, con el orquestador que se ve. Devuelve, cuando aprietas
-    /// "Lanzar", cuál es (su índice) y su plan.
-    pub(super) fn orchestrate_window(
-        &mut self,
-        ctx: &egui::Context,
-    ) -> Option<(usize, Vec<Subtask>)> {
-        if self.orchestrate.list.is_empty() {
-            self.orchestrate.open = false;
-        }
-        let open = self.orchestrate.open;
-        if !overlay::visible(ctx, "orquestador", open) {
-            return None;
-        }
-        for o in &mut self.orchestrate.list {
-            o.favorites.clone_from(&self.settings.favorite_models);
-        }
-        let tabs = self.orchestrate.tabs();
+    /// Dibuja en `ui` (el panel de la pestaña) el orquestador de `dir` y aplica lo que se pidió.
+    /// La pestaña va sola en la vista; `keys` dice si el teclado es suyo (no hay una ventana de
+    /// Orion encima).
+    pub(super) fn orchestrate_tab(&mut self, ui: &mut egui::Ui, dir: &Path, keys: bool) {
+        let ctx = ui.ctx().clone();
+        let k = self.orchestrate.ensure(dir);
         let catalog = crate::orchestrator::catalog(&self.settings);
         // Solo lo que se puede usar: un agente sin instalar no tiene nada que hacer en el equipo
         // (se instala desde Configuración → Agentes, que sí los lista).
@@ -1040,60 +1022,60 @@ impl Orion {
             report: &self.usage.report,
             prices: &self.settings.prices,
         };
-        // Con un menú abierto, Escape es para él.
-        let escape = open
-            && !egui::Popup::is_any_open(ctx)
+        // Con un menú abierto o una ventana de Orion encima, Escape es para ellos.
+        let escape = keys
+            && !egui::Popup::is_any_open(&ctx)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        // Saliendo con el último proyecto recién cerrado no queda nada que dibujar.
-        let k = self.orchestrate.shown;
-        let o = self.orchestrate.list.get_mut(k)?;
+        let o = &mut self.orchestrate.list[k];
+        o.favorites.clone_from(&self.settings.favorite_models);
         let step = o.step();
         let mut intents = Vec::new();
-        let width = if o.inspecting.is_some() {
-            review::WIDTH
-        } else {
-            view::WIDTH
-        };
-        let shown = overlay::show(ctx, "orquestador", open, width, view::TOP, |ui| {
-            view::project_tabs(ui, &tabs, k, &mut intents);
-            view::panel(ui, o, &step, &team, &spend, &mut intents);
-        })?;
-        // Saliendo: se ve, pero ya no hace nada.
-        if !open {
-            return None;
-        }
+        view::tab(ui, o, &step, &team, &spend, &mut intents);
         // El planificador y el equipo se eligen al dibujar.
         self.orchestrate.remember(k);
-        // Con la confirmación a la vista, Escape solo la cancela.
+        // Escape ya no cierra la pestaña: solo cancela la confirmación de limpiar, sale de la
+        // revisión grande o suelta el primer círculo elegido del grafo.
         let o = &mut self.orchestrate.list[k];
         if escape && o.cleanup.is_some() {
             intents.push(Intent::CancelClean);
         } else if escape && o.inspecting.is_some() {
             intents.push(Intent::CloseInspect);
-        } else if (escape && o.linking.take().is_none()) || shown.clicked_outside {
-            intents.push(Intent::Close);
+        } else if escape {
+            o.linking = None;
         }
+        if let Some((k, subtasks)) = self.apply_intents(&ctx, k, intents) {
+            self.launch_plan(&ctx, k, subtasks);
+        }
+    }
 
+    /// Aplica lo que pidió la vista del orquestador `k`. Devuelve, cuando aprietas "Lanzar", cuál
+    /// es (su índice) y su plan.
+    fn apply_intents(
+        &mut self,
+        ctx: &egui::Context,
+        k: usize,
+        intents: Vec<Intent>,
+    ) -> Option<(usize, Vec<Subtask>)> {
         // Lo pedido se aplica después de dibujar: otro frame para que se vea ya.
         if !intents.is_empty() {
             ctx.request_repaint();
         }
         let mut launch = None;
+        let dir = self.orchestrate.dir(k)?.to_path_buf();
         for intent in intents {
-            // Cambiar o cerrar un proyecto en este frame deja el resto de lo pedido sin efecto.
-            if self.orchestrate.shown != k || self.orchestrate.list.len() <= k {
+            // Cerrar la pestaña en este frame deja el resto de lo pedido sin efecto.
+            if self.orchestrate.dir(k).is_none_or(|d| d != dir) {
                 break;
             }
             let o = &mut self.orchestrate.list[k];
             match intent {
                 Intent::Close => {
-                    self.orchestrate.open = false;
-                    o.cleanup = None;
-                    o.inspecting = None;
+                    let mine = |t: &Tab| matches!(&t.content, Content::Orchestrate(d) if *d == dir);
+                    if let Some(i) = self.tabs.iter().position(mine) {
+                        self.close_tab(ctx, i);
+                    }
                 }
-                Intent::Switch(j) => self.orchestrate.switch(j),
-                Intent::CloseProject(j) => self.orchestrate.close(j),
-                Intent::Plan => self.start_planning(ctx),
+                Intent::Plan => self.start_planning(ctx, k),
                 Intent::Back => {
                     // Volver durante la planificación es cancelarla: se corta el proceso, no solo la vista.
                     crate::orchestrator::cancel(&o.planner);
@@ -1110,15 +1092,14 @@ impl Orion {
                 }
                 Intent::Integrate => {} // ya hay una integración en curso
                 Intent::Clean if o.cleaning.is_some() => {} // ya hay una limpieza en curso
-                Intent::Clean => self.ask_clean_plan(),
+                Intent::Clean => self.ask_clean_plan(k),
                 Intent::CancelClean => o.cleanup = None,
-                Intent::ConfirmClean => self.clean_plan(ctx),
+                Intent::ConfirmClean => self.clean_plan(ctx, k),
                 Intent::Launch => {
                     // Se lee de nuevo: lo elegido en este mismo frame también cuenta.
                     if let Step::Ready(subtasks, ..) = o.step()
                         && launch_blocker(&subtasks).is_none()
                     {
-                        self.orchestrate.open = false;
                         o.task = String::new();
                         (o.images, o.pasting) = (Vec::new(), Vec::new());
                         (o.expanded, o.linking) = (None, None);
@@ -1181,7 +1162,7 @@ impl Orion {
                 Intent::Reveal(pane) => {
                     let found = self.tabs.iter().position(|t| t.agent_run == Some(pane));
                     if let Some(tab) = found {
-                        (self.active, self.orchestrate.open) = (tab, false);
+                        self.active = tab;
                     }
                 }
                 Intent::Try(i) => {
@@ -1208,7 +1189,6 @@ impl Orion {
                             })
                             .collect();
                         let parent = try_parent(&candidates, pane, &repo, &worktree, &branch);
-                        self.orchestrate.open = false;
                         let child =
                             parent.and_then(|p| self.tabs.iter().position(|t| t.parent == Some(p)));
                         let new_idx = if let Some(tab) = child {
@@ -1233,10 +1213,7 @@ impl Orion {
                         }
                     }
                 }
-                Intent::EditConfig => {
-                    self.orchestrate.open = false;
-                    self.open_agents_settings(ctx);
-                }
+                Intent::EditConfig => self.open_agents_settings(ctx),
             }
         }
         launch
@@ -1259,10 +1236,9 @@ impl Orion {
         }
     }
 
-    /// Pide el plan del proyecto que se ve en un hilo aparte, con el planificador y el equipo
+    /// Pide el plan del proyecto `k` en un hilo aparte, con el planificador y el equipo
     /// elegidos. Cada proyecto tiene su `step` y su `planner`: varios pueden planificar a la vez.
-    fn start_planning(&mut self, ctx: &egui::Context) {
-        let k = self.orchestrate.shown;
+    fn start_planning(&mut self, ctx: &egui::Context, k: usize) {
         let Some(o) = self.orchestrate.list.get_mut(k) else {
             return;
         };
@@ -2108,20 +2084,17 @@ mod tests {
     }
 
     #[test]
-    fn forget_keeps_the_orchestrator_open_to_write_another_task() {
+    fn forget_keeps_the_orchestrator_to_write_another_task() {
         let mut os = Orchestrators {
-            open: true,
             list: vec![Orchestrate {
                 paused: true,
                 ..with_plan("repo")
             }],
-            shown: 0,
             ..Orchestrators::default()
         };
         os.list[0].forget();
-        // La ventana sigue abierta y lista para otra tarea; no se cierra ni se queda en el plan.
-        assert!(os.open, "la ventana sigue abierta");
-        let o = os.shown().unwrap();
+        // Sigue en la lista (su pestaña lo muestra) y listo para otra tarea.
+        let o = &os.list[0];
         assert!(
             matches!(o.step(), Step::Writing),
             "vuelve a escribir una tarea"
@@ -2133,51 +2106,86 @@ mod tests {
     #[test]
     fn each_repo_gets_its_own_orchestrator() {
         let mut os = Orchestrators::default();
-        os.show(PathBuf::from("C:/repos/a"));
-        assert!(os.open);
+        os.open(Path::new("C:/repos/a"));
         os.list[0].plan = with_plan("C:/repos/a").plan;
-        // Otro repo: uno nuevo, a la vista; el de antes sigue con su plan.
-        os.show(PathBuf::from("C:/repos/b"));
+        // Otro repo: uno nuevo; el de antes sigue con su plan.
+        os.open(Path::new("C:/repos/b"));
         assert_eq!(os.list.len(), 2);
-        assert_eq!(os.shown().unwrap().dir, PathBuf::from("C:/repos/b"));
+        assert_eq!(os.list[1].dir, PathBuf::from("C:/repos/b"));
         assert_eq!(os.list[0].plan.len(), 1);
         // El mismo repo escrito de otra forma (mayúsculas, barras) vuelve al suyo, no crea otro.
-        os.show(PathBuf::from(r"C:\Repos\A"));
-        assert_eq!(os.shown, 0);
-        // b quedó sin tarea ni plan y ya no se ve: se olvida, no merece pestaña.
-        assert_eq!(os.list.len(), 1);
-        // Con una tarea escrita, sí se queda.
-        os.show(PathBuf::from("C:/repos/b"));
-        os.list[1].task = "algo".into();
-        os.switch(0);
+        os.open(Path::new(r"C:\Repos\A"));
         assert_eq!(os.list.len(), 2);
-        assert_eq!(os.tabs()[1].name, "b");
+        assert_eq!(os.index_of(Path::new(r"C:\Repos\A")), Some(0));
     }
 
     #[test]
-    fn only_a_project_without_a_running_plan_can_be_closed() {
+    fn closing_the_tab_keeps_what_there_is_to_lose() {
         let mut os = Orchestrators {
-            open: true,
             list: vec![with_plan("a"), Orchestrate::default(), with_plan("c")],
-            shown: 2,
             ..Orchestrators::default()
         };
-        let closable: Vec<bool> = os.tabs().iter().map(|t| t.closable).collect();
-        assert_eq!(closable, [false, true, false]);
-        os.close(0);
-        assert_eq!(os.list.len(), 3, "con un plan en curso no se cierra");
-        os.close(1);
-        // El que se veía sigue a la vista, aunque cambie su índice.
-        assert_eq!((os.list.len(), os.shown), (2, 1));
-        assert_eq!(os.shown().unwrap().dir, PathBuf::from("c"));
-        // Sin proyectos se cierra la ventana.
-        let mut os = Orchestrators {
-            open: true,
-            list: vec![Orchestrate::default()],
-            ..Orchestrators::default()
+        os.list[1].dir = PathBuf::from("b");
+        os.list[0].linking = Some(0);
+        // Con un plan en curso sigue en la lista: reabrir la pestaña lo muestra igual. Lo que se
+        // estaba haciendo en ella (aquí, unir dos círculos del grafo), no.
+        os.closed(Path::new("a"));
+        assert_eq!(os.list.len(), 3);
+        assert_eq!(os.list[0].plan.len(), 1);
+        assert!(os.list[0].linking.is_none());
+        // Sin tarea ni plan no hay nada que perder: se olvida.
+        os.closed(Path::new("b"));
+        let dirs: Vec<&PathBuf> = os.list.iter().map(|o| &o.dir).collect();
+        assert_eq!(dirs, [&PathBuf::from("a"), &PathBuf::from("c")]);
+        // Con una tarea escrita, se queda.
+        os.open(Path::new("d"));
+        os.list[2].task = "algo".into();
+        os.closed(Path::new("d"));
+        assert_eq!(os.list.len(), 3);
+    }
+
+    #[test]
+    fn progress_counts_the_finished_and_the_working() {
+        let mut os = Orchestrators::default();
+        assert_eq!(os.progress(Path::new("a")), None, "sin orquestador");
+        os.open(Path::new("a"));
+        assert_eq!(os.progress(Path::new("a")), None, "sin plan lanzado");
+        let working = Run::Working {
+            pane: 1,
+            branch: "b1".into(),
+            base: "x".into(),
         };
-        os.close(0);
-        assert!(!os.open && os.list.is_empty());
+        let checking = Run::Checking {
+            pane: None,
+            branch: "b2".into(),
+            base: "x".into(),
+        };
+        os.list[0].plan = vec![
+            (subtask("1"), done(None, true)),
+            (subtask("2"), working),
+            (subtask("3"), checking),
+            // Terminó sin commits: no cuenta como terminada (bloquea a las que dependen de ella).
+            (subtask("4"), done(Some(0), false)),
+            (subtask("5"), Run::Waiting),
+        ];
+        let progress = Progress {
+            done: 1,
+            total: 5,
+            working: 2,
+            paused: false,
+        };
+        assert_eq!(os.progress(Path::new("A")), Some(progress));
+        for (_, run) in &mut os.list[0].plan {
+            *run = done(Some(0), true);
+        }
+        os.list[0].paused = true;
+        let progress = Progress {
+            done: 5,
+            total: 5,
+            working: 0,
+            paused: true,
+        };
+        assert_eq!(os.progress(Path::new("a")), Some(progress));
     }
 
     #[test]

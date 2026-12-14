@@ -1,6 +1,6 @@
-//! Cómo se ve el orquestador: un panel por pasos (describir, revisar el plan, en marcha) y,
-//! con más de un proyecto, una fila de pestañas arriba para pasar de uno a otro.
-//! Solo dibuja: lo que se pide vuelve como `Intent` y lo aplica `orchestrate_window`.
+//! Cómo se ve el orquestador en su pestaña: un panel por pasos (describir, revisar el plan, en
+//! marcha), centrado y con un ancho tope para que no se estire. Cada proyecto tiene su pestaña.
+//! Solo dibuja: lo que se pide vuelve como `Intent` y lo aplica `Orion::orchestrate_tab`.
 
 use super::super::chrome::{self, Icon, draw_icon_size, elapsed, medium};
 use super::super::overlay::{
@@ -24,17 +24,17 @@ use eframe::egui::{
 };
 use std::time::Duration;
 
+/// El ancho tope del panel: más ancho, las tarjetas y los campos se estiran de más.
 pub(super) const WIDTH: f32 = 860.0;
-/// La distancia del panel al borde de arriba (y la misma abajo): la de todas las hojas.
-pub(super) const TOP: f32 = overlay::SHEET_TOP;
-/// Cada cuánto se repinta mientras algo gira: la ventana entera, así que no al máximo.
+/// Cada cuánto se repinta mientras algo gira: la pestaña entera, así que no al máximo.
 const SPINNER_FRAME: std::time::Duration = super::super::agentbar::FRAME;
 /// Una vuelta del destello que recorre el título de una subtarea en marcha.
 const SWEEP: f32 = 1.6;
 const PAD: i8 = 20;
 
-/// Lo que se pidió desde la ventana.
+/// Lo que se pidió desde la pestaña.
 pub(super) enum Intent {
+    /// Cerrar la pestaña: el orquestador y su plan siguen.
     Close,
     Plan,
     Launch,
@@ -75,23 +75,10 @@ pub(super) enum Intent {
     Try(usize),
     /// Abrir Configuración → Agentes para agregar ejecutores.
     EditConfig,
-    /// Ver el orquestador del proyecto con ese índice (una pestaña de arriba).
-    Switch(usize),
-    /// Cerrar la pestaña de ese proyecto (solo si no tiene un plan en curso).
-    CloseProject(usize),
     /// Se pegó una imagen con el foco en la tarea: se guarda y se suma a la lista.
     Paste(std::sync::Arc<egui::ColorImage>),
     /// Quitar de la tarea la imagen con ese índice.
     RemoveImage(usize),
-}
-
-/// Una pestaña de la fila de proyectos: el nombre de la carpeta del repo, su ruta, cómo va y si
-/// se puede cerrar.
-pub(super) struct ProjectTab {
-    pub(super) name: String,
-    pub(super) path: String,
-    pub(super) status: Option<&'static str>,
-    pub(super) closable: bool,
 }
 
 /// Un ejecutor del catálogo y por qué no se puede usar (None = está instalado).
@@ -310,8 +297,49 @@ pub(super) fn rounds(subtasks: &[&Subtask]) -> Vec<usize> {
     rounds
 }
 
-/// La ventana entera.
-pub(super) fn panel(
+/// La pestaña entera: el panel, centrado y con un ancho tope (el de la revisión grande, más
+/// ancho: el diff necesita lugar), de arriba abajo.
+pub(super) fn tab(
+    ui: &mut Ui,
+    o: &mut Orchestrate,
+    step: &Step,
+    team: &[Member],
+    spend: &Spend,
+    out: &mut Vec<Intent>,
+) {
+    let full = ui.available_rect_before_wrap();
+    let width = if o.inspecting.is_some() {
+        super::review::WIDTH
+    } else {
+        WIDTH
+    };
+    let x = full.center().x - width.min(full.width()) / 2.0;
+    let rect = Rect::from_x_y_ranges(x..=full.max.x.min(x + width), full.y_range());
+    let layout = egui::Layout::top_down(egui::Align::Min);
+    let mut column = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+    panel(&mut column, o, step, team, spend, out);
+    ui.advance_cursor_after_rect(full);
+}
+
+/// El alto que le queda al cuerpo, desde el cursor hasta el fondo de la pestaña, menos el pie.
+/// El alto del pie es el del frame anterior (se guarda con `remember_footer`); el primero usa
+/// uno aproximado.
+pub(super) fn room(ui: &Ui, id: egui::Id) -> f32 {
+    let footer = (ui.ctx())
+        .data(|d| d.get_temp::<f32>(id.with("alto del pie")))
+        .unwrap_or(72.0);
+    (ui.available_height() - footer).max(80.0)
+}
+
+/// Anota el alto del pie, medido desde `before` (el cursor antes de dibujarlo), para `room`.
+pub(super) fn remember_footer(ui: &Ui, id: egui::Id, before: f32) {
+    let height = ui.min_rect().max.y - before;
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(id.with("alto del pie"), height));
+}
+
+/// El panel: el encabezado, los pasos, el cuerpo del paso en que va (con scroll) y su pie, abajo.
+fn panel(
     ui: &mut Ui,
     o: &mut Orchestrate,
     step: &Step,
@@ -327,7 +355,7 @@ pub(super) fn panel(
             _ => 0,
         }
     };
-    // La revisión grande ocupa la ventana entera mientras su subtarea siga por revisar; si ya
+    // La revisión grande ocupa la pestaña entera mientras su subtarea siga por revisar; si ya
     // no (se aprobó, descartó o pidió cambios), se vuelve sola al plan.
     if let Some(mut inspect) = o.inspecting.take() {
         let open = matches!(
@@ -345,64 +373,36 @@ pub(super) fn panel(
     stepper(ui, current);
     overlay::divider(ui);
 
-    // El cuerpo cambia de scroll en cada paso: al pasar al plan, arranca desde arriba.
-    let id = egui::Id::unique(("orquestador", current));
-    let body = |ui: &mut Ui, (o, out): &mut (&mut Orchestrate, &mut Vec<Intent>)| {
-        if !o.plan.is_empty() {
-            running(ui, o, spend, out);
-        } else {
-            match step {
-                Step::Writing => writing(ui, o, team, out),
-                Step::Planning => planning(ui, o, out),
-                Step::Ready(subtasks, offered, note, files) => {
-                    let files = files.as_deref();
-                    review(ui, o, subtasks, offered, team, note, files, out)
-                }
-                Step::Failed(e) => failed(ui, e),
-            }
-        }
-    };
-    let foot = |ui: &mut Ui, (o, out): &mut (&mut Orchestrate, &mut Vec<Intent>)| {
-        footer(ui, o, step, team, out)
-    };
-    overlay::body_and_footer(ui, id, TOP, &mut (o, out), body, foot);
-}
-
-/// Arriba de todo, una pastilla por proyecto (la del que se ve, marcada) con su estado, y una ×
-/// en las que no tienen un plan en curso. Solo con más de un proyecto: con uno, el encabezado ya
-/// dice cuál es.
-pub(super) fn project_tabs(ui: &mut Ui, tabs: &[ProjectTab], shown: usize, out: &mut Vec<Intent>) {
-    if tabs.len() < 2 {
-        return;
-    }
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(PAD, 8))
+    // El cuerpo cambia de scroll en cada paso (y cada proyecto tiene el suyo): al pasar al plan,
+    // arranca desde arriba.
+    let id = egui::Id::unique(("orquestador", &o.dir, current));
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(room(ui, id))
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
-                for (k, tab) in tabs.iter().enumerate() {
-                    let text = match tab.status {
-                        Some(status) => format!("{}  ·  {status}", tab.name),
-                        None => tab.name.clone(),
-                    };
-                    let chip = overlay::chip(ui, &text, k == shown, true, false);
-                    if chip.on_hover_text(&tab.path).clicked() {
-                        out.push(Intent::Switch(k));
-                    }
-                    if tab.closable {
-                        let (rect, _) = ui.allocate_exact_size(vec2(18.0, 26.0), Sense::hover());
-                        let rect = Rect::from_center_size(rect.center(), vec2(18.0, 18.0));
-                        let id = ui.scope_id().with(("cerrar-proyecto", k));
-                        let close = chrome::icon_button(ui, rect, id, Icon::Close);
-                        if close.on_hover_text(t("Cerrar este proyecto")).clicked() {
-                            out.push(Intent::CloseProject(k));
+            egui::Frame::new().inner_margin(PAD).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                if !o.plan.is_empty() {
+                    running(ui, o, spend, out);
+                } else {
+                    match step {
+                        Step::Writing => writing(ui, o, team, out),
+                        Step::Planning => planning(ui, o, out),
+                        Step::Ready(subtasks, offered, note, files) => {
+                            let files = files.as_deref();
+                            review(ui, o, subtasks, offered, team, note, files, out)
                         }
+                        Step::Failed(e) => failed(ui, e),
                     }
-                    ui.add_space(6.0);
                 }
             });
         });
+    let before = ui.cursor().min.y;
     overlay::divider(ui);
+    footer(ui, o, step, team, out);
+    remember_footer(ui, id, before);
 }
 
 fn header(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
@@ -412,7 +412,7 @@ fn header(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
         ui,
         t("Orquestador"),
         &repo,
-        t("Cerrar (Esc). El plan se conserva mientras Orion siga abierto."),
+        t("Cerrar la pestaña. El plan se conserva mientras Orion siga abierto."),
     );
     top.subtitle.on_hover_text(o.dir.display().to_string());
     if top.close {
@@ -652,7 +652,7 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
         _ => all[i].name.as_str(),
     };
     let team_groups = team_groups(team);
-    // Un solo ancho para todos los chips de la ventana: las columnas quedan alineadas entre filas.
+    // Un solo ancho para todos los chips de la pestaña: las columnas quedan alineadas entre filas.
     let mut texts: Vec<(String, bool)> = Vec::new();
     for group in &groups {
         texts.push((all[group[0]].group.to_string(), false));
@@ -810,7 +810,7 @@ fn planning(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
             note(
                 ui,
                 &tf(
-                    "{min}:{seg} · Suele tardar un par de minutos. Puedes cerrar esta ventana; seguirá en curso.",
+                    "{min}:{seg} · Suele tardar un par de minutos. Puedes cerrar esta pestaña; seguirá en curso.",
                     &[
                         ("min", &(seconds / 60).to_string()),
                         ("seg", &format!("{:02}", seconds % 60)),
@@ -1406,12 +1406,6 @@ fn review(
                 note(ui, &common);
             });
     }
-    note(
-        ui,
-        t(
-            "Al lanzar, esta ventana se cierra. Para seguir el avance, vuelve a abrir el orquestador.",
-        ),
-    );
     if !availability.is_empty() {
         note(ui, availability);
     }
@@ -1948,21 +1942,10 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                     {
                         out.push(Intent::Forget);
                     }
-                    right(ui, |ui| {
-                        if Button::new(t("Ocultar"), Kind::Primary)
-                            .keys("Esc")
-                            .show(ui)
-                            .clicked()
-                        {
-                            out.push(Intent::Close);
-                        }
-                    });
                     return;
                 }
                 match step {
                     Step::Writing => {
-                        overlay::keys(ui, "Esc");
-                        note(ui, t("Cerrar"));
                         right(ui, |ui| {
                             let why = plan_blocker(o, team);
                             let button = Button::new(t("Crear plan"), Kind::Primary)

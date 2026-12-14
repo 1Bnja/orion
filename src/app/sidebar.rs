@@ -4,8 +4,10 @@
 
 use super::agentbar;
 use super::chrome::{
-    self, Icon, LOGO_SPACE, RADIUS, draw_icon, draw_logo, icon_button, label, logo_image, medium,
+    self, Icon, LOGO, LOGO_SPACE, RADIUS, draw_icon, draw_icon_size, draw_logo, icon_button, label,
+    logo_image, medium,
 };
+use super::orchestrate::Orchestrators;
 use super::{
     Action, Content, MAC, Orion, Tab, TabDrag, custom_name, default_shell, folder_name,
     plain_title, render, row_title, tab_label,
@@ -179,6 +181,39 @@ fn tab_detail(tab: &Tab) -> Detail {
         color,
         branch: tab.branch.as_deref().map(|b| short_branch(b).to_string()),
         working: activity == Some(agentbar::Activity::Working),
+    }
+}
+
+/// El detalle de la pestaña de un orquestador: cuántas subtareas del plan terminaron («Terminó»
+/// con todas, como dicen los agentes) o, antes de lanzarlo, en qué paso va.
+fn orchestrate_detail(orchestrate: &Orchestrators, dir: &Path) -> Detail {
+    let (state, color) = match orchestrate.progress(dir) {
+        Some(p) if p.done == p.total => (t("Terminó").to_string(), theme().ansi[2]),
+        Some(p) => {
+            let done = tf(
+                "{hechas}/{total} terminadas",
+                &[
+                    ("hechas", &p.done.to_string()),
+                    ("total", &p.total.to_string()),
+                ],
+            );
+            let state = if p.paused {
+                format!("{done} · {}", t("en pausa"))
+            } else {
+                done
+            };
+            (state, theme().muted())
+        }
+        None => (
+            orchestrate.status(dir).unwrap_or_default().to_string(),
+            theme().muted(),
+        ),
+    };
+    Detail {
+        state,
+        color,
+        branch: None,
+        working: false,
     }
 }
 
@@ -702,11 +737,15 @@ impl Orion {
         // An agent tab starts with its logo: the accent on the active one.
         let mut title_line = line(TITLE_Y, title_end);
         let mut title = tab.title();
+        let tint = if active { theme().accent() } else { color };
         if let Some(logo) = tab.logo() {
-            let tint = if active { theme().accent() } else { color };
             draw_logo(ui, logo, title_line.left_center(), tint);
             title_line.min.x += LOGO_SPACE;
             title = plain_title(&title).to_string();
+        } else if matches!(tab.content, Content::Orchestrate(_)) {
+            let center = title_line.left_center() + vec2(LOGO / 2.0, 0.0);
+            draw_icon_size(ui, Icon::Sitemap, center, tint, LOGO);
+            title_line.min.x += LOGO_SPACE;
         }
         // Una pestaña de agente dice arriba solo quién trabaja (el agente, o su modelo en las de
         // un plan): la carpeta ya está en su grupo y la tarea, en su propia línea.
@@ -722,7 +761,10 @@ impl Orion {
             label(painter, title_line, title.clone(), font.clone(), color);
         }
 
-        let detail = tab_detail(tab);
+        let detail = match &tab.content {
+            Content::Orchestrate(dir) => orchestrate_detail(&self.orchestrate, dir),
+            _ => tab_detail(tab),
+        };
         let mut y = DETAIL_Y;
         if let Some(task) = &task {
             let at = line(y, rect.max.x - 10.0);

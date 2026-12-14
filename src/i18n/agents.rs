@@ -36,7 +36,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     ("lista", ["done", "pronta", "prête", "fertig"]),
-    ("listo", ["done", "pronto", "terminé", "fertig"]),
     ("en pausa", ["paused", "pausado", "en pause", "pausiert"]),
     (
         "en curso",
@@ -340,15 +339,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "Cerrar este proyecto",
-        [
-            "Close this project",
-            "Fechar este projeto",
-            "Fermer ce projet",
-            "Dieses Projekt schließen",
-        ],
-    ),
-    (
         "Orquestador",
         [
             "Orchestrator",
@@ -358,12 +348,12 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "Cerrar (Esc). El plan se conserva mientras Orion siga abierto.",
+        "Cerrar la pestaña. El plan se conserva mientras Orion siga abierto.",
         [
-            "Close (Esc). The plan is kept while Orion stays open.",
-            "Fechar (Esc). O plano é mantido enquanto o Orion estiver aberto.",
-            "Fermer (Échap). Le plan est conservé tant qu'Orion reste ouvert.",
-            "Schließen (Esc). Der Plan bleibt erhalten, solange Orion geöffnet ist.",
+            "Close the tab. The plan is kept while Orion stays open.",
+            "Fechar a aba. O plano é mantido enquanto o Orion estiver aberto.",
+            "Fermer l'onglet. Le plan est conservé tant qu'Orion reste ouvert.",
+            "Tab schließen. Der Plan bleibt erhalten, solange Orion geöffnet ist.",
         ],
     ),
     ("Tarea", ["Task", "Tarefa", "Tâche", "Aufgabe"]),
@@ -523,12 +513,12 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "{min}:{seg} · Suele tardar un par de minutos. Puedes cerrar esta ventana; seguirá en curso.",
+        "{min}:{seg} · Suele tardar un par de minutos. Puedes cerrar esta pestaña; seguirá en curso.",
         [
-            "{min}:{seg} · It usually takes a couple of minutes. You can close this window; it will keep running.",
-            "{min}:{seg} · Costuma levar alguns minutos. Pode fechar esta janela; continuará em andamento.",
-            "{min}:{seg} · Cela prend en général quelques minutes. Vous pouvez fermer cette fenêtre ; le plan continuera.",
-            "{min}:{seg} · Das dauert meist ein paar Minuten. Du kannst dieses Fenster schließen; es läuft weiter.",
+            "{min}:{seg} · It usually takes a couple of minutes. You can close this tab; it will keep running.",
+            "{min}:{seg} · Costuma levar alguns minutos. Pode fechar esta aba; continuará em andamento.",
+            "{min}:{seg} · Cela prend en général quelques minutes. Vous pouvez fermer cet onglet ; le plan continuera.",
+            "{min}:{seg} · Das dauert meist ein paar Minuten. Du kannst diesen Tab schließen; es läuft weiter.",
         ],
     ),
     (
@@ -782,15 +772,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Vão ao final de cada prompt. Edite-as em {archivo}.",
             "Elles sont ajoutées à la fin de chaque prompt. Modifiez-les dans {archivo}.",
             "Sie werden ans Ende jedes Prompts gehängt. Bearbeite sie in {archivo}.",
-        ],
-    ),
-    (
-        "Al lanzar, esta ventana se cierra. Para seguir el avance, vuelve a abrir el orquestador.",
-        [
-            "On launch, this window closes. To follow progress, reopen the orchestrator.",
-            "Ao lançar, esta janela fecha. Para acompanhar o andamento, reabra o orquestrador.",
-            "Au lancement, cette fenêtre se ferme. Pour suivre l'avancement, rouvrez l'orchestrateur.",
-            "Beim Start schließt sich dieses Fenster. Um den Fortschritt zu verfolgen, öffne den Orchestrator erneut.",
         ],
     ),
     (
@@ -1126,7 +1107,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Startet die ausstehenden Teilaufgaben nicht. Tabs und Branches bleiben erhalten. Nicht rückgängig zu machen.",
         ],
     ),
-    ("Ocultar", ["Hide", "Ocultar", "Masquer", "Ausblenden"]),
     (
         "Crear plan",
         [

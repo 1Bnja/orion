@@ -2056,4 +2056,13 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "{path} · {incoming} eingehend · {outgoing} ausgehend · fixiert (Rechtsklick zum Lösen)",
         ],
     ),
+    (
+        "{hechas}/{total} terminadas",
+        [
+            "{hechas}/{total} finished",
+            "{hechas}/{total} concluídas",
+            "{hechas}/{total} terminées",
+            "{hechas}/{total} fertig",
+        ],
+    ),
 ];

@@ -4,7 +4,7 @@
 //! `git worktree remove` (en Windows borra carpetas enormes, como `target/` o `node_modules/`).
 //! Ahora las pestañas se sacan en el hilo de la ventana (es instantáneo), y matar las shells y
 //! borrar worktrees y ramas va a un hilo aparte que avisa por un canal (`poll_cleanup`, una vez
-//! por frame); mientras tanto la ventana muestra «Limpiando…» y no deja lanzar otra limpieza.
+//! por frame); mientras tanto la pestaña del orquestador muestra «Limpiando…» y no deja lanzar otra limpieza.
 //! ponytail: calcular qué se limpia (`ask_clean_plan`) sigue en el hilo de la ventana: son unos
 //! pocos `git` cortos por rama; con planes enormes (o un `git status` lento) convendría moverlo
 //! también, con la confirmación esperando un «calculando…».
@@ -128,10 +128,10 @@ impl Orion {
         (0..self.tabs.len()).rev().filter(mine).collect()
     }
 
-    /// Calcula lo que haría «Limpiar» con el plan del proyecto que se ve y lo deja a la espera
-    /// de confirmación.
-    pub(super) fn ask_clean_plan(&mut self) {
-        let Some(o) = self.orchestrate.shown() else {
+    /// Calcula lo que haría «Limpiar» con el plan del proyecto `k` y lo deja a la espera de
+    /// confirmación.
+    pub(super) fn ask_clean_plan(&mut self, k: usize) {
+        let Some(o) = self.orchestrate.list.get(k) else {
             return;
         };
         let worktrees = agents::orion_worktrees(&o.dir);
@@ -152,15 +152,15 @@ impl Orion {
             .collect();
         let into = agents::current_branch(&o.dir).unwrap_or_else(|_| "HEAD".into());
         let tabs = self.tabs_in(&items).len();
-        if let Some(o) = self.orchestrate.shown_mut() {
+        if let Some(o) = self.orchestrate.list.get_mut(k) {
             o.cleanup = Some(Cleanup { into, tabs, items });
         }
     }
 
     /// Hace lo confirmado: cierra las pestañas ya y deja lo lento (matar las shells, borrar
     /// worktrees y ramas) a un hilo. El aviso llega por `poll_cleanup`.
-    pub(super) fn clean_plan(&mut self, ctx: &egui::Context) {
-        let Some(o) = self.orchestrate.shown_mut() else {
+    pub(super) fn clean_plan(&mut self, ctx: &egui::Context, k: usize) {
+        let Some(o) = self.orchestrate.list.get_mut(k) else {
             return;
         };
         let Some(Cleanup { items, .. }) = o.cleanup.take() else {
@@ -184,7 +184,8 @@ impl Orion {
             let _ = tx.send(remove_items(&repo, &items, tabs));
             ctx.request_repaint();
         });
-        if let Some(o) = self.orchestrate.shown_mut() {
+        // Cerrar las pestañas de los agentes no toca `list`: `k` sigue siendo este proyecto.
+        if let Some(o) = self.orchestrate.list.get_mut(k) {
             o.cleaning = Some(rx);
         }
     }

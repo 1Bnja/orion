@@ -1,5 +1,5 @@
-//! La base común de las ventanas flotantes (paleta, orquestador, nuevo proyecto, ver cambios y
-//! los diálogos del Grafo): el fondo atenuado, el panel con su sombra y su entrada animada, el
+//! La base común de las ventanas flotantes (paleta, nuevo proyecto, ver cambios y los diálogos
+//! del Grafo): el fondo atenuado, el panel con su sombra y su entrada animada, el
 //! encabezado y el cuerpo con scroll que comparten todas, y las piezas con sus estados (botones,
 //! chips, teclas, campos). Lo que se repite entre ventanas vive acá, así se ven iguales y ninguna
 //! se corta al achicar la ventana de Orion.
@@ -21,7 +21,7 @@ pub(super) const PANEL_RADIUS: u8 = 14;
 /// así los textos de las tres partes empiezan en la misma columna.
 pub(super) const PAD: i8 = 20;
 
-/// Dónde empiezan las ventanas con encabezado, cuerpo y pie (nuevo proyecto, orquestador), como
+/// Dónde empiezan las ventanas con encabezado, cuerpo y pie (nuevo proyecto, ver cambios), como
 /// fracción del alto: todas a la misma altura. La paleta va más abajo: es una búsqueda, no una hoja.
 pub(super) const SHEET_TOP: f32 = 0.06;
 
