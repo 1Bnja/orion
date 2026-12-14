@@ -1,11 +1,12 @@
 //! The tab sidebar: the "new tab" button, one row per tab (grouped by repo), the saved projects
 //! and the version at the bottom. Its right edge can be dragged to make it wider or narrower.
 //!
-//! Cada proyecto (repo) se lee como un bloque: su nombre, más grande, con la carpeta y el «+» a la
-//! derecha; debajo, con sangría y una línea tenue a la izquierda que abarca todo el bloque, tres
-//! espacios reservados siempre en el mismo orden (Grafo de dependencias, Grafo de git y
-//! Orquestador: la pestaña si está abierta, una fila atenuada que la abre si no), después las
-//! terminales del repo y, bajo «Agentes», las pestañas de agentes, cada una con sus hijas. El
+//! Cada proyecto (repo) se lee como un bloque: su nombre, más grande, con la carpeta y, a la
+//! derecha, su grafo de git, su orquestador y el «+»; debajo, con sangría y una línea tenue a la
+//! izquierda que abarca todo el bloque, tres espacios reservados siempre en el mismo orden: Grafo
+//! de dependencias (la pestaña, o una fila atenuada que la abre), Grafo de git y Orquestador
+//! (estos dos solo si se abrieron, desde el encabezado). Después las terminales del repo y, bajo
+//! «Agentes», las pestañas de agentes, cada una con sus hijas. El
 //! orden de las filas es el de `Orion::tab_order` (`grouped_order`), así los atajos ⌘1… y
 //! Ctrl+Tab siguen lo que se ve. «Guardados» va aparte, más abajo, y se esconde con su flecha.
 
@@ -258,13 +259,25 @@ fn side_button(row: Rect, line_y: f32) -> Rect {
     Rect::from_center_size(pos2(row.max.x - 15.0, row.min.y + line_y), vec2(20.0, 20.0))
 }
 
-/// El nombre de un grupo de pestañas y, si es un proyecto (`repo`), su carpeta delante y el «+»
-/// a la derecha (que devuelve). Un proyecto va más grande y con más contraste; los rótulos de
-/// adentro («Agentes») y los de fuera de un proyecto («Terminales», «Guardados»), chicos y tenues.
-fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<egui::Response> {
+/// Los botones del encabezado de un proyecto.
+struct HeaderButtons {
+    /// Otro agente o una terminal en ese repo.
+    plus: egui::Response,
+    /// Su pestaña Grafo de git.
+    graph: egui::Response,
+    orchestrate: egui::Response,
+}
+
+/// El nombre de un grupo de pestañas y, si es un proyecto (`repo`), su carpeta delante y sus
+/// botones a la derecha (que devuelve). Un proyecto va más grande y con más contraste; los
+/// rótulos de adentro («Agentes») y los de fuera de un proyecto («Terminales», «Guardados»), chicos
+/// y tenues.
+fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<HeaderButtons> {
     ui.add_space(6.0);
     let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let plus_rect = side_button(rect, ROW / 2.0);
+    let orchestrate_rect = plus_rect.translate(vec2(-22.0, 0.0));
+    let graph_rect = orchestrate_rect.translate(vec2(-22.0, 0.0));
     let Some(repo) = repo else {
         let text = Rect::from_min_max(
             rect.min + vec2(10.0, 0.0),
@@ -283,17 +296,24 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<eg
     );
     let text = Rect::from_min_max(
         rect.min + vec2(TEXT_X, 0.0),
-        pos2(plus_rect.min.x - 4.0, rect.max.y),
+        pos2(graph_rect.min.x - 4.0, rect.max.y),
     );
     label(ui.painter(), text, name, medium(PROJECT_FONT), theme().fg);
-    // El «+» aparece con el mouse encima (o con su menú abierto): fijo era más ruido que ayuda.
+    // Los accesos aparecen con el mouse encima (o con el menú de «+» abierto): fijos eran más
+    // ruido que ayuda. El grafo y el orquestador abren su pestaña, que recién ahí toma su espacio.
     let plus_id = row.id.with("mas");
     let menu = egui::Popup::is_id_open(ui.ctx(), plus_id.with("popup"));
     let shown = ui.rect_contains_pointer(rect) || menu;
     row.on_hover_text(repo.display().to_string());
     shown.then(|| {
+        let graph = icon_button(ui, graph_rect, plus_id.with("grafo"), Icon::GitBranch);
+        let orchestrate = icon_button(ui, orchestrate_rect, plus_id.with("orq"), Icon::Sitemap);
         let plus = icon_button(ui, plus_rect, plus_id, Icon::Plus);
-        plus.on_hover_text(t("Otro agente en este proyecto"))
+        HeaderButtons {
+            plus: plus.on_hover_text(t("Otro agente en este proyecto")),
+            graph: graph.on_hover_text(t("Ver grafo de ramas")),
+            orchestrate: orchestrate.on_hover_text(t("Orquestar este proyecto")),
+        }
     })
 }
 
@@ -562,8 +582,14 @@ impl Orion {
                 &[("nombre", &name), ("n", &n.to_string())],
             ),
         };
-        if let Some(plus) = group_header(ui, &title, Some(repo)) {
-            self.repo_menu(&plus, any, action);
+        if let Some(buttons) = group_header(ui, &title, Some(repo)) {
+            self.repo_menu(&buttons.plus, any, action);
+            if buttons.graph.clicked() {
+                *action = Some(Action::Graph(any));
+            }
+            if buttons.orchestrate.clicked() {
+                *action = Some(Action::OrchestrateIn(any));
+            }
         }
         let mut style = (**ui.style()).clone();
         style.spacing.indent = GROUP_INDENT;
@@ -575,7 +601,10 @@ impl Orion {
                 for slot in RESERVED {
                     match group.iter().find(|&&(_, i)| self.tabs[i].slot() == slot) {
                         Some(&(place, i)) => self.tab_row(ui, i, place, action),
-                        None => self.reserved_row(ui, repo, slot, any, action),
+                        // El grafo y el orquestador solo están si se abrieron (desde el
+                        // encabezado); el mapa tiene su fila siempre.
+                        None if slot == Slot::FileGraph => self.file_graph_row(ui, repo, action),
+                        None => {}
                     }
                 }
                 let mut agents = false;
@@ -602,30 +631,9 @@ impl Orion {
             .vline(x, rect.min.y + 2.0..=rect.max.y - 2.0, line);
     }
 
-    /// Un espacio reservado sin su pestaña: una fila atenuada que la abre. `tab` es cualquier
-    /// pestaña del repo.
-    fn reserved_row(
-        &self,
-        ui: &mut egui::Ui,
-        repo: &Path,
-        slot: Slot,
-        tab: usize,
-        action: &mut Option<Action>,
-    ) {
+    /// El espacio del grafo de dependencias sin su pestaña: una fila atenuada que la abre.
+    fn file_graph_row(&self, ui: &mut egui::Ui, repo: &Path, action: &mut Option<Action>) {
         let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-        let (icon, open, tip) = match slot {
-            Slot::FileGraph => (
-                Icon::GraphNodes,
-                Action::RepoFileGraph(repo.to_path_buf()),
-                t("Abrir el grafo de dependencias del proyecto"),
-            ),
-            Slot::Graph => (Icon::GitBranch, Action::Graph(tab), t("Ver grafo de ramas")),
-            _ => (
-                Icon::Sitemap,
-                Action::OrchestrateIn(tab),
-                t("Orquestar este proyecto"),
-            ),
-        };
         let color = if row.hovered() {
             ui.painter().rect_filled(rect, RADIUS, theme().hover());
             theme().secondary()
@@ -634,29 +642,22 @@ impl Orion {
         };
         // El ícono y el nombre en el mismo lugar que cuando la pestaña está abierta.
         let center = pos2(rect.min.x + TEXT_X + LOGO / 2.0, rect.center().y);
-        draw_icon_size(ui, icon, center, color, LOGO);
-        let mut text = Rect::from_min_max(
+        draw_icon_size(ui, Icon::GraphNodes, center, color, LOGO);
+        let text = Rect::from_min_max(
             pos2(rect.min.x + TEXT_X + LOGO_SPACE, rect.min.y),
             pos2(rect.max.x - 10.0, rect.max.y),
         );
-        // Un plan en marcha se sigue viendo con la pestaña cerrada: su avance, a la derecha.
-        if slot == Slot::Orchestrate {
-            let detail = orchestrate_detail(&self.orchestrate, repo);
-            if !detail.state.is_empty() {
-                let drawn = ui.painter().text(
-                    pos2(text.max.x, rect.center().y),
-                    egui::Align2::RIGHT_CENTER,
-                    &detail.state,
-                    FontId::proportional(11.5),
-                    detail.color,
-                );
-                text.max.x = drawn.min.x - 8.0;
-            }
-        }
         let font = FontId::proportional(13.0);
-        label(ui.painter(), text, reserved_name(slot), font, color);
+        label(
+            ui.painter(),
+            text,
+            reserved_name(Slot::FileGraph),
+            font,
+            color,
+        );
+        let tip = t("Abrir el grafo de dependencias del proyecto");
         if row.on_hover_text(tip).clicked() {
-            *action = Some(open);
+            *action = Some(Action::RepoFileGraph(repo.to_path_buf()));
         }
     }
 
@@ -909,14 +910,9 @@ impl Orion {
             let rest = Rect::from_x_y_ranges(at.min.x + used + 6.0..=at.max.x, at.y_range());
             label(painter, rest, branch, font, theme().muted());
         }
-        // Una pestaña de worktree lleva una barra del acento al costado: se ve de un vistazo
-        // cuáles filas son ramas de agentes y cuál es la terminal del repo.
-        if tab.worktree.is_some() {
-            // Adentro de la fila (no sobre su borde), a la altura del texto.
-            let bar =
-                Rect::from_min_size(rect.min + vec2(3.0, 8.0), vec2(2.0, rect.height() - 16.0));
-            ui.painter().rect_filled(bar, 1.25, theme().accent());
-        }
+        // Sin barra del acento en las de worktree: bajo «Agentes», y con su rama en la última
+        // línea, ya se distinguen de la terminal del repo; junto a la línea del proyecto eran
+        // demasiadas rayas verticales.
 
         if hovered {
             let close = icon_button(ui, close_rect, row.id.with("cerrar"), Icon::Close);
