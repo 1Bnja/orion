@@ -116,8 +116,7 @@ fn main() -> Result<(), pty::Error> {
     let choice = (forced.as_deref().and_then(renderer::find_gpu))
         .or_else(|| renderer::find_gpu(&settings.renderer))
         .unwrap_or(renderer::Gpu::Auto);
-    let material = backdrop::find_backdrop(&settings.backdrop).unwrap_or(backdrop::Backdrop::None);
-    let attempts = renderer::attempts(choice, material);
+    let attempts = renderer::attempts(choice);
     for (i, &gpu) in attempts.iter().enumerate() {
         renderer::set_active(gpu);
         match run(gpu) {

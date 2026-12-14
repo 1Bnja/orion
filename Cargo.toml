@@ -11,6 +11,13 @@ alacritty_terminal = "0.26.0"
 base64 = "0.22"
 # Dibuja con wgpu (DirectX 12 en Windows, Metal en macOS) y OpenGL de respaldo: ver `renderer`.
 eframe = { version = "0.37.0", features = ["glow", "wgpu"] }
+# La grilla en la GPU (`app::render::gpu`): las instancias van tal cual a un buffer de wgpu, y para
+# eso tienen que ser `Pod`. La misma versión que ya usan egui y wgpu.
+bytemuck = { version = "1.25", features = ["derive"] }
+# El renderer de la GPU rasteriza con su propio `epaint::Fonts`, y para elegir las mismas fuentes
+# de respaldo que egui le hace falta el mismo buscador de fuentes del sistema que instala eframe.
+# Ya viene con eframe (feature `system_fonts`): no compila nada nuevo.
+egui_system_font_provider = "0.37.0"
 portable-pty = "0.9.0"
 raw-window-handle = "0.6"
 # Selector de carpetas nativo para "Nuevo proyecto". En Linux necesita un backend: ver abajo.

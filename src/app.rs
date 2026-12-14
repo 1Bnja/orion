@@ -27,6 +27,7 @@ mod agentbar;
 mod assist;
 mod chrome;
 mod file_graph;
+mod frame_stats;
 mod graph;
 mod graph_actions;
 mod graph_panels;
@@ -425,6 +426,8 @@ fn without_folder<'a>(title: &'a str, cwd: Option<&std::path::Path>) -> &'a str 
 pub(crate) struct Orion {
     /// Las pestañas abiertas, de arriba abajo.
     tabs: Vec<Tab>,
+    /// `ORION_FRAME_STATS=1`: cuántos frames y cuánta CPU, cada 5 segundos.
+    frame_stats: frame_stats::FrameStats,
     /// La pestaña con el foco: la que recibe el teclado.
     active: usize,
     /// Qué pestañas se ven y cómo se reparten la ventana (ids de `Tab`). La activa siempre está;
@@ -795,6 +798,24 @@ impl Orion {
         grid: (u16, u16),
     ) -> Result<Self, Error> {
         crate::renderer::note_adapter(cc);
+        // La grilla en la GPU solo existe sobre wgpu: con OpenGL no hay `wgpu_render_state` y
+        // queda egui. `ORION_GRID` la cambia sin tocar config.toml, para comparar las dos.
+        if let Some(render_state) = &cc.wgpu_render_state {
+            // Los mismos valores que `NativeOptions` (los de eframe por defecto, ver `main`):
+            // si no coinciden, la grilla no se vería igual que el resto de egui.
+            let options = render::gpu::Options {
+                dithering: true,
+                system_fonts: true,
+            };
+            if let Err(error) = render::gpu::install(render_state, options) {
+                eprintln!("orion: la grilla en la GPU no arrancó ({error}); se dibuja con egui");
+            }
+        }
+        let forced = std::env::var("ORION_GRID").ok();
+        let grid_renderer = (forced.as_deref().and_then(crate::renderer::find_grid))
+            .or_else(|| crate::renderer::find_grid(&settings.grid))
+            .unwrap_or(crate::renderer::Grid::Auto);
+        crate::renderer::set_grid(grid_renderer);
         apply_font(&cc.egui_ctx, &settings.font.family);
         menu::apply_theme(&cc.egui_ctx, &settings);
         // Sobre la escala de Windows, que eframe ya respeta (pixels_per_point = sistema × zoom).
@@ -804,6 +825,7 @@ impl Orion {
         let mut orion = Self {
             // Start on the empty home; the first terminal opens from a shortcut or the sidebar.
             tabs: Vec::new(),
+            frame_stats: frame_stats::FrameStats::from_env(),
             active: 0,
             view: None,
             stash: None,
@@ -2845,6 +2867,7 @@ impl eframe::App for Orion {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.frame_stats.record(frame);
         let ctx = ui.ctx().clone();
         // Si la app lo pidió (ESC[?1004h, ej. vim), avisarle cuando la ventana gana o pierde el foco.
         let focused = ui.input(|i| i.focused);

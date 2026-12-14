@@ -765,6 +765,32 @@ fn section_content(
                         demás. Cambia a OpenGL si algo se ve mal.",
                     ));
                 });
+                // La grilla: se aplica al instante, así que sirve para comparar las dos formas en
+                // la app real (con el diagnóstico de egui o el monitor de actividad al lado).
+                let now = if renderer::grid_wants_gpu() && super::render::gpu::healthy() {
+                    t("en la GPU")
+                } else {
+                    t("con egui, en la CPU")
+                };
+                let about = tf(
+                    "Con qué se dibuja el texto de la terminal. En la GPU, repintar casi no usa \
+                        la CPU. Ahora: {forma}. Se aplica al instante.",
+                    &[("forma", now)],
+                );
+                setting_row(ui, t("Grilla de la terminal"), &about, |ui| {
+                    let combo = egui::ComboBox::from_id_salt("grid")
+                        .selected_text(grid_label(&new.grid));
+                    dropdown(ui, combo, |ui| {
+                        for (name, _) in renderer::GRIDS {
+                            ui.selectable_value(&mut new.grid, name.to_string(), t(name));
+                        }
+                    })
+                    .response
+                    .on_hover_text(t(
+                        "Automático usa la GPU si el motor es wgpu y hay una tarjeta de \
+                        verdad. egui dibuja como siempre, con la CPU.",
+                    ));
+                });
                 if let Some(path) = config_path() {
                     let about = t("Todos estos ajustes en texto (config.toml), \
                         para editarlos a mano");
@@ -810,6 +836,10 @@ fn backdrop_label(name: &str) -> &str {
 }
 
 /// Lo mismo para el motor gráfico.
+fn grid_label(name: &str) -> &str {
+    (renderer::GRIDS.iter().find(|g| g.0 == name)).map_or(name, |g| t(g.0))
+}
+
 fn renderer_label(name: &str) -> &str {
     (renderer::GPUS.iter().find(|g| g.0 == name)).map_or(name, |g| t(g.0))
 }

@@ -480,6 +480,48 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "Con qué se dibuja el texto de la terminal. En la GPU, repintar casi no usa la CPU. Ahora: {forma}. Se aplica al instante.",
+        [
+            "What draws the terminal text. On the GPU, repainting barely uses the CPU. Now: {forma}. Applies right away.",
+            "O que desenha o texto do terminal. Na GPU, redesenhar quase não usa a CPU. Agora: {forma}. Vale na hora.",
+            "Ce qui dessine le texte du terminal. Sur le GPU, redessiner n’utilise presque pas le CPU. Actuel : {forma}. Appliqué tout de suite.",
+            "Womit der Terminaltext gezeichnet wird. Auf der GPU braucht das Neuzeichnen kaum CPU. Aktuell: {forma}. Gilt sofort.",
+        ],
+    ),
+    (
+        "Grilla de la terminal",
+        [
+            "Terminal grid",
+            "Grade do terminal",
+            "Grille du terminal",
+            "Terminal-Raster",
+        ],
+    ),
+    (
+        "Automático usa la GPU si el motor es wgpu y hay una tarjeta de verdad. egui dibuja como siempre, con la CPU.",
+        [
+            "Automatic uses the GPU when the engine is wgpu and there is a real graphics card. egui draws as before, on the CPU.",
+            "Automático usa a GPU se o motor for wgpu e houver uma placa de vídeo de verdade. egui desenha como sempre, na CPU.",
+            "Automatique utilise le GPU si le moteur est wgpu et qu’il y a une vraie carte graphique. egui dessine comme avant, sur le CPU.",
+            "Automatisch nutzt die GPU, wenn die Engine wgpu ist und es eine echte Grafikkarte gibt. egui zeichnet wie bisher, auf der CPU.",
+        ],
+    ),
+    (
+        "en la GPU",
+        ["on the GPU", "na GPU", "sur le GPU", "auf der GPU"],
+    ),
+    (
+        "con egui, en la CPU",
+        [
+            "with egui, on the CPU",
+            "com egui, na CPU",
+            "avec egui, sur le CPU",
+            "mit egui, auf der CPU",
+        ],
+    ),
+    ("GPU", ["GPU", "GPU", "GPU", "GPU"]),
+    ("egui", ["egui", "egui", "egui", "egui"]),
+    (
         "Motor gráfico",
         [
             "Graphics engine",
@@ -491,6 +533,17 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
     (
         "Automático",
         ["Automatic", "Automático", "Automatique", "Automatisch"],
+    ),
+    // El tipo de tarjeta gráfica, entre paréntesis después de su nombre (`renderer::describe`).
+    ("dedicada", ["dedicated", "dedicada", "dédiée", "dediziert"]),
+    (
+        "integrada",
+        ["integrated", "integrada", "intégrée", "integriert"],
+    ),
+    ("virtual", ["virtual", "virtual", "virtuelle", "virtuell"]),
+    (
+        "por software",
+        ["software", "por software", "logicielle", "Software"],
     ),
     (
         "Automático usa el nativo del sistema (DirectX 12 en Windows, Metal en macOS) y, si no arranca, prueba los demás. Cambia a OpenGL si algo se ve mal.",
@@ -635,6 +688,15 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "não há um fundo \"{valor}\"",
             "il n'y a pas de fond « {valor} »",
             "es gibt keinen Hintergrund \"{valor}\"",
+        ],
+    ),
+    (
+        "no conozco la forma de dibujar la grilla \"{valor}\"",
+        [
+            "unknown way to draw the grid \"{valor}\"",
+            "forma de desenhar a grade desconhecida \"{valor}\"",
+            "façon de dessiner la grille inconnue « {valor} »",
+            "unbekannte Art, das Raster zu zeichnen \"{valor}\"",
         ],
     ),
     (
