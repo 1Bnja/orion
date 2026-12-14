@@ -8,6 +8,8 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-13
+
 ### Added
 
 - **The terminal grid draws on the GPU** (Settings → Advanced → «Terminal grid», or `grid` in
@@ -26,6 +28,13 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 - **macOS draws with Metal by default**, also with a translucent backdrop (it used OpenGL).
 - On machines with two GPUs Orion asks for the dedicated one, also with OpenGL on Windows.
 - The terminal grid only rebuilds the rows that changed, which halves the CPU of a still screen.
+- **Each orchestrator subtask goes in `.orion/task.md`** inside its worktree, instead of travelling
+  as a shell argument: line breaks, quotes, `!` and `%` survive, and the ~8000-character limit of
+  `.cmd` shims is gone. The file has fixed sections (task, files, what is already done, how to
+  verify) and asks the agent to run `.orion/check` before committing. «Pedir cambios» uses it too.
+- **A simpler project `+` menu:** «Agente ▸» (the available agents, in the repo folder),
+  «Terminal» and «Grafo de dependencias». Next to the project name only the git and orchestrator
+  icons remain. Agents in a new branch are still in the command palette and «Nuevo proyecto…».
 
 ### Fixed
 
