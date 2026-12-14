@@ -145,6 +145,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Terminal: {nombre}",
         ],
     ),
+    ("Agente", ["Agent", "Agente", "Agent", "Agent"]),
     (
         "Agente en esta carpeta",
         [
@@ -1486,6 +1487,15 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     ("Grafo", ["Graph", "Grafo", "Graphe", "Graph"]),
+    (
+        "Grafo de dependencias",
+        [
+            "Dependency graph",
+            "Grafo de dependências",
+            "Graphe de dépendances",
+            "Abhängigkeitsgraph",
+        ],
+    ),
     (
         "Mapa de archivos",
         [

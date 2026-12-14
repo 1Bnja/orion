@@ -13,7 +13,7 @@ use super::{
 use crate::blocks::Status;
 use crate::colors::{surface, theme};
 use crate::i18n::{t, tf};
-use crate::pty::{SHELLS, installed_shells};
+use crate::pty::SHELLS;
 use crate::update::{self, State as UpdateState};
 use crate::usage::{self, LimitLevel};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
@@ -395,19 +395,43 @@ impl Orion {
         let providers = self.providers();
         let broken = self.broken_providers();
         egui::Popup::menu(&new).open_memory(open).show(|ui| {
-            ui.weak(t("Proyecto"));
-            if ui
-                .button(t("Nuevo proyecto (repo + agente)…"))
-                .on_hover_text(t(
-                    "Elige un repo y un agente; con worktree, cada uno en su rama.",
-                ))
-                .clicked()
-            {
-                *action = Some(Action::NewProject);
-                ui.close();
-            }
-            ui.separator();
-            ui.weak(t("Terminal"));
+            // Los agentes van primero: es lo que más se usa. En un submenú, para no alargar el
+            // menú con una docena de entradas que se abren siempre en la carpeta del repo.
+            ui.menu_button(t("Agente"), |ui| {
+                for &i in &providers {
+                    let provider = &crate::agents::PROVIDERS[i];
+                    let logo = logo_image(ui.ctx(), provider.logo);
+                    let text = tf("Agente: {nombre}", &[("nombre", provider.name)]);
+                    let button = ui.add(egui::Button::image_and_text(logo, text));
+                    if button.on_hover_text(provider.about).clicked() {
+                        *action = Some(Action::Provider(i));
+                        ui.close();
+                    }
+                }
+                for (i, missing) in &broken {
+                    let provider = &crate::agents::PROVIDERS[*i];
+                    let logo = logo_image(ui.ctx(), provider.logo);
+                    let text = tf("Agente: {nombre} (roto)", &[("nombre", provider.name)]);
+                    let missing = missing.display().to_string();
+                    ui.add_enabled(false, egui::Button::image_and_text(logo, text))
+                        .on_disabled_hover_text(tf(
+                            "Instalación rota: falta {falta}. Reinstálalo ({ayuda})",
+                            &[("falta", &missing), ("ayuda", provider.about)],
+                        ));
+                }
+                for (i, agent) in self.settings.agents.iter().enumerate() {
+                    let logo = logo_image(ui.ctx(), crate::agents::logo_for(&agent.command));
+                    let text = tf("Agente: {nombre}", &[("nombre", &agent.name)]);
+                    if ui.add(egui::Button::image_and_text(logo, text)).clicked() {
+                        *action = Some(Action::Agent(i));
+                        ui.close();
+                    }
+                }
+                if providers.is_empty() && broken.is_empty() && self.settings.agents.is_empty() {
+                    ui.weak(t("No hay agentes"));
+                }
+            });
+            // Terminal directo, sin submenú: el botón de «+» ya la abre; aquí se elige por nombre.
             let default = default_shell(&self.settings);
             if ui
                 .button(tf(
@@ -419,48 +443,11 @@ impl Orion {
                 *action = Some(Action::NewTab(None));
                 ui.close();
             }
-            for &i in installed_shells() {
-                if i != default
-                    && ui
-                        .button(tf("Terminal: {nombre}", &[("nombre", SHELLS[i].name)]))
-                        .clicked()
-                {
-                    *action = Some(Action::NewTab(Some(i)));
-                    ui.close();
-                }
-            }
-            if !providers.is_empty() || !broken.is_empty() || !self.settings.agents.is_empty() {
-                ui.separator();
-                ui.weak(t("Agente en esta carpeta"));
-            }
-            for &i in &providers {
-                let provider = &crate::agents::PROVIDERS[i];
-                let logo = logo_image(ui.ctx(), provider.logo);
-                let text = tf("Agente: {nombre}", &[("nombre", provider.name)]);
-                let button = ui.add(egui::Button::image_and_text(logo, text));
-                if button.on_hover_text(provider.about).clicked() {
-                    *action = Some(Action::Provider(i));
-                    ui.close();
-                }
-            }
-            for (i, missing) in &broken {
-                let provider = &crate::agents::PROVIDERS[*i];
-                let logo = logo_image(ui.ctx(), provider.logo);
-                let text = tf("Agente: {nombre} (roto)", &[("nombre", provider.name)]);
-                let missing = missing.display().to_string();
-                ui.add_enabled(false, egui::Button::image_and_text(logo, text))
-                    .on_disabled_hover_text(tf(
-                        "Instalación rota: falta {falta}. Reinstálalo ({ayuda})",
-                        &[("falta", &missing), ("ayuda", provider.about)],
-                    ));
-            }
-            for (i, agent) in self.settings.agents.iter().enumerate() {
-                let logo = logo_image(ui.ctx(), crate::agents::logo_for(&agent.command));
-                let text = tf("Agente: {nombre}", &[("nombre", &agent.name)]);
-                if ui.add(egui::Button::image_and_text(logo, text)).clicked() {
-                    *action = Some(Action::Agent(i));
-                    ui.close();
-                }
+            ui.separator();
+            // El grafo de dependencias es una vista, no algo que se lance: va al final, aparte.
+            if ui.button(t("Grafo de dependencias")).clicked() {
+                *action = Some(Action::OrchestrateIn(self.active));
+                ui.close();
             }
         });
         let tip = format!(
