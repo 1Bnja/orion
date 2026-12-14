@@ -42,8 +42,12 @@ const LINE: f32 = 16.0;
 const ROW: f32 = 26.0;
 /// Where the text of a row starts, after its dot.
 const TEXT_X: f32 = 26.0;
-/// La sangría de una pestaña hija (la terminal de «Probar» bajo su agente).
-const CHILD_INDENT: f32 = 16.0;
+/// La sangría de una pestaña hija (una terminal del worktree de un agente): bien marcada, para
+/// que se lea que sale de él.
+const CHILD_INDENT: f32 = 28.0;
+/// Dónde baja la guía de las hijas, desde el borde de la fila: entre el punto del padre y su
+/// logo, para que se vea que sale de él.
+const CHILD_GUIDE_X: f32 = 20.0;
 /// La sangría de las filas de un proyecto, a la derecha de la línea que lo abarca.
 const GROUP_INDENT: f32 = 10.0;
 /// El nombre de un proyecto: más grande que las filas, para que se lea que todo lo de abajo es suyo.
@@ -740,14 +744,18 @@ impl Orion {
             Sense::click()
         };
         let (mut rect, row) = ui.allocate_exact_size(size, sense);
-        if self.parent_of(i).is_some() {
-            // Una hija va con sangría y una guía tenue en «└» que sube hasta su padre.
-            let x = rect.min.x + CHILD_INDENT / 2.0;
-            let (top, mid) = (rect.min.y - 2.0, rect.min.y + TITLE_Y);
-            let guide = Stroke::new(1.0, theme().line());
+        if let Some(parent) = self.parent_of(i) {
+            // Una hija va con sangría y una guía en «└» que sube hasta su padre; si le siguen
+            // hermanas, en «├», para que la línea no se corte entre ellas. Las hijas van en el
+            // orden en que se abrieron (`grouped_order`): la última es la de índice mayor.
+            let last = !(i + 1..self.tabs.len()).any(|j| self.parent_of(j) == Some(parent));
+            let x = rect.min.x + CHILD_GUIDE_X;
+            let mid = rect.min.y + TITLE_Y;
+            let bottom = if last { mid } else { rect.max.y + 2.0 };
+            let guide = Stroke::new(1.0, theme().muted().gamma_multiply(0.6));
             ui.painter()
-                .line_segment([pos2(x, top), pos2(x, mid)], guide);
-            let end = rect.min.x + CHILD_INDENT - 2.0;
+                .line_segment([pos2(x, rect.min.y - 2.0), pos2(x, bottom)], guide);
+            let end = rect.min.x + CHILD_INDENT + 4.0;
             ui.painter()
                 .line_segment([pos2(x, mid), pos2(end, mid)], guide);
             rect.min.x += CHILD_INDENT;
