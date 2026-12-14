@@ -4,9 +4,9 @@
 //! Cada proyecto (repo) se lee como un bloque: su nombre, más grande, con la carpeta y, a la
 //! derecha, su grafo de git, su orquestador y el «+»; debajo, con sangría y una línea tenue a la
 //! izquierda que abarca todo el bloque, tres espacios reservados siempre en el mismo orden: Grafo
-//! de dependencias (la pestaña, o una fila atenuada que la abre), Grafo de git y Orquestador
-//! (estos dos solo si se abrieron, desde el encabezado). Después las terminales del repo y, bajo
-//! «Agentes», las pestañas de agentes, cada una con sus hijas. El
+//! de dependencias, Grafo de git y Orquestador. Cada uno aparece solo cuando se abre su pestaña
+//! (el grafo de dependencias desde el «+», los otros dos desde sus botones). Después las
+//! terminales del repo y, bajo «Agentes», las pestañas de agentes, cada una con sus hijas. El
 //! orden de las filas es el de `Orion::tab_order` (`grouped_order`), así los atajos ⌘1… y
 //! Ctrl+Tab siguen lo que se ve. «Guardados» va aparte, más abajo, y se esconde con su flecha.
 
@@ -587,7 +587,7 @@ impl Orion {
             ),
         };
         if let Some(buttons) = group_header(ui, &title, Some(repo)) {
-            self.repo_menu(&buttons.plus, any, action);
+            self.repo_menu(&buttons.plus, repo, any, action);
             if buttons.graph.clicked() {
                 *action = Some(Action::Graph(any));
             }
@@ -603,12 +603,11 @@ impl Orion {
             ui.indent(repo, |ui| {
                 // Las de `group` que ocupan un espacio reservado ya van primero (`grouped_order`).
                 for slot in RESERVED {
-                    match group.iter().find(|&&(_, i)| self.tabs[i].slot() == slot) {
-                        Some(&(place, i)) => self.tab_row(ui, i, place, action),
-                        // El grafo y el orquestador solo están si se abrieron (desde el
-                        // encabezado); el mapa tiene su fila siempre.
-                        None if slot == Slot::FileGraph => self.file_graph_row(ui, repo, action),
-                        None => {}
+                    // Solo están si se abrieron (desde el encabezado o su «+»).
+                    if let Some(&(place, i)) =
+                        group.iter().find(|&&(_, i)| self.tabs[i].slot() == slot)
+                    {
+                        self.tab_row(ui, i, place, action);
                     }
                 }
                 let mut agents = false;
@@ -635,40 +634,16 @@ impl Orion {
             .vline(x, rect.min.y + 2.0..=rect.max.y - 2.0, line);
     }
 
-    /// El espacio del grafo de dependencias sin su pestaña: una fila atenuada que la abre.
-    fn file_graph_row(&self, ui: &mut egui::Ui, repo: &Path, action: &mut Option<Action>) {
-        let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-        let color = if row.hovered() {
-            ui.painter().rect_filled(rect, RADIUS, theme().hover());
-            theme().secondary()
-        } else {
-            theme().muted()
-        };
-        // El ícono y el nombre en el mismo lugar que cuando la pestaña está abierta.
-        let center = pos2(rect.min.x + TEXT_X + LOGO / 2.0, rect.center().y);
-        draw_icon_size(ui, Icon::GraphNodes, center, color, LOGO);
-        let text = Rect::from_min_max(
-            pos2(rect.min.x + TEXT_X + LOGO_SPACE, rect.min.y),
-            pos2(rect.max.x - 10.0, rect.max.y),
-        );
-        let font = FontId::proportional(13.0);
-        label(
-            ui.painter(),
-            text,
-            reserved_name(Slot::FileGraph),
-            font,
-            color,
-        );
-        let tip = t("Abrir el grafo de dependencias del proyecto");
-        if row.on_hover_text(tip).clicked() {
-            *action = Some(Action::RepoFileGraph(repo.to_path_buf()));
-        }
-    }
-
     /// The menu of a repo group: an agent or a terminal in its folder, and its file graph.
     /// `tab` is any tab of the repo. Agents in a new branch stay in the palette and in
     /// «Nuevo proyecto»: from here they were almost never used.
-    fn repo_menu(&self, plus: &egui::Response, tab: usize, action: &mut Option<Action>) {
+    fn repo_menu(
+        &self,
+        plus: &egui::Response,
+        repo: &Path,
+        tab: usize,
+        action: &mut Option<Action>,
+    ) {
         let choices = self.agent_choices();
         egui::Popup::menu(plus).show(|ui| {
             ui.menu_button(t("Agente"), |ui| {
@@ -689,8 +664,13 @@ impl Orion {
                 ui.close();
             }
             ui.separator();
-            if ui.button(t("Grafo de dependencias")).clicked() {
-                *action = Some(Action::FileGraph(tab));
+            // El del repo entero (el que toma su espacio en el bloque), aunque `tab` sea un agente.
+            if ui
+                .button(t("Grafo de dependencias"))
+                .on_hover_text(t("Abrir el grafo de dependencias del proyecto"))
+                .clicked()
+            {
+                *action = Some(Action::RepoFileGraph(repo.to_path_buf()));
                 ui.close();
             }
         });
