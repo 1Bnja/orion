@@ -85,6 +85,9 @@ pub(crate) fn config_text(settings: &Settings) -> String {
         .map(|g| g.0)
         .collect();
     let renderers = renderers.join(", ");
+    let grid = toml::Value::String(settings.grid.clone());
+    let grids: Vec<&str> = crate::renderer::GRIDS.iter().map(|g| g.0).collect();
+    let grids = grids.join(", ");
     let mut themes_extra = String::new();
     for t in &settings.custom_themes {
         themes_extra += &t.to_toml();
@@ -198,6 +201,9 @@ complex_executor = {complex_executor}
 # Motor gráfico (se aplica al reiniciar). Hay: {renderers}.
 # Automático usa el nativo del sistema y, si no arranca, prueba los demás.
 renderer = {renderer}
+# Con qué se dibuja la grilla de la terminal (se aplica al instante). Hay: {grids}.
+# Automático la dibuja en la GPU si el motor es wgpu y hay una tarjeta de verdad; si no, con egui.
+grid = {grid}
 # Shell de las pestañas nuevas ({key}+Shift+T). Hay: {shells}.
 # Para abrir una pestaña con otro proyecto o shell: clic en "+ Nueva pestaña",
 # o la paleta ({key}+Shift+P).
@@ -344,6 +350,8 @@ pub(crate) struct Settings {
     pub(crate) complex_executor: String,
     /// Graphics backend, applied on restart.
     pub(crate) renderer: String,
+    /// Con qué se dibuja la grilla de la terminal (`renderer::GRIDS`). Se aplica en vivo.
+    pub(crate) grid: String,
     /// Cambios de color de la interfaz ([colors]); lo que falte usa el tema.
     pub(crate) colors: ColorSettings,
     pub(crate) font: FontSettings,
@@ -630,6 +638,7 @@ impl Default for Settings {
             simple_executor: "claude-haiku-5-5".into(),
             complex_executor: "claude-opus-5-5".into(),
             renderer: crate::renderer::GPUS[0].0.into(),
+            grid: crate::renderer::GRIDS[0].0.into(),
             colors: ColorSettings::default(),
             font: FontSettings::default(),
             custom_themes: Vec::new(),
@@ -976,6 +985,13 @@ pub(crate) fn parse_settings(text: &str) -> Result<Settings, String> {
         )
     })?;
     settings.renderer = gpu.name().into();
+    let grid = crate::renderer::find_grid(&settings.grid).ok_or_else(|| {
+        tf(
+            "no conozco la forma de dibujar la grilla \"{valor}\"",
+            &[("valor", &settings.grid)],
+        )
+    })?;
+    settings.grid = grid.name().into();
     Ok(settings)
 }
 

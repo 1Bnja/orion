@@ -55,8 +55,11 @@ Read it before you change the file: it is the real documentation.
   - Settings: `settings` (sections on the left, the chosen one on the right), with `settings_agents`,
     `settings_assistant` and `settings_usage`, and `menu` (theme, font and size pickers).
   - Terminal panes: `session` (one tab: its shell, grid, blocks and keyboard), `panes` (splits, as a
-    tree), `render` (draws a terminal), `agentbar` (the band above each agent pane), `assist` (the
-    assistant's hint and card inside a tab).
+    tree), `render` (draws a terminal: `render/grid_build` takes the snapshot of the grid,
+    `render/grid_frame` is the contract both renderers read, and the grid is drawn by
+    `paint_grid_egui` or on the GPU by `render/gpu`, with wgpu; `render/frame_cost` and
+    `render/gpu/cost` measure them), `frame_stats` (`ORION_FRAME_STATS=1`), `agentbar` (the band
+    above each agent pane), `assist` (the assistant's hint and card inside a tab).
   - Views: `review` ("View changes" of a worktree tab: merge it or discard it), `usage_panel`
     (today's usage).
   - Git graph: `graph` (rows and lanes), `graph_actions` (action bar, WIP commit panel, context

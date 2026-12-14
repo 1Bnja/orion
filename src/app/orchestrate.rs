@@ -24,10 +24,10 @@ use crate::agents::BranchSummary;
 use crate::file_graph::FileGraph;
 use crate::i18n::{t, tf};
 use crate::orchestrator::{
-    Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, add_subtask, agent_command, conflict_note,
-    forbid_parallel, gate, has_commits, launch_blocker, map_files, prepare_worktree, project_check,
-    project_instructions, project_run, remove_subtask, run_check, suggest_executors,
-    toggle_dependency,
+    Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, TASK_PROMPT, add_subtask, agent_command,
+    dependency_notes, forbid_parallel, gate, has_commits, launch_blocker, map_files,
+    prepare_worktree, project_check, project_instructions, project_run, remove_subtask, run_check,
+    suggest_executors, task_text, toggle_dependency, write_task,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -1658,23 +1658,36 @@ impl Orion {
         let (branch, base, repo) = (branch.clone(), base.clone(), o.dir.clone());
         let mut s = s.clone();
         s.start_here = String::new();
+        let check = project_check(&repo);
         let mut asked = String::new();
         if let Some(output) = failed {
-            let command = project_check(&repo).unwrap_or_default();
+            let command = check.as_deref().unwrap_or_default();
             asked += &format!(
-                "La comprobación del proyecto ({command}) falló en tu rama con esta salida: {output}. \
-                 Corrígelo y vuelve a correrla antes del commit. "
+                "La comprobación del proyecto ({command}) falló en tu rama con esta salida:\n\n\
+                 ```\n{output}\n```\n\nCorrígelo y vuelve a correrla antes del commit.\n\n"
             );
         }
         if !message.is_empty() {
-            asked += &format!("Revisaron tu trabajo en esta rama y piden cambios: {message}. ");
+            asked += &format!("Revisaron tu trabajo en esta rama y piden cambios: {message}\n\n");
         }
         s.prompt = format!(
-            "{asked}Ajusta lo que haga falta y vuelve a hacer commit. La tarea original era: {}",
+            "{asked}Ajusta lo que haga falta y vuelve a hacer commit. La tarea original era:\n\n{}",
             s.prompt
         );
+        let path = crate::agents::worktree_path(&repo, &branch);
+        let task = task_text(
+            &s,
+            crate::project_map::find(&repo),
+            None,
+            "",
+            check.as_deref(),
+            project_instructions(&repo).as_deref(),
+        );
+        if let Err(e) = write_task(&path, &task) {
+            self.show_toast(&e);
+            return;
+        }
         let catalog = crate::orchestrator::catalog(&self.settings);
-        let map = crate::project_map::find(&repo);
         let found = pane.and_then(|pane| {
             let tab = self.tabs.iter_mut().find(|t| t.agent_run == Some(pane))?;
             tab.panes_mut()?.get_mut(pane)?;
@@ -1684,7 +1697,7 @@ impl Orion {
             (Some(tab), Some(pane)) => {
                 let session = tab.panes_mut().and_then(|p| p.get_mut(pane)).unwrap();
                 let shell = &crate::pty::SHELLS[session.kind];
-                let command = agent_command(shell, &s, &catalog, map);
+                let command = agent_command(shell, &s.executor, &catalog, TASK_PROMPT);
                 let input = crate::agents::launch_input(shell, None, &command);
                 session.write(input.as_bytes());
                 session.agent = Some(AgentWatch::new(0));
@@ -1694,9 +1707,9 @@ impl Orion {
             }
             // Sin su pestaña (se cerró, u Orion se volvió a abrir): una nueva en su worktree.
             _ => {
-                let path = crate::agents::worktree_path(&repo, &branch);
-                let command =
-                    |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog, map);
+                let command = |shell: &crate::pty::ShellKind| {
+                    agent_command(shell, &s.executor, &catalog, TASK_PROMPT)
+                };
                 if !self.launch_agent(ctx, Some(path.clone()), &s.title, false, command) {
                     self.show_toast(t("No pude abrir una pestaña para su agente"));
                     return;
@@ -1727,7 +1740,7 @@ impl Orion {
         i: usize,
         prepared: Result<Prepared, String>,
     ) -> (Run, Option<String>) {
-        let mut s = self.orchestrate.list[k].plan[i].0.clone();
+        let s = self.orchestrate.list[k].plan[i].0.clone();
         let repo = self.orchestrate.list[k].dir.clone();
         let prepared = match prepared {
             Ok(ready) => ready,
@@ -1738,19 +1751,36 @@ impl Orion {
         } = prepared;
         // Con una fusión a medias, lo primero que lee el agente es qué chocó y cómo cerrarla.
         let notice = prepared.conflict.as_ref().map(|conflict| {
-            s.prompt = format!("{} {}", conflict_note(conflict), s.prompt);
             let files = conflict.files.join(", ");
             tf(
                 "«{title}» arrancó con un conflicto para resolver en {files}",
                 &[("title", &s.title), ("files", &files)],
             )
         });
-        if let Some(common) = project_instructions(&repo) {
-            s.prompt = format!("{} {common}", s.prompt);
+        let plan = &self.orchestrate.list[k].plan;
+        let deps: Vec<(String, String, String)> = (s.after.iter())
+            .filter_map(|&j| match &plan.get(j)? {
+                (dep, Run::Done { branch, base, .. }) => {
+                    Some((dep.title.clone(), branch.clone(), base.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let task = task_text(
+            &s,
+            crate::project_map::find(&repo),
+            prepared.conflict.as_ref(),
+            &dependency_notes(&repo, &deps),
+            project_check(&repo).as_deref(),
+            project_instructions(&repo).as_deref(),
+        );
+        if let Err(e) = write_task(&path, &task) {
+            return (Run::Blocked(e), None);
         }
         let catalog = crate::orchestrator::catalog(&self.settings);
-        let map = crate::project_map::find(&repo);
-        let command = |shell: &crate::pty::ShellKind| agent_command(shell, &s, &catalog, map);
+        let command = |shell: &crate::pty::ShellKind| {
+            agent_command(shell, &s.executor, &catalog, TASK_PROMPT)
+        };
         if !self.launch_agent(ctx, Some(path.clone()), &s.title, false, command) {
             return (Run::Blocked(t("no pude abrir su pestaña").into()), None);
         }

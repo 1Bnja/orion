@@ -171,7 +171,6 @@ fn instructions(
          que de verdad tocará.\n\
          Cada prompt tiene que nombrar las funciones y los tipos que hay que cambiar: lo que \
          leíste no les llega a los agentes.\n\
-         Cada prompt tiene que pedirle al agente que, al terminar, haga commit de su trabajo en su rama.\n\
          {}Si conviene, la última subtarea puede ser una revisión del conjunto que dependa de las demás.\n\
          Escribe títulos y prompts en el idioma de la tarea.\n{answer}\nTarea:\n{task}",
         models.join("\n"),
@@ -994,7 +993,7 @@ executor = "mi-agente --interactive {prompt}"
         let plan = parse_plan(&out, &all, "Claude Code").unwrap();
         assert_eq!(all.last().unwrap().use_for, "programar y revisar");
         assert_eq!(
-            agent_command(&SHELLS[0], &plan[0], &all, None),
+            agent_command(&SHELLS[0], &plan[0].executor, &all, &plan[0].prompt),
             "mi-agente --interactive 'Escribe tests'"
         );
     }
@@ -1247,6 +1246,7 @@ executor = "mi-agente --interactive {prompt}"
         let after_a = work("D", std::slice::from_ref(&a), "d.txt", "d");
         assert!(run(&repo, &["log", "--format=%s", &after_a]).contains('A'));
         // Depende de las dos: parte de A y fusiona B.
+        let a_branch = a.clone();
         let both = prepare_worktree(&repo, "C", &[a, b.clone()]).unwrap();
         assert!(both.path.join("a.txt").exists() && both.path.join("b.txt").exists());
         assert_eq!(both.conflict, None);
@@ -1271,7 +1271,19 @@ executor = "mi-agente --interactive {prompt}"
             note.contains("comun.txt") && note.contains(&conflict.rest[0]),
             "{note}"
         );
-        assert!(!note.contains('`'), "sin comillas invertidas: {note}");
+
+        // La tarea va en un archivo que git no ve: el worktree sigue limpio.
+        write_task(&both.path, "# C").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(both.path.join(TASK_FILE)).unwrap(),
+            "# C"
+        );
+        assert_eq!(run(&both.path, &["status", "--porcelain"]), "");
+        // Lo que hizo A, contado al que parte de su rama.
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        let deps = [("A".to_string(), a_branch.clone(), start)];
+        let notes = dependency_notes(&repo, &deps);
+        assert!(notes.contains("«A»") && notes.contains("- A\n"), "{notes}");
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1413,13 +1425,58 @@ executor = "mi-agente --interactive {prompt}"
             executor: "agente".into(),
             ..Subtask::default()
         };
-        let all = legacy_catalog(&[executor("agente", "", "agente {prompt}")]);
-        let con = agent_command(&SHELLS[0], &s, &all, Some("AGENTS.md"));
-        assert!(con.contains("lee AGENTS.md"), "{con}");
-        assert!(con.ends_with("Agrega un test'"), "{con}");
+        let con = task_text(&s, Some("AGENTS.md"), None, "", None, None);
+        assert!(
+            con.find("lee AGENTS.md") < con.find("Agrega un test"),
+            "{con}"
+        );
         // Sin mapa en el repo, no se le pide leer nada.
-        let sin = agent_command(&SHELLS[0], &s, &all, None);
+        let sin = task_text(&s, None, None, "", None, None);
         assert!(!sin.contains("AGENTS.md"), "{sin}");
+        // Al agente solo le llega el puntero al archivo.
+        let all = legacy_catalog(&[executor("agente", "", "agente {prompt}")]);
+        let command = agent_command(&SHELLS[0], "agente", &all, TASK_PROMPT);
+        assert!(command.contains(TASK_FILE), "{command}");
+    }
+
+    #[test]
+    fn the_task_file_keeps_its_sections_and_its_text() {
+        let s = Subtask {
+            title: "Tests".into(),
+            prompt: "Corre 100% de los \"tests\"!\n- uno\n- dos".into(),
+            start_here: "Empieza por: src/a.rs.".into(),
+            ..Subtask::default()
+        };
+        let conflict = Conflict {
+            branch: "orion/b-1".into(),
+            files: vec!["a.rs".into()],
+            rest: Vec::new(),
+        };
+        let text = task_text(
+            &s,
+            Some("AGENTS.md"),
+            Some(&conflict),
+            "Tu worktree trae el trabajo de «A»",
+            Some("cargo test"),
+            Some("Responde en español."),
+        );
+        // Sin nada que escapar: el texto llega tal cual, con sus saltos de línea.
+        assert!(
+            text.contains("Corre 100% de los \"tests\"!\n- uno\n- dos"),
+            "{text}"
+        );
+        let at = |t: &str| text.find(t).unwrap_or_else(|| panic!("falta {t}: {text}"));
+        // El conflicto va antes que todo, y la verificación nombra el comando.
+        assert!(at("orion/b-1") < at("lee AGENTS.md"));
+        assert!(at("lee AGENTS.md") < at("## Tarea"));
+        assert!(at("## Tarea") < at(SCOPE) && at(SCOPE) < at("## Archivos"));
+        assert!(at("## Archivos") < at("trabajo de «A»"));
+        assert!(at("trabajo de «A»") < at("cargo test"));
+        assert!(at("cargo test") < at(COMMIT_REQUEST));
+        assert!(at(COMMIT_REQUEST) < at("Responde en español."));
+        // Las secciones vacías no aparecen.
+        let bare = task_text(&s, None, None, "", None, None);
+        assert!(!bare.contains("Antes de empezar") && !bare.contains("Cómo verificar"));
     }
 
     #[test]
@@ -1470,12 +1527,8 @@ executor = "mi-agente --interactive {prompt}"
 
     #[test]
     fn the_template_gets_the_prompt_without_bang_or_percent() {
-        let s = |executor: &str| Subtask {
-            title: "x".into(),
-            prompt: "Corre 100% de los tests! ya".into(),
-            executor: executor.into(),
-            ..Subtask::default()
-        };
+        let s = |executor: &str| executor.to_string();
+        let prompt = "Corre 100% de los tests! ya";
         let all = legacy_catalog(&[
             executor("junie", "", "junie --model=mix.normal --prompt={prompt}"),
             executor("opencode", "", "opencode -m deepseek/x --prompt {prompt}"),
@@ -1483,18 +1536,18 @@ executor = "mi-agente --interactive {prompt}"
         ]);
         let q = "'";
         let sh = &SHELLS[0];
-        let junie = agent_command(sh, &s("junie"), &all, None);
+        let junie = agent_command(sh, &s("junie"), &all, prompt);
         assert_eq!(
             junie,
             format!("junie --model=mix.normal --prompt={q}Corre 100 de los tests ya{q}")
         );
-        let opencode = agent_command(sh, &s("opencode"), &all, None);
+        let opencode = agent_command(sh, &s("opencode"), &all, prompt);
         assert_eq!(
             opencode,
             format!("opencode -m deepseek/x --prompt {q}Corre 100 de los tests ya{q}")
         );
         // Sin {prompt}, va al final.
-        let plano = agent_command(sh, &s("plano"), &all, None);
+        let plano = agent_command(sh, &s("plano"), &all, prompt);
         assert_eq!(
             plano,
             format!("plano --rapido {q}Corre 100 de los tests ya{q}")
@@ -1534,9 +1587,9 @@ executor = "mi-agente --interactive {prompt}"
             "Empieza por: src/a.rs, src/b.rs (a crear). Lee estos antes de buscar en el resto \
              del repo."
         );
-        let command = agent_command(&SHELLS[0], &plan[0], &[], Some("AGENTS.md"));
-        let at = |text: &str| command.find(text).unwrap();
-        assert!(at("lee AGENTS.md") < at("Empieza por:"), "{command}");
+        let text = task_text(&plan[0], Some("AGENTS.md"), None, "", None, None);
+        let at = |t: &str| text.find(t).unwrap();
+        assert!(at("lee AGENTS.md") < at("Empieza por:"), "{text}");
         // Sin archivos válidos, no hay línea.
         assert!(plan[1].files.is_empty() && plan[1].start_here.is_empty());
         std::fs::remove_dir_all(root).unwrap();
@@ -1634,13 +1687,13 @@ executor = "mi-agente --interactive {prompt}"
 
     #[test]
     fn the_prompt_goes_in_one_quoted_line() {
-        let s = Subtask {
-            title: "x".into(),
-            prompt: "Arregla \"el\" test\nde l'app".into(),
-            executor: "claude-sonnet-5-5".into(),
-            ..Subtask::default()
-        };
-        let command = agent_command(&SHELLS[0], &s, &legacy_catalog(&[]), None);
+        let prompt = "Arregla \"el\" test\nde l'app";
+        let command = agent_command(
+            &SHELLS[0],
+            "claude-sonnet-5-5",
+            &legacy_catalog(&[]),
+            prompt,
+        );
         // PowerShell (Windows) y zsh (Mac) usan comillas simples, cada una con su escape.
         let expected = if cfg!(windows) {
             "claude --model claude-sonnet-5-5 'Arregla ''el'' test de l''app'"

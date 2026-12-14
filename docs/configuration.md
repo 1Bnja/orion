@@ -2,7 +2,7 @@
 
 Every setting can be changed from the Settings window (`Ctrl+,`, or `Cmd+,` on macOS) or by
 editing `config.toml` directly. Changes apply as soon as the file is saved, with no restart needed,
-except `renderer`, which applies on restart.
+except `renderer`, which applies on restart (`grid` applies at once).
 
 | Platform | Location |
 |---|---|
@@ -34,6 +34,7 @@ backdrop = "Mica"       # the names the file takes: Ninguno (none), Mica or Acr�
 check_updates = true    # check GitHub Releases for a new version on launch
 ui_scale = 1.0          # size of the whole interface, text included; 1.0 = the system scale
 renderer = "Automático" # Automático (auto), DirectX 12, Vulkan, Metal or OpenGL (those available); on restart
+grid = "Automático"     # what draws the terminal grid: Automático (auto), GPU or egui; applies at once
 
 [font]
 family = "Cascadia Mono"  # an installed font, or the path to a .ttf / .otf file
@@ -52,6 +53,26 @@ applies those colors on top of that theme.
 
 `Ctrl+click` on a file path opens it in your editor (`code`, if installed) or in the default
 application.
+
+`renderer = "Automático"` draws with the system's native API through wgpu: DirectX 12 on Windows
+(then Vulkan), Metal on macOS, also with a `backdrop`. OpenGL is the last fallback, tried only if
+the others fail to start. On machines with two GPUs Orion asks for the dedicated one (in wgpu, and
+on Windows through the NVIDIA Optimus and AMD PowerXpress exports, so it also applies with
+OpenGL). Settings → Advanced shows the engine and the card in use, for example
+"Metal · Apple M5 (integrated)". To try another engine without editing the file, start Orion with
+`ORION_RENDERER=opengl` (or `metal`, `dx12`, `vulkan`); `WGPU_POWER_PREF=low` makes wgpu pick the
+integrated GPU instead.
+
+`grid` chooses what draws the terminal text. `GPU` uploads one instance per cell to the graphics
+card and only re-uploads the rows that changed, with its own glyph atlas; the CPU barely works
+when the screen repaints. `egui` is the previous path: the whole screen is rebuilt as shapes and
+tessellated on the CPU every frame, even when a single character changed. `Automático` uses the GPU when the engine is wgpu and the adapter is a real card,
+and egui otherwise (OpenGL, or a software adapter such as WARP or lavapipe). Both read the same
+snapshot of the grid and look the same, and if the GPU fails Orion switches back to egui on the next
+frame. The change applies at once, so the two can be compared in the same window; Settings →
+Advanced shows which one is in use. `ORION_GRID=gpu` (or `egui`, `auto`) overrides the file for one
+run, and `ORION_FRAME_STATS=1` prints, every 5 seconds, how many frames Orion drew and their CPU
+cost, with the grid on the GPU or on egui.
 
 ## Agent profiles: `[[agent]]`
 
@@ -115,8 +136,13 @@ Codex, Qwen Code, Antigravity or OpenCode (with at least one model listed by `op
 ### Shared instructions
 
 Rules that apply to every subtask ("run the tests", "commit on your branch") go once in
-`.orion/instructions.md` at the repository root. Orion appends that text to each subtask's prompt.
+`.orion/instructions.md` at the repository root. Orion appends that text to each subtask's task.
 Commit the file to share those rules with your team.
+
+Each agent gets its task in `.orion/task.md` inside its worktree, and its tab only asks it to read
+that file. The file keeps the task's line breaks and quotes, and has no length limit. It also tells
+the agent which files to start from, what its dependencies already did, and the `.orion/check`
+command to run before committing. Git ignores it, so it never ends up in a commit.
 
 ### Test and check commands
 
