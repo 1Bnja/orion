@@ -8,6 +8,19 @@ on:
   pull_request:
     branches: [develop]
     paths-ignore: ["site/**", ".github/workflows/pages.yml"] # la landing tiene su workflow (pages.yml)
+  # Para el caché, no para probar: un PR solo puede leer el caché de su rama, de develop y de main,
+  # no el de otros PRs. Sin estas corridas, cada PR nuevo partía de un caché viejo y recompilaba
+  # ~300 dependencias (6 de sus ~12 minutos). Develop lo renueva cuando cambian las dependencias;
+  # main, una vez por semana, cuando sale un Rust estable nuevo (la versión va en la clave).
+  push:
+    branches: [develop]
+    paths: [Cargo.lock, Cargo.toml, .github/workflows/ci.yml]
+  schedule:
+    - cron: "0 6 * * 1" # lunes 06:00 UTC
+
+# En CI no hace falta la info de depuración: compila y enlaza más rápido, y el caché pesa menos.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 # Si llega un push nuevo mientras corre uno anterior de la misma rama, cancela el viejo.
 concurrency:
