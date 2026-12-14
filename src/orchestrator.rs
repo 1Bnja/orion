@@ -183,6 +183,24 @@ fn instructions(
     )
 }
 
+/// La tarea tal como la recibe el planificador: el texto y, si se pegaron imágenes, la lista de sus
+/// rutas. Son absolutas porque los agentes corren en worktrees de otra carpeta. Sin imágenes, es el
+/// mismo texto.
+pub(crate) fn with_images(task: &str, images: &[PathBuf]) -> String {
+    if images.is_empty() {
+        return task.to_string();
+    }
+    let list: Vec<String> = images
+        .iter()
+        .map(|p| format!("- {}", p.display()))
+        .collect();
+    format!(
+        "{task}\n\nImágenes adjuntas (léelas con tu herramienta de leer archivos):\n{}\n\
+         Si una subtarea las necesita, pon su ruta en su prompt.",
+        list.join("\n")
+    )
+}
+
 /// El `claude -p` que está planificando, para poder cortarlo al cancelar (si no, sigue gastando uso).
 pub(crate) type Planner = Arc<Mutex<Option<Child>>>;
 
@@ -1415,6 +1433,21 @@ executor = "mi-agente --interactive {prompt}"
         );
         let with = legacy_catalog(&[executor("junie", "x", "junie")]);
         assert!(parse_plan(&out, &with, "Claude Code").is_ok());
+    }
+
+    #[test]
+    fn pasted_images_reach_the_planner_as_absolute_paths() {
+        assert_eq!(with_images("Arregla esto", &[]), "Arregla esto");
+        let shots: Vec<PathBuf> = ["imagen-1.png", "imagen-2.png"]
+            .iter()
+            .map(|name| std::env::temp_dir().join(name))
+            .collect();
+        let text = with_images("Arregla esto", &shots);
+        assert!(text.starts_with("Arregla esto\n"), "{text}");
+        for shot in &shots {
+            assert!(shot.is_absolute());
+            assert!(text.contains(&format!("- {}", shot.display())), "{text}");
+        }
     }
 
     #[test]

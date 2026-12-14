@@ -205,12 +205,34 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ["Terminals", "Terminais", "Terminaux", "Terminals"],
     ),
     (
-        "Ramas de agentes",
+        "Grafo de git",
+        ["Git graph", "Grafo do git", "Graphe git", "Git-Graph"],
+    ),
+    (
+        "Abrir el grafo de dependencias del proyecto",
         [
-            "Agent branches",
-            "Branches de agentes",
-            "Branches d'agents",
-            "Agenten-Branches",
+            "Open the project's dependency graph",
+            "Abrir o grafo de dependências do projeto",
+            "Ouvrir le graphe de dépendances du projet",
+            "Den Abhängigkeitsgraphen des Projekts öffnen",
+        ],
+    ),
+    (
+        "Mostrar los guardados",
+        [
+            "Show saved projects",
+            "Mostrar os salvos",
+            "Afficher les enregistrés",
+            "Gespeicherte anzeigen",
+        ],
+    ),
+    (
+        "Esconder los guardados",
+        [
+            "Hide saved projects",
+            "Ocultar os salvos",
+            "Masquer les enregistrés",
+            "Gespeicherte ausblenden",
         ],
     ),
     (
@@ -2054,6 +2076,15 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "{path} · {incoming} entrando · {outgoing} saindo · fixado (clique direito para soltar)",
             "{path} · {incoming} entrants · {outgoing} sortants · épinglé (clic droit pour libérer)",
             "{path} · {incoming} eingehend · {outgoing} ausgehend · fixiert (Rechtsklick zum Lösen)",
+        ],
+    ),
+    (
+        "{hechas}/{total} terminadas",
+        [
+            "{hechas}/{total} finished",
+            "{hechas}/{total} concluídas",
+            "{hechas}/{total} terminées",
+            "{hechas}/{total} fertig",
         ],
     ),
 ];
