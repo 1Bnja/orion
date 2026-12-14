@@ -135,12 +135,10 @@ rest of the file is written by people.
 
 **.github/workflows**
 
-- `ci.yml` — CI: en cada push y pull request, revisa que Orion compile, esté formateado, sin advertencias y con los tests en verde
-- `claude-code-review.yml`
+- `ci.yml` — CI: en cada PR a develop, revisa que Orion compile, esté formateado, sin advertencias y con los tests en verde
 - `claude.yml`
 - `pages.yml` — Pages: compila la landing (site/, Astro) y la publica en https://orioncat.app (dominio en Settings → Pages; el DNS está en Cloudflare)
 - `release.yml` — Release: al subir un tag v* (ej. v0.1.0), compila Orion para Windows, macOS y Linux, arma los archivos y los publica juntos en una sola…
-- `reviewer.yml`
 
 **assets/agents**
 
