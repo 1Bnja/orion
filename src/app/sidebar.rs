@@ -510,35 +510,30 @@ impl Orion {
         }
     }
 
-    /// The menu of a repo group: another agent in that repo (in a new branch or in its
-    /// folder), or a terminal. `tab` is any tab of the repo.
+    /// The menu of a repo group: another agent in that repo (in its folder), or a terminal.
+    /// `tab` is any tab of the repo.
     fn repo_menu(
         &self,
         plus: &egui::Response,
         tab: usize,
-        name: &str,
+        _name: &str,
         action: &mut Option<Action>,
     ) {
         let choices = self.agent_choices();
         egui::Popup::menu(plus).show(|ui| {
-            for (worktree, title) in [
-                (true, tf("Nueva rama en {nombre}", &[("nombre", name)])),
-                (false, t("En la carpeta del repo").to_string()),
-            ] {
-                ui.weak(title);
-                for &choice in &choices {
-                    let logo = logo_image(ui.ctx(), choice.logo(&self.settings));
-                    let name = choice.name(&self.settings);
-                    if ui.add(egui::Button::image_and_text(logo, name)).clicked() {
-                        *action = Some(Action::InProject(tab, choice, worktree));
-                        ui.close();
-                    }
+            ui.weak(t("En la carpeta del repo"));
+            for &choice in &choices {
+                let logo = logo_image(ui.ctx(), choice.logo(&self.settings));
+                let name = choice.name(&self.settings);
+                if ui.add(egui::Button::image_and_text(logo, name)).clicked() {
+                    *action = Some(Action::InProject(tab, choice, false));
+                    ui.close();
                 }
-                if choices.is_empty() {
-                    ui.weak(t("No hay agentes"));
-                }
-                ui.separator();
             }
+            if choices.is_empty() {
+                ui.weak(t("No hay agentes"));
+            }
+            ui.separator();
             if ui.button(t("Terminal en la carpeta del repo")).clicked() {
                 *action = Some(Action::TerminalIn(tab));
                 ui.close();
