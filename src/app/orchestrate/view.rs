@@ -603,7 +603,15 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
                     .unwrap_or(path.as_os_str())
                     .to_string_lossy()
                     .into_owned();
-                overlay::badge(ui, &name, dim_text()).on_hover_text(path.display().to_string());
+                // La vista previa, al pasar el mouse: su textura se sube recién la primera vez.
+                let badge = overlay::badge(ui, &name, dim_text());
+                badge.on_hover_ui(|ui| {
+                    if let Some(thumb) = o.thumbs.get_mut(path) {
+                        let texture = thumb.texture(ui.ctx());
+                        ui.image((texture.id(), texture.size_vec2()));
+                    }
+                    ui.weak(path.display().to_string());
+                });
                 let (rect, _) = ui.allocate_exact_size(vec2(18.0, 26.0), Sense::hover());
                 let rect = Rect::from_center_size(rect.center(), vec2(18.0, 18.0));
                 let id = ui.scope_id().with(("quitar-imagen", k));

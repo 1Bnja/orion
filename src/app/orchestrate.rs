@@ -243,13 +243,78 @@ impl Run {
     }
 }
 
+/// El lado mayor de la miniatura de una imagen pegada, en píxeles.
+const THUMB: usize = 240;
+
+/// La miniatura de una imagen pegada. Se arma al pegar, desde la imagen que ya está en memoria
+/// (no se vuelve a leer el PNG), y la textura recién se sube la primera vez que se mira: pegar y
+/// no pasar el mouse no gasta memoria de video.
+pub(super) enum Thumb {
+    Pixels(egui::ColorImage),
+    Texture(egui::TextureHandle),
+}
+
+impl Thumb {
+    /// Su textura, que se crea la primera vez.
+    pub(super) fn texture(&mut self, ctx: &egui::Context) -> &egui::TextureHandle {
+        if let Self::Pixels(pixels) = self {
+            let pixels = std::mem::take(pixels);
+            *self = Self::Texture(ctx.load_texture("miniatura", pixels, Default::default()));
+        }
+        match self {
+            Self::Texture(texture) => texture,
+            Self::Pixels(_) => unreachable!("se acaba de subir"),
+        }
+    }
+}
+
+/// Una copia de `image` con su lado mayor en `max` píxeles como mucho, promediando un puñado de
+/// muestras por píxel: alcanza para una miniatura y no recorre los millones de píxeles de una
+/// captura (cuesta lo mismo pegue lo que se pegue).
+fn thumbnail(image: &egui::ColorImage, max: usize) -> egui::ColorImage {
+    const SAMPLES: usize = 3;
+    let [w, h] = image.size;
+    if w == 0 || h == 0 {
+        return egui::ColorImage::default();
+    }
+    let scale = (max as f32 / w.max(h) as f32).min(1.0);
+    let (tw, th) = (
+        ((w as f32 * scale).round() as usize).max(1),
+        ((h as f32 * scale).round() as usize).max(1),
+    );
+    let mut pixels = Vec::with_capacity(tw * th);
+    for y in 0..th {
+        for x in 0..tw {
+            let mut sum = [0u32; 4];
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let px = ((x * SAMPLES + sx) * w / (tw * SAMPLES)).min(w - 1);
+                    let py = ((y * SAMPLES + sy) * h / (th * SAMPLES)).min(h - 1);
+                    let c = image.pixels[py * w + px];
+                    for (acc, v) in sum.iter_mut().zip(c.to_array()) {
+                        *acc += u32::from(v);
+                    }
+                }
+            }
+            let n = (SAMPLES * SAMPLES) as u32;
+            let [r, g, b, a] = sum.map(|v| (v / n) as u8);
+            // Promediar premultiplicados da otro premultiplicado.
+            pixels.push(egui::Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    egui::ColorImage::new([tw, th], pixels)
+}
+
 /// El orquestador de un proyecto.
 pub(super) struct Orchestrate {
     task: String,
     /// Las imágenes pegadas en la tarea: la ruta de cada PNG, en el orden en que se pegaron.
     images: Vec<PathBuf>,
-    /// Las que se están guardando en un hilo: cada una llega por su canal con la ruta de su PNG.
-    pasting: Vec<Receiver<PathBuf>>,
+    /// Las que se están guardando en un hilo: cada una llega por su canal con la ruta de su PNG,
+    /// y trae ya su miniatura.
+    pasting: Vec<(Receiver<PathBuf>, egui::ColorImage)>,
+    /// La miniatura de cada imagen de `images`, para verla al pasar el mouse por su nombre.
+    thumbs: HashMap<PathBuf, Thumb>,
     /// El repo raíz donde se planifica y se crean los worktrees: identifica al orquestador.
     dir: PathBuf,
     /// Lo escribe el hilo que planifica. Cancelar pone uno nuevo: el hilo viejo escribe en el suyo y nadie lo mira.
@@ -311,6 +376,7 @@ impl Default for Orchestrate {
             task: String::new(),
             images: Vec::new(),
             pasting: Vec::new(),
+            thumbs: HashMap::new(),
             dir: PathBuf::new(),
             step: Arc::new(Mutex::new(Step::Writing)),
             planner: Planner::default(),
@@ -781,7 +847,7 @@ impl Orchestrate {
     /// abierta, lista para otra tarea. El archivo se pone al día al final del frame (`advance_plan`).
     fn forget(&mut self) {
         (self.plan, self.paused) = (Vec::new(), false);
-        (self.images, self.pasting) = (Vec::new(), Vec::new());
+        self.forget_images();
         self.starting = None;
         self.cleanup = None;
         (self.expanded, self.linking) = (None, None);
@@ -795,15 +861,24 @@ impl Orchestrate {
     /// Suma a la tarea las imágenes que ya se guardaron, en el orden en que llegaron.
     fn poll_pastes(&mut self) {
         let mut saved = Vec::new();
-        self.pasting.retain(|rx| match rx.try_recv() {
+        self.pasting.retain_mut(|(rx, thumb)| match rx.try_recv() {
             Ok(path) => {
-                saved.push(path);
+                saved.push((path, std::mem::take(thumb)));
                 false
             }
             Err(TryRecvError::Empty) => true,
             Err(TryRecvError::Disconnected) => false,
         });
-        self.images.extend(saved);
+        for (path, thumb) in saved {
+            self.thumbs.insert(path.clone(), Thumb::Pixels(thumb));
+            self.images.push(path);
+        }
+    }
+
+    /// Suelta las imágenes de la tarea, con sus miniaturas (y sus texturas).
+    fn forget_images(&mut self) {
+        (self.images, self.pasting) = (Vec::new(), Vec::new());
+        self.thumbs.clear();
     }
 
     /// Si la subtarea `i` quedó por revisar y el proyecto tiene `.orion/check`, pasa a
@@ -1101,7 +1176,7 @@ impl Orion {
                         && launch_blocker(&subtasks).is_none()
                     {
                         o.task = String::new();
-                        (o.images, o.pasting) = (Vec::new(), Vec::new());
+                        o.forget_images();
                         (o.expanded, o.linking) = (None, None);
                         o.set(Step::Writing);
                         launch = Some((k, subtasks));
@@ -1149,9 +1224,13 @@ impl Orion {
                     }
                 }
                 Intent::CloseInspect => o.inspecting = None,
-                Intent::Paste(image) => o.pasting.push(save_pasted_image(ctx, image)),
+                Intent::Paste(image) => {
+                    let thumb = thumbnail(&image, THUMB);
+                    o.pasting.push((save_pasted_image(ctx, image), thumb));
+                }
                 Intent::RemoveImage(i) if i < o.images.len() => {
-                    o.images.remove(i);
+                    let path = o.images.remove(i);
+                    o.thumbs.remove(&path);
                 }
                 Intent::RemoveImage(_) => {}
                 // Antes de lanzar va al plan que se revisa; en marcha, al plan lanzado.
@@ -2142,6 +2221,19 @@ mod tests {
         os.list[2].task = "algo".into();
         os.closed(Path::new("d"));
         assert_eq!(os.list.len(), 3);
+    }
+
+    #[test]
+    fn a_pasted_image_shrinks_to_a_small_thumbnail_keeping_its_shape() {
+        let red = egui::Color32::from_rgb(200, 0, 0);
+        let capture = egui::ColorImage::new([1920, 1080], vec![red; 1920 * 1080]);
+        let thumb = thumbnail(&capture, 240);
+        assert_eq!(thumb.size, [240, 135]);
+        assert!(thumb.pixels.iter().all(|&c| c == red));
+        // Una chica queda como está, y una vacía no rompe nada.
+        let small = egui::ColorImage::new([10, 4], vec![red; 40]);
+        assert_eq!(thumbnail(&small, 240).size, [10, 4]);
+        assert_eq!(thumbnail(&egui::ColorImage::default(), 240).size, [0, 0]);
     }
 
     #[test]
