@@ -145,6 +145,7 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Terminal: {nombre}",
         ],
     ),
+    ("Agente", ["Agent", "Agente", "Agent", "Agent"]),
     (
         "Agente en esta carpeta",
         [
@@ -210,24 +211,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Branches de agentes",
             "Branches d'agents",
             "Agenten-Branches",
-        ],
-    ),
-    (
-        "Nueva rama en {nombre}",
-        [
-            "New branch in {nombre}",
-            "Nova branch em {nombre}",
-            "Nouvelle branche dans {nombre}",
-            "Neuer Branch in {nombre}",
-        ],
-    ),
-    (
-        "En la carpeta del repo",
-        [
-            "In the repo folder",
-            "Na pasta do repo",
-            "Dans le dossier du dépôt",
-            "Im Repo-Ordner",
         ],
     ),
     (
@@ -1486,6 +1469,15 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     ("Grafo", ["Graph", "Grafo", "Graphe", "Graph"]),
+    (
+        "Grafo de dependencias",
+        [
+            "Dependency graph",
+            "Grafo de dependências",
+            "Graphe de dépendances",
+            "Abhängigkeitsgraph",
+        ],
+    ),
     (
         "Mapa de archivos",
         [

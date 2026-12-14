@@ -216,8 +216,6 @@ struct HeaderButtons {
     plus: egui::Response,
     /// Its Grafo tab.
     graph: egui::Response,
-    /// Its file graph tab.
-    files: egui::Response,
     orchestrate: egui::Response,
 }
 
@@ -227,11 +225,10 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<He
     ui.add_space(6.0);
     let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let plus_rect = side_button(rect, ROW / 2.0);
-    let graph_rect = plus_rect.translate(vec2(-22.0, 0.0));
-    let files_rect = graph_rect.translate(vec2(-22.0, 0.0));
-    let orchestrate_rect = files_rect.translate(vec2(-22.0, 0.0));
+    let orchestrate_rect = plus_rect.translate(vec2(-22.0, 0.0));
+    let graph_rect = orchestrate_rect.translate(vec2(-22.0, 0.0));
     let end = if repo.is_some() {
-        orchestrate_rect
+        graph_rect
     } else {
         plus_rect
     };
@@ -255,15 +252,14 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<He
     label(ui.painter(), text, name, medium(11.5), theme().muted());
     let repo = repo?;
     // Los accesos del repo aparecen con el mouse encima (o con el menú de «+» abierto): con
-    // poco abierto, cuatro íconos fijos eran más ruido que ayuda.
+    // poco abierto, íconos fijos eran más ruido que ayuda.
     let menu = egui::Popup::is_id_open(ui.ctx(), row.id.with("mas").with("popup"));
     if !(ui.rect_contains_pointer(rect) || menu) {
         row.on_hover_text(repo.display().to_string());
         return None;
     }
-    // Tres íconos que no se confunden: el orquestador reparte una tarea (el mismo que encabeza
-    // su ventana), el mapa son archivos unidos y el grafo es el de git.
-    let files = icon_button(ui, files_rect, row.id.with("archivos"), Icon::GraphNodes);
+    // Dos íconos que no se confunden: el orquestador reparte una tarea (el mismo que encabeza
+    // su ventana) y el grafo es el de git. El mapa de archivos va en el menú de «+».
     let graph = icon_button(ui, graph_rect, row.id.with("grafo"), Icon::GitBranch);
     let orchestrate = icon_button(
         ui,
@@ -276,7 +272,6 @@ fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<He
     Some(HeaderButtons {
         plus: plus.on_hover_text(t("Otro agente en este proyecto")),
         graph: graph.on_hover_text(t("Ver grafo de ramas")),
-        files: files.on_hover_text(t("Ver mapa de archivos")),
         orchestrate: orchestrate.on_hover_text(t("Orquestar este proyecto")),
     })
 }
@@ -497,12 +492,9 @@ impl Orion {
                     ),
                 };
                 if let Some(buttons) = group_header(ui, &title, tab.repo.as_deref()) {
-                    self.repo_menu(&buttons.plus, i, &name, action);
+                    self.repo_menu(&buttons.plus, i, action);
                     if buttons.graph.clicked() {
                         *action = Some(Action::Graph(i));
-                    }
-                    if buttons.files.clicked() {
-                        *action = Some(Action::FileGraph(i));
                     }
                     if buttons.orchestrate.clicked() {
                         *action = Some(Action::OrchestrateIn(i));
@@ -523,37 +515,32 @@ impl Orion {
         }
     }
 
-    /// The menu of a repo group: another agent in that repo (in a new branch or in its
-    /// folder), or a terminal. `tab` is any tab of the repo.
-    fn repo_menu(
-        &self,
-        plus: &egui::Response,
-        tab: usize,
-        name: &str,
-        action: &mut Option<Action>,
-    ) {
+    /// The menu of a repo group: an agent or a terminal in its folder, and its file graph.
+    /// `tab` is any tab of the repo. Agents in a new branch stay in the palette and in
+    /// «Nuevo proyecto»: from here they were almost never used.
+    fn repo_menu(&self, plus: &egui::Response, tab: usize, action: &mut Option<Action>) {
         let choices = self.agent_choices();
         egui::Popup::menu(plus).show(|ui| {
-            for (worktree, title) in [
-                (true, tf("Nueva rama en {nombre}", &[("nombre", name)])),
-                (false, t("En la carpeta del repo").to_string()),
-            ] {
-                ui.weak(title);
+            ui.menu_button(t("Agente"), |ui| {
                 for &choice in &choices {
                     let logo = logo_image(ui.ctx(), choice.logo(&self.settings));
                     let name = choice.name(&self.settings);
                     if ui.add(egui::Button::image_and_text(logo, name)).clicked() {
-                        *action = Some(Action::InProject(tab, choice, worktree));
+                        *action = Some(Action::InProject(tab, choice, false));
                         ui.close();
                     }
                 }
                 if choices.is_empty() {
                     ui.weak(t("No hay agentes"));
                 }
-                ui.separator();
-            }
-            if ui.button(t("Terminal en la carpeta del repo")).clicked() {
+            });
+            if ui.button(t("Terminal")).clicked() {
                 *action = Some(Action::TerminalIn(tab));
+                ui.close();
+            }
+            ui.separator();
+            if ui.button(t("Grafo de dependencias")).clicked() {
+                *action = Some(Action::FileGraph(tab));
                 ui.close();
             }
         });
