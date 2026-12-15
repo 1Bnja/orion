@@ -57,6 +57,7 @@ pub(crate) fn config_text(settings: &Settings) -> String {
     let backdrops: Vec<&str> = BACKDROPS.iter().map(|b| b.0).collect();
     let backdrops = backdrops.join(", ");
     let check_updates = settings.check_updates;
+    let status_dots = settings.status_dots;
     let language = match &settings.language {
         Some(code) => format!("language = {}", toml::Value::String(code.clone())),
         None => "# language = \"en\"".into(),
@@ -185,6 +186,9 @@ backdrop = {backdrop}
 ui_scale = {ui_scale:.2}
 # Al abrir, buscar si hay una versión nueva de Orion (se instala solo si tú lo pides).
 check_updates = {check_updates}
+# En la barra lateral, el estado de cada agente como un punto de color en vez del texto
+# (Trabajando, Te espera, Terminó…): ocupa menos, para quien ya sabe qué dice cada color.
+status_dots = {status_dots}
 # Ofrecer automáticamente los CLIs conocidos como ejecutores cuando estén instalados.
 # false conserva los modelos de Claude y los perfiles/ejecutores definidos aquí.
 auto_executors = {auto_executors}
@@ -336,6 +340,8 @@ pub(crate) struct Settings {
     pub(crate) backdrop: String,
     /// Al abrir, revisar si hay una versión nueva en GitHub.
     pub(crate) check_updates: bool,
+    /// El estado de los agentes en la barra lateral: un punto de color en vez del texto.
+    pub(crate) status_dots: bool,
     /// Escala de la interfaz sobre la del sistema (el zoom de egui).
     pub(crate) ui_scale: f32,
     /// Incluir los providers con plantilla interactiva en el catálogo del orquestador.
@@ -631,6 +637,7 @@ impl Default for Settings {
             shell: SHELLS[0].name.into(),
             backdrop: BACKDROPS[0].0.into(),
             check_updates: true,
+            status_dots: false,
             ui_scale: 1.0,
             auto_executors: true,
             disabled_executors: Vec::new(),

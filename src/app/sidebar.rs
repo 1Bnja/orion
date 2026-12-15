@@ -1,14 +1,15 @@
 //! The tab sidebar: the "new tab" button, one row per tab (grouped by repo), the saved projects
 //! and the version at the bottom. Its right edge can be dragged to make it wider or narrower.
 //!
-//! Cada proyecto (repo) se lee como un bloque: su nombre, más grande, con la carpeta y, a la
-//! derecha, su grafo de git, su orquestador y el «+»; debajo, con sangría y una línea tenue a la
-//! izquierda que abarca todo el bloque, tres espacios reservados siempre en el mismo orden: Grafo
-//! de dependencias, Grafo de git y Orquestador. Cada uno aparece solo cuando se abre su pestaña
-//! (el grafo de dependencias desde el «+», los otros dos desde sus botones). Después las
-//! terminales del repo y, bajo «Agentes», las pestañas de agentes, cada una con sus hijas. El
-//! orden de las filas es el de `Orion::tab_order` (`grouped_order`), así los atajos ⌘1… y
-//! Ctrl+Tab siguen lo que se ve. «Guardados» va aparte, más abajo, y se esconde con su flecha.
+//! Cada proyecto (repo) es un cuadro, con un fondo apenas más claro que la barra, que se despliega
+//! y se esconde desde su encabezado (la flecha, la carpeta y el nombre; con el mouse encima, el
+//! «+»). Adentro, filas de una sola línea: Grafo de git y Orquestador siempre (si su pestaña no
+//! está abierta, un clic la abre), el grafo de dependencias si se abrió y, bajo «Agentes» y
+//! «Terminales», las pestañas de ese repo, cada agente con su subtarea y su estado al lado. El
+//! proyecto de la pestaña activa lleva «Activo» y empieza desplegado; los demás, abiertos o
+//! guardados, quedan abajo, plegados. El orden de las pestañas es el de `Orion::tab_order`
+//! (`grouped_order`), así los atajos ⌘1… y Ctrl+Tab siguen lo que se ve. Las terminales sin repo
+//! van al final, con las filas de dos líneas de siempre.
 
 use super::agentbar;
 use super::chrome::{
@@ -48,12 +49,30 @@ const CHILD_INDENT: f32 = 28.0;
 /// Dónde baja la guía de las hijas, desde el borde de la fila: entre el punto del padre y su
 /// logo, para que se vea que sale de él.
 const CHILD_GUIDE_X: f32 = 20.0;
-/// La sangría de las filas de un proyecto, a la derecha de la línea que lo abarca.
-const GROUP_INDENT: f32 = 10.0;
 /// El nombre de un proyecto: más grande que las filas, para que se lea que todo lo de abajo es suyo.
 const PROJECT_FONT: f32 = 13.5;
 /// Los tres espacios reservados de un proyecto, en el orden en que van.
 const RESERVED: [Slot; 3] = [Slot::FileGraph, Slot::Graph, Slot::Orchestrate];
+/// Una fila dentro del cuadro de un proyecto: una sola línea.
+const CARD_ROW: f32 = 30.0;
+/// La fila de un agente con subtarea: una línea chica más, debajo del nombre.
+const CARD_TASK_ROW: f32 = 40.0;
+/// En esa fila, dónde van centradas sus dos líneas, desde arriba.
+const CARD_NAME_Y: f32 = 13.0;
+const CARD_TASK_Y: f32 = 28.5;
+/// El encabezado del cuadro: la flecha, la carpeta y el nombre del proyecto.
+const CARD_HEADER: f32 = 32.0;
+/// El margen de adentro del cuadro. Uno plegado no tiene fondo: lleva solo el de los lados, para
+/// que su flecha y su nombre queden donde los de uno desplegado.
+const CARD_PAD: i8 = 4;
+/// El aire alrededor de un cuadro desplegado, medido de su borde a lo que se ve antes y después
+/// (ya con el `item_spacing` de egui descontado). Los plegados van juntos, como filas.
+const CARD_GAP: f32 = 10.0;
+/// Dónde empieza el texto de una fila del cuadro, después de su ícono.
+const CARD_TEXT_X: f32 = 30.0;
+/// La sangría de una hija dentro del cuadro, y dónde baja su guía.
+const CARD_CHILD_INDENT: f32 = 20.0;
+const CARD_CHILD_GUIDE_X: f32 = 16.0;
 /// Una vuelta del destello de la fila de un agente que trabaja (la misma que la banda).
 const SWEEP: f32 = 1.6;
 
@@ -263,62 +282,178 @@ fn side_button(row: Rect, line_y: f32) -> Rect {
     Rect::from_center_size(pos2(row.max.x - 15.0, row.min.y + line_y), vec2(20.0, 20.0))
 }
 
-/// Los botones del encabezado de un proyecto.
-struct HeaderButtons {
-    /// Otro agente o una terminal en ese repo.
-    plus: egui::Response,
-    /// Su pestaña Grafo de git.
-    graph: egui::Response,
-    orchestrate: egui::Response,
+/// El texto del tema con ese alfa: sobre la barra aclara en los temas oscuros y oscurece en los
+/// claros, así el cuadro y sus filas salen de la misma paleta en todos.
+fn overlay(alpha: f32) -> Color32 {
+    let fg = theme().fg;
+    Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), (alpha * 255.0) as u8)
 }
 
-/// El nombre de un grupo de pestañas y, si es un proyecto (`repo`), su carpeta delante y sus
-/// botones a la derecha (que devuelve). Un proyecto va más grande y con más contraste; los
-/// rótulos de adentro («Agentes») y los de fuera de un proyecto («Terminales», «Guardados»), chicos
-/// y tenues.
-fn group_header(ui: &mut egui::Ui, name: &str, repo: Option<&Path>) -> Option<HeaderButtons> {
+/// El fondo del cuadro de un proyecto desplegado.
+fn card_fill() -> Color32 {
+    overlay(if theme().is_light() { 0.05 } else { 0.045 })
+}
+
+/// El fondo de una fila del cuadro bajo el mouse: un escalón sobre el del cuadro.
+fn card_hover() -> Color32 {
+    overlay(0.06)
+}
+
+/// Un rótulo fuera de los cuadros («Proyectos», «Terminales»): chico, tenue y en mayúsculas.
+fn group_header(ui: &mut egui::Ui, name: &str) {
     ui.add_space(6.0);
-    let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-    let plus_rect = side_button(rect, ROW / 2.0);
-    let orchestrate_rect = plus_rect.translate(vec2(-22.0, 0.0));
-    let graph_rect = orchestrate_rect.translate(vec2(-22.0, 0.0));
-    let Some(repo) = repo else {
-        let text = Rect::from_min_max(
-            rect.min + vec2(10.0, 0.0),
-            pos2(plus_rect.min.x - 4.0, rect.max.y),
-        );
-        label(ui.painter(), text, name, medium(11.5), theme().muted());
-        return None;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    let text = rect.with_min_x(rect.min.x + 10.0);
+    label(
+        ui.painter(),
+        text,
+        name.to_uppercase(),
+        medium(10.5),
+        theme().muted(),
+    );
+}
+
+/// Una sección dentro del cuadro («Agentes», «Terminales»): una línea tenue y su rótulo.
+fn card_section(ui: &mut egui::Ui, name: &str) {
+    ui.add_space(4.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    let line = Stroke::new(1.0, theme().line());
+    ui.painter()
+        .hline(rect.x_range().shrink(6.0), rect.min.y + 2.0, line);
+    let text = Rect::from_x_y_ranges(
+        rect.min.x + 10.0..=rect.max.x,
+        rect.min.y + 6.0..=rect.max.y,
+    );
+    label(
+        ui.painter(),
+        text,
+        name.to_uppercase(),
+        medium(10.5),
+        theme().muted(),
+    );
+}
+
+/// La etiqueta «Activo» del proyecto de la pestaña activa, con su borde derecho en `right`.
+/// Devuelve dónde empieza.
+fn active_badge(painter: &egui::Painter, right: f32, y: f32) -> f32 {
+    let color = theme().accent();
+    let galley = painter.layout_no_wrap(t("Activo").to_uppercase(), medium(10.0), color);
+    let size = galley.size() + vec2(12.0, 4.0);
+    let badge = Rect::from_min_size(pos2(right - size.x, y - size.y / 2.0), size);
+    painter.rect_filled(badge, size.y / 2.0, color.gamma_multiply(0.18));
+    painter.galley(badge.center() - galley.size() / 2.0, galley, color);
+    badge.min.x
+}
+
+/// El encabezado del cuadro de un proyecto: la flecha (abajo, desplegado), la carpeta, el
+/// nombre y, si es el de la pestaña activa, «Activo». Devuelve la fila (un clic lo despliega o lo
+/// esconde) y, con el mouse encima o su menú abierto, el «+».
+fn project_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    open: bool,
+    active: bool,
+) -> (egui::Response, Option<egui::Response>) {
+    let (rect, row) =
+        ui.allocate_exact_size(vec2(ui.available_width(), CARD_HEADER), Sense::click());
+    let y = rect.center().y;
+    if !open && row.hovered() {
+        ui.painter().rect_filled(rect, RADIUS, card_hover());
+    }
+    let chevron = if open {
+        Icon::Chevron
+    } else {
+        Icon::ChevronRight
     };
-    // La carpeta se ve siempre, no solo con el mouse encima; el texto corre a su derecha lo justo
-    // para no pisarla.
-    draw_icon(
+    draw_icon_size(
         ui,
-        Icon::Folder,
-        pos2(rect.min.x + 14.0, rect.center().y),
-        theme().secondary(),
+        chevron,
+        pos2(rect.min.x + 10.0, y),
+        theme().muted(),
+        12.0,
     );
-    let text = Rect::from_min_max(
-        rect.min + vec2(TEXT_X, 0.0),
-        pos2(graph_rect.min.x - 4.0, rect.max.y),
-    );
-    label(ui.painter(), text, name, medium(PROJECT_FONT), theme().fg);
-    // Los accesos aparecen con el mouse encima (o con el menú de «+» abierto): fijos eran más
-    // ruido que ayuda. El grafo y el orquestador abren su pestaña, que recién ahí toma su espacio.
+    let folder = if active {
+        theme().accent()
+    } else {
+        theme().secondary()
+    };
+    draw_icon(ui, Icon::Folder, pos2(rect.min.x + 29.0, y), folder);
+    // El «+» aparece con el mouse encima (o con su menú abierto): fijo era más ruido que ayuda.
+    let plus_rect = side_button(rect, CARD_HEADER / 2.0);
     let plus_id = row.id.with("mas");
     let menu = egui::Popup::is_id_open(ui.ctx(), plus_id.with("popup"));
     let shown = ui.rect_contains_pointer(rect) || menu;
-    row.on_hover_text(repo.display().to_string());
-    shown.then(|| {
-        let graph = icon_button(ui, graph_rect, plus_id.with("grafo"), Icon::GitBranch);
-        let orchestrate = icon_button(ui, orchestrate_rect, plus_id.with("orq"), Icon::Sitemap);
-        let plus = icon_button(ui, plus_rect, plus_id, Icon::Plus);
-        HeaderButtons {
-            plus: plus.on_hover_text(t("Otro agente en este proyecto")),
-            graph: graph.on_hover_text(t("Ver grafo de ramas")),
-            orchestrate: orchestrate.on_hover_text(t("Orquestar este proyecto")),
-        }
-    })
+    let mut end = if shown {
+        plus_rect.min.x - 4.0
+    } else {
+        rect.max.x - 6.0
+    };
+    if active {
+        end = active_badge(ui.painter(), end, y) - 6.0;
+    }
+    let text = Rect::from_x_y_ranges(rect.min.x + 42.0..=end, rect.y_range());
+    label(ui.painter(), text, title, medium(PROJECT_FONT), theme().fg);
+    let plus = shown.then(|| {
+        icon_button(ui, plus_rect, plus_id, Icon::Plus)
+            .on_hover_text(t("Otro agente en este proyecto"))
+    });
+    (row, plus)
+}
+
+/// La fila de una vista del proyecto que todavía no tiene pestaña (Grafo de git, Orquestador):
+/// igual a la de una abierta, en tenue; un clic la abre. `state` va a la derecha.
+fn view_row(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    name: &str,
+    state: Option<(String, Color32)>,
+) -> egui::Response {
+    let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), CARD_ROW), Sense::click());
+    if row.hovered() {
+        ui.painter().rect_filled(rect, RADIUS, card_hover());
+    }
+    let y = rect.center().y;
+    let color = theme().secondary();
+    draw_icon_size(ui, icon, pos2(rect.min.x + 16.0, y), color, LOGO);
+    let mut end = rect.max.x - 8.0;
+    if let Some((state, state_color)) = state {
+        end = right_label(ui.painter(), rect, &state, state_color) - 8.0;
+    }
+    let text = Rect::from_x_y_ranges(rect.min.x + CARD_TEXT_X..=end, rect.y_range());
+    label(ui.painter(), text, name, FontId::proportional(13.0), color);
+    row
+}
+
+/// El estado de un agente como un punto de su color (con `status_dots`): mientras trabaja, late.
+fn state_dot(ui: &egui::Ui, center: Pos2, color: Color32, working: bool) {
+    let color = if working {
+        let time = ui.input(|i| i.time) as f32;
+        ui.ctx().request_repaint_after(agentbar::FRAME);
+        color.gamma_multiply(0.55 + 0.45 * (time * 4.0).sin().abs())
+    } else {
+        color
+    };
+    ui.painter().circle_filled(center, 3.5, color);
+}
+
+/// Un texto chico pegado a la derecha de una fila del cuadro (el estado, la cifra), que nunca
+/// toma más de la mitad de la fila. Devuelve dónde empieza.
+fn right_label(painter: &egui::Painter, row: Rect, text: &str, color: Color32) -> f32 {
+    let at = right_rect(painter, row, text);
+    label(painter, at, text, FontId::proportional(11.5), color);
+    at.min.x
+}
+
+/// El lugar que toma ese texto pegado a la derecha de `row` (ver `right_label`).
+fn right_rect(painter: &egui::Painter, row: Rect, text: &str) -> Rect {
+    let font = FontId::proportional(11.5);
+    let width = painter
+        .layout_no_wrap(text.to_string(), font, Color32::WHITE)
+        .size()
+        .x
+        .min(row.width() / 2.0);
+    let right = row.max.x - 10.0;
+    Rect::from_x_y_ranges(right - width..=right, row.y_range())
 }
 
 /// El nombre de un espacio reservado, el mismo con la pestaña abierta o cerrada.
@@ -338,6 +473,63 @@ fn view_icon(content: &Content) -> Option<Icon> {
         Content::Orchestrate(_) => Some(Icon::Sitemap),
         Content::Terminal(_) => None,
     }
+}
+
+/// La letra y el color del nombre de una fila: más marcados en la activa.
+fn row_text(active: bool) -> (FontId, Color32) {
+    if active {
+        (medium(13.0), theme().fg)
+    } else {
+        (FontId::proportional(13.0), theme().secondary())
+    }
+}
+
+/// El nombre de una fila. Una pestaña de agente dice solo quién trabaja (el agente, o su modelo
+/// en las de un plan): la carpeta ya está en su proyecto y la tarea, aparte. La de un espacio
+/// reservado se llama como su espacio, abierta o no. El que le pusiste manda sobre todo eso.
+fn row_name(tab: &Tab) -> String {
+    let raw = tab.title();
+    let title = if tab.logo().is_some() {
+        plain_title(&raw)
+    } else {
+        &raw
+    };
+    let slot = tab.slot();
+    let auto = match tab.who() {
+        Some(who) => who,
+        None if RESERVED.contains(&slot) => reserved_name(slot).into(),
+        None => tab_label(tab.agent.as_deref(), title),
+    };
+    row_title(tab.custom_title.as_deref(), auto)
+}
+
+/// Si se está escribiendo el nombre de esta pestaña (su fila no lo dibuja: va el campo).
+fn renaming_tab(ui: &egui::Ui, tab: &Tab) -> bool {
+    ui.data(|d| d.get_temp::<RenameEdit>(rename_key()))
+        .is_some_and(|e| e.tab == tab.id)
+}
+
+/// El atajo de la fila en ese `place` (⌘1…), a la derecha de su línea `line_y`, solo mientras
+/// tienes apretada su tecla, como en los navegadores: el resto del tiempo sobra. Devuelve dónde
+/// empieza, si lo dibujó.
+fn shortcut(ui: &egui::Ui, place: usize, row: Rect, line_y: f32) -> Option<f32> {
+    let held = ui.input(|i| {
+        if MAC {
+            i.modifiers.mac_cmd
+        } else {
+            i.modifiers.alt
+        }
+    });
+    let shortcut = tab_shortcut(place).filter(|_| held)?;
+    let pos = pos2(row.max.x - 10.0, row.min.y + line_y);
+    let drawn = ui.painter().text(
+        pos,
+        egui::Align2::RIGHT_CENTER,
+        shortcut,
+        FontId::proportional(11.0),
+        theme().muted(),
+    );
+    Some(drawn.min.x)
 }
 
 impl Orion {
@@ -367,7 +559,7 @@ impl Orion {
             .inner_margin(margin);
         egui::Panel::left("pestañas")
             .resizable(true)
-            .default_size(208.0)
+            .default_size(240.0)
             .min_size(140.0)
             .max_size(360.0)
             .show_separator_line(false)
@@ -388,7 +580,6 @@ impl Orion {
                     .auto_shrink([false, true])
                     .show(&mut rows, |ui| {
                         self.tab_rows(ui, &mut action);
-                        self.saved_rows(ui, &mut action);
                     });
                 self.today_row(ui, today, &mut action);
                 self.footer(ui, footer, &mut action);
@@ -530,17 +721,26 @@ impl Orion {
         new.on_hover_text(tip);
     }
 
-    /// One row per tab, grouped by repo: the repos in the order they appear and the loose
-    /// terminals last. Without any repo open the list is flat.
+    /// Los proyectos, cada uno en su cuadro: primero los que tienen pestañas, en el orden en que
+    /// aparecen, y después los guardados sin abrir. Al final, las terminales sin repo. Sin ningún
+    /// proyecto la lista es plana, sin rótulos.
     fn tab_rows(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         // (lugar en la barra, índice en `tabs`): el lugar es el del atajo ⌘1….
         let order: Vec<(usize, usize)> = self.tab_order().into_iter().enumerate().collect();
-        if !self.tabs.iter().any(|t| t.repo.is_some()) {
+        let saved: Vec<usize> = (0..self.saved.len())
+            .filter(|&i| !self.repo_busy(&self.saved[i].dir))
+            .collect();
+        if !self.tabs.iter().any(|t| t.repo.is_some()) && saved.is_empty() {
             for &(place, i) in &order {
                 self.tab_row(ui, i, place, action);
             }
             return;
         }
+        group_header(ui, t("Proyectos"));
+        let mut loose = Vec::new();
+        // Si el cuadro anterior estaba desplegado (None antes del primero): cuánto aire va entre
+        // dos cuadros depende de los dos.
+        let mut prev = None;
         let mut rest = order.as_slice();
         while let Some(&(_, first)) = rest.first() {
             let repo = self.tabs[first].repo.as_deref();
@@ -553,29 +753,55 @@ impl Orion {
                     .count();
             let (group, after) = rest.split_at(len);
             match repo {
-                Some(repo) => self.project_rows(ui, repo, group, action),
-                None => {
-                    group_header(ui, t("Terminales"), None);
-                    for &(place, i) in group {
-                        self.tab_row(ui, i, place, action);
-                    }
-                }
+                Some(repo) => self.project_card(ui, repo, group, None, &mut prev, action),
+                None => loose.extend_from_slice(group),
             }
             rest = after;
         }
+        for i in saved {
+            self.project_card(ui, &self.saved[i].dir, &[], Some(i), &mut prev, action);
+        }
+        if !loose.is_empty() {
+            group_header(ui, t("Terminales"));
+            for (place, i) in loose {
+                self.tab_row(ui, i, place, action);
+            }
+        }
     }
 
-    /// El bloque de un proyecto: su nombre, sus tres espacios reservados, sus terminales y sus
-    /// agentes. `group` son sus pestañas, en el orden de `tab_order` (las reservadas primero).
-    fn project_rows(
+    /// El cuadro de un proyecto: su encabezado y, desplegado, lo que tiene adentro. `group` son
+    /// sus pestañas, en el orden de `tab_order` (vacío en uno guardado, que es `saved`). Empieza
+    /// desplegado si tiene la pestaña activa; la flecha lo cambia y egui lo recuerda.
+    fn project_card(
         &self,
         ui: &mut egui::Ui,
         repo: &Path,
         group: &[(usize, usize)],
+        saved: Option<usize>,
+        prev: &mut Option<bool>,
         action: &mut Option<Action>,
     ) {
-        // Cualquier pestaña del repo sirve para las acciones que lo buscan por una pestaña.
-        let any = group[0].1;
+        let active = group.iter().any(|&(_, i)| i == self.active);
+        let key = egui::Id::unique("proyecto-desplegado").with(repo);
+        let open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(active);
+        // El aire va una sola vez entre dos cuadros, aunque los dos estén desplegados, y nunca
+        // antes del primero (el rótulo ya tiene el suyo).
+        if prev.is_some_and(|before| before || open) {
+            ui.add_space(CARD_GAP - ui.spacing().item_spacing.y);
+        }
+        *prev = Some(open);
+        let pad = if open { CARD_PAD } else { 0 };
+        let margin = egui::Margin {
+            left: CARD_PAD,
+            right: CARD_PAD,
+            top: pad,
+            bottom: pad,
+        };
+        let fill = if open {
+            card_fill()
+        } else {
+            Color32::TRANSPARENT
+        };
         let name = folder_name(repo);
         // En el título, cuántos agentes de ese repo están trabajando ahora.
         let title = match self.working_in(Some(repo)) {
@@ -586,64 +812,116 @@ impl Orion {
                 &[("nombre", &name), ("n", &n.to_string())],
             ),
         };
-        if let Some(buttons) = group_header(ui, &title, Some(repo)) {
-            self.repo_menu(&buttons.plus, repo, any, action);
-            if buttons.graph.clicked() {
-                *action = Some(Action::Graph(any));
-            }
-            if buttons.orchestrate.clicked() {
-                *action = Some(Action::OrchestrateIn(any));
-            }
-        }
-        let mut style = (**ui.style()).clone();
-        style.spacing.indent = GROUP_INDENT;
-        style.visuals.indent_has_left_vline = false;
-        let body = ui.scope(|ui| {
-            ui.set_style(style);
-            ui.indent(repo, |ui| {
-                // Las de `group` que ocupan un espacio reservado ya van primero (`grouped_order`).
-                for slot in RESERVED {
-                    // Solo están si se abrieron (desde el encabezado o su «+»).
-                    if let Some(&(place, i)) =
-                        group.iter().find(|&&(_, i)| self.tabs[i].slot() == slot)
-                    {
-                        self.tab_row(ui, i, place, action);
-                    }
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(RADIUS + 2.0)
+            .inner_margin(margin)
+            .show(ui, |ui| {
+                let (row, plus) = project_header(ui, &title, open, active);
+                if let Some(plus) = &plus {
+                    self.repo_menu(plus, repo, action);
                 }
-                let mut agents = false;
-                for &(place, i) in group {
-                    let slot = self.tabs[i].slot();
-                    if RESERVED.contains(&slot) {
-                        continue;
-                    }
-                    // El rótulo antes del primer agente; una hija va con su padre, sin rótulo.
-                    if slot == Slot::Agent && !agents && self.parent_of(i).is_none() {
-                        agents = true;
-                        group_header(ui, t("Agentes"), None);
-                    }
-                    self.tab_row(ui, i, place, action);
+                let row = row.on_hover_text(repo.display().to_string());
+                if let Some(i) = saved {
+                    row.context_menu(|ui| {
+                        let agent = &self.saved[i].agent;
+                        if ui
+                            .button(tf("Abrir con {agente}", &[("agente", agent)]))
+                            .clicked()
+                        {
+                            *action = Some(Action::OpenSaved(i));
+                            ui.close();
+                        }
+                        if ui.button(t("Quitar de los guardados")).clicked() {
+                            *action = Some(Action::ForgetSaved(i));
+                            ui.close();
+                        }
+                    });
                 }
-            })
-        });
-        // Una línea tenue a la izquierda, del nombre a la última fila: el bloque se lee como uno
-        // solo sin cajas que peleen con el fondo de la fila activa (sirve igual en temas claros).
-        let rect = body.inner.response.rect;
-        let x = rect.min.x - GROUP_INDENT + 4.0;
-        let line = Stroke::new(1.0, theme().line());
-        ui.painter()
-            .vline(x, rect.min.y + 2.0..=rect.max.y - 2.0, line);
+                if row.clicked() {
+                    ui.data_mut(|d| d.insert_temp(key, !open));
+                }
+                if open {
+                    self.card_body(ui, repo, group, action);
+                }
+            });
     }
 
-    /// The menu of a repo group: an agent or a terminal in its folder, and its file graph.
-    /// `tab` is any tab of the repo. Agents in a new branch stay in the palette and in
-    /// «Nuevo proyecto»: from here they were almost never used.
-    fn repo_menu(
+    /// Lo de adentro de un cuadro desplegado: sus vistas (Grafo de git y Orquestador siempre; el
+    /// grafo de dependencias, si se abrió) y, bajo su rótulo, los agentes y las terminales.
+    fn card_body(
         &self,
-        plus: &egui::Response,
+        ui: &mut egui::Ui,
         repo: &Path,
-        tab: usize,
+        group: &[(usize, usize)],
         action: &mut Option<Action>,
     ) {
+        // Las de `group` que ocupan un espacio reservado ya van primero (`grouped_order`).
+        for slot in RESERVED {
+            let open = group.iter().find(|&&(_, i)| self.tabs[i].slot() == slot);
+            match (slot, open) {
+                (_, Some(&(place, i))) => self.card_row(ui, i, place, action),
+                (Slot::Graph, None) => {
+                    if view_row(ui, Icon::GitBranch, reserved_name(slot), None).clicked() {
+                        *action = Some(Action::ProjectGraph(repo.to_path_buf()));
+                    }
+                }
+                (Slot::Orchestrate, None) => {
+                    let state = self.orchestrate_short(repo);
+                    if view_row(ui, Icon::Sitemap, reserved_name(slot), state).clicked() {
+                        *action = Some(Action::ProjectOrchestrate(repo.to_path_buf()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (mut agents, mut terminals) = (false, false);
+        for &(place, i) in group {
+            let slot = self.tabs[i].slot();
+            if RESERVED.contains(&slot) {
+                continue;
+            }
+            // El rótulo antes de la primera de cada sección; una hija va con su padre, sin rótulo.
+            if self.parent_of(i).is_none() {
+                if slot == Slot::Agent && !agents {
+                    agents = true;
+                    card_section(ui, t("Agentes"));
+                } else if slot == Slot::Terminal && !terminals {
+                    terminals = true;
+                    card_section(ui, t("Terminales"));
+                }
+            }
+            self.card_row(ui, i, place, action);
+        }
+    }
+
+    /// Cómo va el plan del orquestador de `dir`, en corto para el cuadro: «2/5» terminadas.
+    fn orchestrate_short(&self, dir: &Path) -> Option<(String, Color32)> {
+        let p = self.orchestrate.progress(dir)?;
+        let color = if p.done == p.total {
+            theme().ansi[2]
+        } else if p.working > 0 {
+            agentbar::working_color()
+        } else {
+            theme().muted()
+        };
+        Some((format!("{}/{}", p.done, p.total), color))
+    }
+
+    /// Lo que va a la derecha de una fila del cuadro: el estado de su agente, los commits del
+    /// grafo o cómo va el orquestador.
+    fn card_state(&self, tab: &Tab) -> Option<(String, Color32)> {
+        match &tab.content {
+            Content::Graph(graph) => graph.commits().map(|n| (n.to_string(), theme().muted())),
+            Content::Orchestrate(dir) => self.orchestrate_short(dir),
+            _ => (tab.shown_status()).map(|status| agentbar::status_label(status, tab.activity)),
+        }
+    }
+
+    /// The menu of a project: an agent or a terminal in its folder, and its file graph.
+    /// Agents in a new branch stay in the palette and in «Nuevo proyecto»: from here they were
+    /// almost never used.
+    fn repo_menu(&self, plus: &egui::Response, repo: &Path, action: &mut Option<Action>) {
         let choices = self.agent_choices();
         egui::Popup::menu(plus).show(|ui| {
             ui.menu_button(t("Agente"), |ui| {
@@ -651,7 +929,7 @@ impl Orion {
                     let logo = logo_image(ui.ctx(), choice.logo(&self.settings));
                     let name = choice.name(&self.settings);
                     if ui.add(egui::Button::image_and_text(logo, name)).clicked() {
-                        *action = Some(Action::InProject(tab, choice, false));
+                        *action = Some(Action::ProjectAgent(repo.to_path_buf(), choice));
                         ui.close();
                     }
                 }
@@ -660,11 +938,11 @@ impl Orion {
                 }
             });
             if ui.button(t("Terminal")).clicked() {
-                *action = Some(Action::TerminalIn(tab));
+                *action = Some(Action::ProjectTerminal(repo.to_path_buf()));
                 ui.close();
             }
             ui.separator();
-            // El del repo entero (el que toma su espacio en el bloque), aunque `tab` sea un agente.
+            // El del repo entero (el que toma su espacio en el cuadro).
             if ui
                 .button(t("Grafo de dependencias"))
                 .on_hover_text(t("Abrir el grafo de dependencias del proyecto"))
@@ -724,22 +1002,7 @@ impl Orion {
             Sense::click()
         };
         let (mut rect, row) = ui.allocate_exact_size(size, sense);
-        if let Some(parent) = self.parent_of(i) {
-            // Una hija va con sangría y una guía en «└» que sube hasta su padre; si le siguen
-            // hermanas, en «├», para que la línea no se corte entre ellas. Las hijas van en el
-            // orden en que se abrieron (`grouped_order`): la última es la de índice mayor.
-            let last = !(i + 1..self.tabs.len()).any(|j| self.parent_of(j) == Some(parent));
-            let x = rect.min.x + CHILD_GUIDE_X;
-            let mid = rect.min.y + TITLE_Y;
-            let bottom = if last { mid } else { rect.max.y + 2.0 };
-            let guide = Stroke::new(1.0, theme().muted().gamma_multiply(0.6));
-            ui.painter()
-                .line_segment([pos2(x, rect.min.y - 2.0), pos2(x, bottom)], guide);
-            let end = rect.min.x + CHILD_INDENT + 4.0;
-            ui.painter()
-                .line_segment([pos2(x, mid), pos2(end, mid)], guide);
-            rect.min.x += CHILD_INDENT;
-        }
+        self.child_guide(ui, i, &mut rect, TITLE_Y, (CHILD_GUIDE_X, CHILD_INDENT));
         if row.drag_started() {
             let drag = TabDrag {
                 id: tab.id,
@@ -750,57 +1013,13 @@ impl Orion {
         let close_rect = side_button(rect, TITLE_Y);
         let hovered = row.hovered() || ui.rect_contains_pointer(close_rect);
         let active = i == self.active;
-        // El atajo de la fila (⌘1…) solo mientras tienes apretada su tecla, como en los
-        // navegadores: el resto del tiempo sobra.
-        let held = ui.input(|i| {
-            if MAC {
-                i.modifiers.mac_cmd
-            } else {
-                i.modifiers.alt
-            }
-        });
-        // Las otras que se ven ahora, al lado de la activa: con su borde, sin el fondo.
-        let in_view =
-            (self.view.as_ref()).is_some_and(|v| v.leaves().len() > 1 && v.get(tab.id).is_some());
-        let tint = |hover| {
-            tab.color
-                .map(|c| c.tint(theme().is_light(), theme().fg, hover))
-        };
+        self.row_background(ui, tab, rect, hovered, theme().hover());
         let painter = ui.painter();
-        if active {
-            // The active tab has the color of the terminal: it reads as part of it.
-            let line = Stroke::new(1.0, theme().line());
-            painter.rect(rect, RADIUS, theme().bg, line, egui::StrokeKind::Inside);
-            if let Some(tint) = tint(hovered) {
-                painter.rect_filled(rect, RADIUS, tint);
-            }
-        } else {
-            // Con color, el hover es un escalón más fuerte del mismo color, no el gris.
-            if let Some(tint) = tint(hovered) {
-                painter.rect_filled(rect, RADIUS, tint);
-            } else if hovered {
-                painter.rect_filled(rect, RADIUS, theme().hover());
-            }
-            if in_view {
-                let line = Stroke::new(1.0, theme().line());
-                painter.rect_stroke(rect, RADIUS, line, egui::StrokeKind::Inside);
-            }
-        }
 
         // A pane of the tab asking for attention replaces the dot with a pulse of the accent.
         let dot = rect.min + vec2(14.0, TITLE_Y);
-        let alert = tab
-            .panes()
-            .into_iter()
-            .flat_map(|p| p.leaves())
-            .find_map(|s| s.attention.clone());
-        if alert.is_some() {
-            let time = ui.input(|i| i.time) as f32;
-            let pulse = (time * 4.0).sin() * 0.5 + 0.5;
-            let ring = theme().accent().gamma_multiply(0.35 * (1.0 - pulse));
-            painter.circle_filled(dot, 4.0 + 4.0 * pulse, ring);
-            painter.circle_filled(dot, 4.0, theme().accent());
-            ui.ctx().request_repaint_after(agentbar::FRAME);
+        if Self::alert(tab).is_some() {
+            Self::pulse(ui, dot);
         } else {
             draw_status(painter, dot, session.and_then(|s| s.activity()));
         }
@@ -809,17 +1028,8 @@ impl Orion {
         let mut title_end = rect.max.x - 10.0;
         if hovered {
             title_end = close_rect.min.x - 4.0;
-        } else if let Some(shortcut) = tab_shortcut(place).filter(|_| held) {
-            let font = FontId::proportional(11.0);
-            let pos = pos2(rect.max.x - 10.0, rect.min.y + TITLE_Y);
-            let drawn = painter.text(
-                pos,
-                egui::Align2::RIGHT_CENTER,
-                shortcut,
-                font,
-                theme().muted(),
-            );
-            title_end = drawn.min.x - 8.0;
+        } else if let Some(start) = shortcut(ui, place, rect, TITLE_Y) {
+            title_end = start - 8.0;
         }
 
         let line = |y: f32, end: f32| {
@@ -828,38 +1038,20 @@ impl Orion {
                 rect.min.y + y - 9.0..=rect.min.y + y + 9.0,
             )
         };
-        let (font, color) = if active {
-            (medium(13.0), theme().fg)
-        } else {
-            (FontId::proportional(13.0), theme().secondary())
-        };
+        let (font, color) = row_text(active);
         // An agent tab starts with its logo: the accent on the active one.
         let mut title_line = line(TITLE_Y, title_end);
-        let mut title = tab.title();
         let tint = if active { theme().accent() } else { color };
         if let Some(logo) = tab.logo() {
             draw_logo(ui, logo, title_line.left_center(), tint);
             title_line.min.x += LOGO_SPACE;
-            title = plain_title(&title).to_string();
         } else if let Some(icon) = view_icon(&tab.content) {
             let center = title_line.left_center() + vec2(LOGO / 2.0, 0.0);
             draw_icon_size(ui, icon, center, tint, LOGO);
             title_line.min.x += LOGO_SPACE;
         }
-        // Una pestaña de agente dice arriba solo quién trabaja (el agente, o su modelo en las de
-        // un plan): la carpeta ya está en su grupo y la tarea, en su propia línea. La de un espacio
-        // reservado se llama como su espacio, abierta o no.
-        let slot = tab.slot();
-        let auto = match tab.who() {
-            Some(who) => who,
-            None if RESERVED.contains(&slot) => reserved_name(slot).into(),
-            None => tab_label(tab.agent.as_deref(), &title),
-        };
-        let title = row_title(tab.custom_title.as_deref(), auto);
-        let editing = ui
-            .data(|d| d.get_temp::<RenameEdit>(rename_key()))
-            .is_some_and(|e| e.tab == tab.id);
-        if !editing {
+        let title = row_name(tab);
+        if !renaming_tab(ui, tab) {
             label(painter, title_line, title.clone(), font.clone(), color);
         }
 
@@ -902,6 +1094,219 @@ impl Orion {
         // línea, ya se distinguen de la terminal del repo; junto a la línea del proyecto eran
         // demasiadas rayas verticales.
 
+        let name = (title.as_str(), title_line);
+        self.row_actions(ui, row, i, name, (hovered, close_rect), action);
+    }
+
+    /// La fila de la pestaña `i` dentro del cuadro de su proyecto. Arriba, su ícono o el logo de su
+    /// agente, su nombre y, a la derecha, cómo va: el estado en texto con su color o, con
+    /// `status_dots` en la configuración, solo un punto de ese color (el texto, en el tooltip). Si
+    /// el agente tiene subtarea, va debajo, chica y tenue, con el destello mientras trabaja; sin
+    /// ella, la fila es de una sola línea.
+    fn card_row(&self, ui: &mut egui::Ui, i: usize, place: usize, action: &mut Option<Action>) {
+        let tab = &self.tabs[i];
+        // Una terminal se arrastra sobre los paneles para verla al lado de otra.
+        let sense = if tab.is_terminal() {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let task = tab.task_line();
+        let (height, name_y) = match task {
+            Some(_) => (CARD_TASK_ROW, CARD_NAME_Y),
+            None => (CARD_ROW, CARD_ROW / 2.0),
+        };
+        let size = vec2(ui.available_width(), height);
+        let (mut rect, row) = ui.allocate_exact_size(size, sense);
+        let guide = (CARD_CHILD_GUIDE_X, CARD_CHILD_INDENT);
+        self.child_guide(ui, i, &mut rect, name_y, guide);
+        if row.drag_started() {
+            let drag = TabDrag {
+                id: tab.id,
+                title: tab.drag_title(),
+            };
+            egui::DragAndDrop::set_payload(ui.ctx(), drag);
+        }
+        let close_rect = side_button(rect, name_y);
+        let hovered = row.hovered() || ui.rect_contains_pointer(close_rect);
+        let active = i == self.active;
+        self.row_background(ui, tab, rect, hovered, card_hover());
+
+        let y = rect.min.y + name_y;
+        // La línea del nombre: lo que se dibuja a la derecha se centra en ella, no en la fila.
+        let name_row = Rect::from_x_y_ranges(rect.x_range(), y - 9.0..=y + 9.0);
+        let (font, color) = row_text(active);
+        let tint = if active { theme().accent() } else { color };
+        let left = pos2(rect.min.x + 9.0, y);
+        match tab.logo() {
+            Some(logo) => draw_logo(ui, logo, left, tint),
+            None => {
+                let icon = view_icon(&tab.content).unwrap_or(Icon::Terminal);
+                draw_icon_size(ui, icon, left + vec2(LOGO / 2.0, 0.0), tint, LOGO);
+            }
+        }
+
+        // A la derecha: bajo el mouse, el botón de cerrar; si no, el aviso, el atajo (con su
+        // tecla apretada), el estado o, en una terminal, su punto.
+        let dot = pos2(rect.max.x - 14.0, y);
+        let end = if hovered {
+            close_rect.min.x - 4.0
+        } else if Self::alert(tab).is_some() {
+            Self::pulse(ui, dot);
+            dot.x - 12.0
+        } else if let Some(start) = shortcut(ui, place, name_row, 9.0) {
+            start - 8.0
+        } else if let Some((state, state_color)) = self.card_state(tab) {
+            // Solo el de un agente se vuelve punto: los commits del grafo o el «2/5» del
+            // orquestador no se pueden leer como un color.
+            if self.settings.status_dots && tab.shown_status().is_some() {
+                let working = tab.activity == Some(agentbar::Activity::Working);
+                state_dot(ui, dot, state_color, working);
+                dot.x - 10.0
+            } else {
+                let at = right_rect(ui.painter(), name_row, &state);
+                let font = FontId::proportional(11.5);
+                // Sin subtarea no hay línea que destelle: lo hace el estado, así un agente que
+                // trabaja siempre se ve en movimiento.
+                if task.is_none() && tab.activity == Some(agentbar::Activity::Working) {
+                    let phase = chrome::sweep(ui.input(|i| i.time), SWEEP);
+                    let glow = theme().fg;
+                    chrome::shimmer(ui.painter(), at, &state, font, state_color, glow, phase);
+                    ui.ctx().request_repaint_after(agentbar::FRAME);
+                } else {
+                    label(ui.painter(), at, &state, font, state_color);
+                }
+                at.min.x - 8.0
+            }
+        } else if let Some(activity) = tab.focused().map(|s| s.activity()) {
+            draw_status(ui.painter(), dot, activity);
+            dot.x - 10.0
+        } else {
+            rect.max.x - 8.0
+        };
+
+        let title_line = name_row
+            .with_min_x(rect.min.x + CARD_TEXT_X)
+            .with_max_x(end);
+        let title = row_name(tab);
+        if !renaming_tab(ui, tab) {
+            label(ui.painter(), title_line, title.clone(), font, color);
+        }
+        if let Some(task) = &task {
+            let task_y = rect.min.y + CARD_TASK_Y;
+            let at = Rect::from_x_y_ranges(
+                rect.min.x + CARD_TEXT_X..=rect.max.x - 10.0,
+                task_y - 8.0..=task_y + 8.0,
+            );
+            let font = FontId::proportional(11.5);
+            if tab.activity == Some(agentbar::Activity::Working) {
+                // El mismo destello que la banda del panel: mientras se mueve, el agente sigue.
+                let phase = chrome::sweep(ui.input(|i| i.time), SWEEP);
+                let (dim, glow) = (theme().muted(), theme().secondary());
+                chrome::shimmer(ui.painter(), at, task, font, dim, glow, phase);
+                ui.ctx().request_repaint_after(agentbar::FRAME);
+            } else {
+                label(ui.painter(), at, task, font, theme().muted());
+            }
+        }
+        let name = (title.as_str(), title_line);
+        self.row_actions(ui, row, i, name, (hovered, close_rect), action);
+    }
+
+    /// La guía de una hija (una terminal del worktree de un agente): sangría y una línea en «└»
+    /// que sube hasta su padre; si le siguen hermanas, en «├», para que no se corte entre ellas.
+    /// `mid` es la altura de su primera línea y `(x, indent)`, dónde baja la guía y cuánto entra
+    /// la fila, que queda en `rect`.
+    fn child_guide(
+        &self,
+        ui: &egui::Ui,
+        i: usize,
+        rect: &mut Rect,
+        mid: f32,
+        (x, indent): (f32, f32),
+    ) {
+        let Some(parent) = self.parent_of(i) else {
+            return;
+        };
+        // Las hijas van en el orden en que se abrieron (`grouped_order`): la última es la de
+        // índice mayor.
+        let last = !(i + 1..self.tabs.len()).any(|j| self.parent_of(j) == Some(parent));
+        let x = rect.min.x + x;
+        let mid = rect.min.y + mid;
+        let bottom = if last { mid } else { rect.max.y + 2.0 };
+        let guide = Stroke::new(1.0, theme().muted().gamma_multiply(0.6));
+        ui.painter()
+            .line_segment([pos2(x, rect.min.y - 2.0), pos2(x, bottom)], guide);
+        let end = rect.min.x + indent + 4.0;
+        ui.painter()
+            .line_segment([pos2(x, mid), pos2(end, mid)], guide);
+        rect.min.x += indent;
+    }
+
+    /// El fondo de una fila: la activa, del color de la terminal (se lee como parte de ella); las
+    /// demás, su tinte o, bajo el mouse, `hover`. Las otras que se ven ahora al lado de la activa
+    /// llevan su borde, sin el fondo.
+    fn row_background(&self, ui: &egui::Ui, tab: &Tab, rect: Rect, hovered: bool, hover: Color32) {
+        let in_view =
+            (self.view.as_ref()).is_some_and(|v| v.leaves().len() > 1 && v.get(tab.id).is_some());
+        let tint = |hover| {
+            tab.color
+                .map(|c| c.tint(theme().is_light(), theme().fg, hover))
+        };
+        let painter = ui.painter();
+        let line = Stroke::new(1.0, theme().line());
+        if self.tabs.get(self.active).is_some_and(|a| a.id == tab.id) {
+            painter.rect(rect, RADIUS, theme().bg, line, egui::StrokeKind::Inside);
+            if let Some(tint) = tint(hovered) {
+                painter.rect_filled(rect, RADIUS, tint);
+            }
+            return;
+        }
+        // Con color, el hover es un escalón más fuerte del mismo color, no el gris.
+        if let Some(tint) = tint(hovered) {
+            painter.rect_filled(rect, RADIUS, tint);
+        } else if hovered {
+            painter.rect_filled(rect, RADIUS, hover);
+        }
+        if in_view {
+            painter.rect_stroke(rect, RADIUS, line, egui::StrokeKind::Inside);
+        }
+    }
+
+    /// Si un panel de la pestaña pide atención: lo que dice.
+    fn alert(tab: &Tab) -> Option<String> {
+        (tab.panes().into_iter())
+            .flat_map(|p| p.leaves())
+            .find_map(|s| s.attention.clone())
+    }
+
+    /// El reemplazo del punto de una fila cuando un panel pide atención: un pulso del acento.
+    fn pulse(ui: &egui::Ui, center: Pos2) {
+        let time = ui.input(|i| i.time) as f32;
+        let pulse = (time * 4.0).sin() * 0.5 + 0.5;
+        let ring = theme().accent().gamma_multiply(0.35 * (1.0 - pulse));
+        ui.painter().circle_filled(center, 4.0 + 4.0 * pulse, ring);
+        ui.painter().circle_filled(center, 4.0, theme().accent());
+        ui.ctx().request_repaint_after(agentbar::FRAME);
+    }
+
+    /// Lo que hacen todas las filas de pestaña, de dos líneas o del cuadro: el botón de cerrar
+    /// bajo el mouse (`close`: si está encima y dónde va), el tooltip, el menú del clic derecho,
+    /// el campo para renombrarla (sobre `title_line`, la línea de su nombre) y los clics.
+    fn row_actions(
+        &self,
+        ui: &mut egui::Ui,
+        row: egui::Response,
+        i: usize,
+        (title, title_line): (&str, Rect),
+        close: (bool, Rect),
+        action: &mut Option<Action>,
+    ) {
+        let tab = &self.tabs[i];
+        let session = tab.focused();
+        let (hovered, close_rect) = close;
+        let alert = Self::alert(tab);
+        let editing = renaming_tab(ui, tab);
         if hovered {
             let close = icon_button(ui, close_rect, row.id.with("cerrar"), Icon::Close);
             let tip = if tab.is_terminal() {
@@ -925,6 +1330,23 @@ impl Orion {
             ),
             None => hint.into(),
         };
+        // Lo que en la fila del cuadro se corta: la tarea entera y su rama.
+        let branch = tab
+            .branch
+            .as_deref()
+            .map(|b| format!("⎇ {}", short_branch(b)));
+        // Con el estado como punto, su texto va acá: el color solo no se explica.
+        let state = (self.settings.status_dots)
+            .then(|| tab.shown_status())
+            .flatten()
+            .map(|status| agentbar::status_label(status, tab.activity).0);
+        let about: Vec<String> = (state.into_iter())
+            .chain(tab.task_line())
+            .chain(branch)
+            .collect();
+        if !about.is_empty() {
+            tip = format!("{}\n{tip}", about.join("\n"));
+        }
         if let Some(alert) = &alert {
             tip = tf(
                 "🔔 {alerta}\n{pista}",
@@ -935,7 +1357,7 @@ impl Orion {
         // Clic derecho: renombrar y colorear (todas) y, con worktree, ver, fusionar o descartar.
         row.context_menu(|ui| {
             if ui.button(t("Renombrar…")).clicked() {
-                let text = title.clone();
+                let text = title.to_string();
                 let edit = RenameEdit {
                     tab: tab.id,
                     text,
@@ -1009,91 +1431,6 @@ impl Orion {
         if row.middle_clicked() {
             *action = Some(Action::CloseTab(i));
         }
-    }
-
-    /// Saved projects without an open tab: a click opens them again.
-    fn saved_rows(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        let closed: Vec<usize> = (0..self.saved.len())
-            .filter(|&i| !self.repo_busy(&self.saved[i].dir))
-            .collect();
-        if closed.is_empty() {
-            return;
-        }
-        // Aparte de lo abierto: un espacio claro y un separador antes de su rótulo.
-        if !self.tabs.is_empty() {
-            ui.add_space(12.0);
-            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-            let x = line.x_range().shrink(6.0);
-            ui.painter()
-                .hline(x, line.center().y, Stroke::new(1.0, theme().line()));
-        }
-        if self.saved_header(ui).clicked() {
-            *action = Some(Action::ToggleSaved);
-        }
-        if self.saved_collapsed {
-            return;
-        }
-        for i in closed {
-            let saved = &self.saved[i];
-            let size = vec2(ui.available_width(), ROW);
-            let (rect, row) = ui.allocate_exact_size(size, Sense::click());
-            let close_rect = side_button(rect, ROW / 2.0);
-            let hovered = row.hovered() || ui.rect_contains_pointer(close_rect);
-            if hovered {
-                ui.painter().rect_filled(rect, RADIUS, theme().hover());
-            }
-            // The folder and, after it and quieter, its agent.
-            let mut text = Rect::from_min_max(
-                rect.min + vec2(10.0, 0.0),
-                pos2(close_rect.min.x - 4.0, rect.max.y),
-            );
-            let font = FontId::proportional(13.0);
-            let name = folder_name(&saved.dir);
-            text.min.x += label(ui.painter(), text, name, font, theme().secondary()) + 8.0;
-            if let Some(logo) = self.saved_logo(&saved.agent)
-                && text.width() > LOGO_SPACE
-            {
-                draw_logo(ui, logo, text.left_center(), theme().muted());
-                text.min.x += LOGO_SPACE;
-            }
-            let font = FontId::proportional(11.5);
-            label(ui.painter(), text, &saved.agent, font, theme().muted());
-
-            if hovered {
-                let close = icon_button(ui, close_rect, row.id.with("olvidar"), Icon::Close);
-                if close.on_hover_text(t("Quitar de los guardados")).clicked() {
-                    *action = Some(Action::ForgetSaved(i));
-                }
-            }
-            if row.on_hover_text(saved.dir.display().to_string()).clicked() {
-                *action = Some(Action::OpenSaved(i));
-            }
-        }
-    }
-
-    /// El rótulo «Guardados», chico y tenue como los otros, con la flecha que despliega y esconde
-    /// la lista: hacia abajo desplegada, hacia la derecha escondida. Un clic en toda la fila sirve.
-    fn saved_header(&self, ui: &mut egui::Ui) -> egui::Response {
-        ui.add_space(4.0);
-        let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-        let color = if row.hovered() {
-            ui.painter().rect_filled(rect, RADIUS, theme().hover());
-            theme().secondary()
-        } else {
-            theme().muted()
-        };
-        let text = Rect::from_min_max(
-            rect.min + vec2(10.0, 0.0),
-            pos2(rect.max.x - 28.0, rect.max.y),
-        );
-        label(ui.painter(), text, t("Guardados"), medium(11.5), color);
-        let (chevron, tip) = if self.saved_collapsed {
-            (Icon::ChevronRight, t("Mostrar los guardados"))
-        } else {
-            (Icon::Chevron, t("Esconder los guardados"))
-        };
-        draw_icon(ui, chevron, pos2(rect.max.x - 14.0, rect.center().y), color);
-        row.on_hover_text(tip)
     }
 
     /// El total de hoy abre el desglose y los topes configurados.

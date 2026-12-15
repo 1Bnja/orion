@@ -8,6 +8,20 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Changed
+
+- **Each project in the sidebar is a box.** Its header (arrow, folder, name, «Active» on the
+  project of the current tab, and the «+» under the mouse) folds and unfolds it. Inside, one line
+  per row: Git graph and Orchestrator always (a click opens them), then «Agents» and «Terminals».
+  Each agent shows its state on the right of its name and, below it in a small quiet line, its
+  subtask, which shimmers while the agent works. The other projects, open or saved, are listed
+  below, folded, and unfold the same way.
+- **Agent state as a colored dot** (Settings → Appearance, or `status_dots = true`): for those who
+  already know what each color means, a dot that pulses while the agent works replaces the text.
+- **«Working» is purple in every theme**: before it used the accent, which in the monochrome themes
+  (Orion, Vercel) is the color of the text and did not stand out.
+- **Antigravity CLI has its own logo** instead of the generic terminal.
+
 ## [1.4.0] - 2026-12-13
 
 ### Added

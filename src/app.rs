@@ -494,8 +494,6 @@ pub(crate) struct Orion {
     focused: bool,
     /// La barra lateral de pestañas está oculta: la terminal usa todo el ancho.
     sidebar_hidden: bool,
-    /// La lista de «Guardados» de la barra lateral está escondida (solo se ve su rótulo).
-    saved_collapsed: bool,
     /// Aviso breve ("Salida copiada") y desde cuándo se muestra.
     toast: Option<(String, Instant)>,
     /// La limpieza de worktrees en curso: avisa su resumen al terminar.
@@ -608,8 +606,6 @@ enum Action {
     Palette,
     /// Mostrar u ocultar la barra lateral de pestañas.
     ToggleSidebar,
-    /// Desplegar o esconder la lista de «Guardados» de la barra lateral.
-    ToggleSaved,
     OpenSettings,
     OpenUsageSettings,
     /// Abrir Configuración en la sección Agentes.
@@ -632,8 +628,15 @@ enum Action {
     /// Abrir (o enfocar) la pestaña del orquestador (una tarea → varios agentes, cada uno con su
     /// modelo) del repo de la pestaña actual.
     Orchestrate,
-    /// Abrir la del repo de esa pestaña (su espacio en el bloque del proyecto, en el sidebar).
-    OrchestrateIn(usize),
+    /// Abrir (o enfocar) el orquestador de ese repo (su espacio en el cuadro del proyecto, en el
+    /// sidebar; también el de un proyecto guardado que no tiene pestañas).
+    ProjectOrchestrate(PathBuf),
+    /// Lo mismo con su Grafo de git.
+    ProjectGraph(PathBuf),
+    /// Un agente en la carpeta de ese repo, desde el «+» de su cuadro.
+    ProjectAgent(PathBuf, AgentChoice),
+    /// Una terminal sola en ese repo, desde el «+» de su cuadro.
+    ProjectTerminal(PathBuf),
     /// Abrir la ventana de "Nuevo proyecto": un repo y un agente, en su propia pestaña.
     NewProject,
     /// Otro agente en el repo de esa pestaña (el `bool` es si va en un worktree nuevo).
@@ -720,17 +723,17 @@ impl AgentChoice {
 
 /// El lugar de una pestaña dentro del grupo de su repo, en el orden en que van: primero los tres
 /// espacios reservados del proyecto (siempre en este orden, se hayan abierto cuando sea), después
-/// las terminales del repo y al final los agentes.
+/// los agentes y al final las terminales del repo (así van en su cuadro, en el sidebar).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Slot {
     /// El mapa de archivos del repo entero.
     FileGraph,
     Graph,
     Orchestrate,
-    /// Una terminal del repo (o cualquier otra pestaña que no sea de un agente).
-    Terminal,
     /// Una pestaña de agente: con `agent`/`agent_run` o en un worktree.
     Agent,
+    /// Una terminal del repo (o cualquier otra pestaña que no sea de un agente).
+    Terminal,
 }
 
 /// El orden en que la barra lateral muestra las pestañas, dado el repo de cada una: los repos en el
@@ -898,7 +901,6 @@ impl Orion {
             saved: project::load_saved(),
             focused: true,
             sidebar_hidden: false,
-            saved_collapsed: false,
             toast: None,
             cleaning: None,
             closing: mpsc::channel(),
@@ -1525,9 +1527,13 @@ impl Orion {
 
     /// Enfoca la pestaña Grafo del repo de la pestaña `i`, o abre una (queda activa: así carga).
     fn open_graph(&mut self, i: usize) {
-        let Some(repo) = self.tabs.get(i).and_then(|t| t.repo.clone()) else {
-            return;
-        };
+        if let Some(repo) = self.tabs.get(i).and_then(|t| t.repo.clone()) {
+            self.open_repo_graph(repo);
+        }
+    }
+
+    /// Abre (o enfoca, si ya está) la pestaña Grafo de ese repo.
+    fn open_repo_graph(&mut self, repo: PathBuf) {
         let graph =
             |t: &Tab| matches!(t.content, Content::Graph(_)) && t.repo == Some(repo.clone());
         self.active = match self.tabs.iter().position(graph) {
@@ -1884,7 +1890,10 @@ impl Orion {
                     | Action::ForgetSaved(_)
                     | Action::Palette
                     | Action::ToggleSidebar
-                    | Action::ToggleSaved
+                    | Action::ProjectOrchestrate(_)
+                    | Action::ProjectGraph(_)
+                    | Action::ProjectAgent(..)
+                    | Action::ProjectTerminal(_)
                     | Action::OpenSettings
                     | Action::OpenUsageSettings
                     | Action::AddAgent
@@ -1905,7 +1914,12 @@ impl Orion {
             Action::Agent(i) => self.open_agent(ctx, i),
             Action::Provider(i) => self.open_provider(ctx, i),
             Action::Orchestrate => self.open_orchestrate(),
-            Action::OrchestrateIn(i) => self.orchestrate_in(i),
+            Action::ProjectOrchestrate(repo) => self.open_orchestrate_tab(repo),
+            Action::ProjectGraph(repo) => self.open_repo_graph(repo),
+            Action::ProjectAgent(repo, choice) => self.launch_project(ctx, repo, choice, false),
+            Action::ProjectTerminal(repo) => {
+                self.launch_agent(ctx, Some(repo), "terminal", false, |_| String::new());
+            }
             Action::NewProject => self.open_project(),
             Action::InProject(tab, choice, worktree) => {
                 if let Some(repo) = self.tabs.get(tab).and_then(|t| t.repo.clone()) {
@@ -1961,7 +1975,6 @@ impl Orion {
             }
             Action::Palette => self.palette.toggle(),
             Action::ToggleSidebar => self.sidebar_hidden = !self.sidebar_hidden,
-            Action::ToggleSaved => self.saved_collapsed = !self.saved_collapsed,
             Action::OpenSettings => self.open_menu(),
             Action::OpenUsageSettings => {
                 self.open_section_settings(ctx, settings::Section::Consumo);
@@ -3325,9 +3338,9 @@ mod tests {
         let repos = [Some(&a); 4];
         let slots = [Slot::Agent, Slot::Agent, Slot::Terminal, Slot::Agent];
         let parents = [None, None, None, Some(0)];
-        assert_eq!(grouped_order(&repos, &slots, &parents), vec![2, 0, 3, 1]);
+        assert_eq!(grouped_order(&repos, &slots, &parents), vec![0, 3, 1, 2]);
         // Sin padre (se cerró) vuelve a ser una pestaña más, al final de las ramas.
-        assert_eq!(grouped_order(&repos, &slots, &[None; 4]), vec![2, 0, 1, 3]);
+        assert_eq!(grouped_order(&repos, &slots, &[None; 4]), vec![0, 1, 3, 2]);
     }
 
     #[test]
@@ -3347,20 +3360,20 @@ mod tests {
         let parents = [None, None, None, Some(0), Some(1), Some(0)];
         assert_eq!(
             grouped_order(&repos, &slots, &parents),
-            vec![2, 0, 3, 5, 1, 4]
+            vec![0, 3, 5, 1, 4, 2]
         );
     }
 
     #[test]
-    fn inside_a_repo_the_agent_branches_go_after_its_terminals() {
+    fn inside_a_repo_the_agents_go_before_its_terminals() {
         let a = PathBuf::from("/a");
         // abiertas: una rama de agente, la terminal del repo, otra rama.
         let repos = [Some(&a), Some(&a), Some(&a)];
         let slots = [Slot::Agent, Slot::Terminal, Slot::Agent];
         assert_eq!(
             grouped_order(&repos, &slots, &[]),
-            vec![1, 0, 2],
-            "primero la terminal del repo y después sus ramas, en el orden en que se abrieron"
+            vec![0, 2, 1],
+            "primero las ramas, en el orden en que se abrieron, y después la terminal del repo"
         );
     }
 
@@ -3380,8 +3393,8 @@ mod tests {
         ];
         assert_eq!(
             grouped_order(&repos, &slots, &[]),
-            vec![5, 4, 2, 0, 1, 3],
-            "mapa, grafo y orquestador; después las terminales y al final los agentes"
+            vec![5, 4, 2, 1, 0, 3],
+            "mapa, grafo y orquestador; después los agentes y al final las terminales"
         );
     }
 

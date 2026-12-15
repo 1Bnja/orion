@@ -517,6 +517,16 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
     ("Empezar", ["Start", "Começar", "Démarrer", "Loslegen"]),
     ("Pestañas", ["Tabs", "Abas", "Onglets", "Tabs"]),
     ("Proyectos", ["Projects", "Projetos", "Projets", "Projekte"]),
+    ("Activo", ["Active", "Ativo", "Actif", "Aktiv"]),
+    (
+        "Abrir con {agente}",
+        [
+            "Open with {agente}",
+            "Abrir com {agente}",
+            "Ouvrir avec {agente}",
+            "Mit {agente} öffnen",
+        ],
+    ),
     (
         "Paneles y vista",
         [
