@@ -1073,13 +1073,6 @@ impl Orion {
         }
     }
 
-    /// Su espacio en el sidebar: el orquestador del repo de la pestaña `i`.
-    pub(super) fn orchestrate_in(&mut self, i: usize) {
-        if let Some(repo) = self.tabs.get(i).and_then(|t| t.repo.clone()) {
-            self.open_orchestrate_tab(repo);
-        }
-    }
-
     /// Dibuja en `ui` (el panel de la pestaña) el orquestador de `dir` y aplica lo que se pidió.
     /// La pestaña va sola en la vista; `keys` dice si el teclado es suyo (no hay una ventana de
     /// Orion encima).

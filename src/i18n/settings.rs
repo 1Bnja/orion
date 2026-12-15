@@ -453,6 +453,33 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "Estado de los agentes solo con color",
+        [
+            "Agent status as color only",
+            "Estado dos agentes só com cor",
+            "État des agents en couleur seulement",
+            "Agentenstatus nur als Farbe",
+        ],
+    ),
+    (
+        "En la barra lateral, un punto de color en vez de «Trabajando», «Te espera»… Ocupa menos, si ya sabes qué dice cada color",
+        [
+            "In the sidebar, a colored dot instead of «Working», «Waiting for you»… Takes less space, if you already know what each color means",
+            "Na barra lateral, um ponto colorido em vez de «Trabalhando», «Esperando você»… Ocupa menos, se você já sabe o que cada cor significa",
+            "Dans la barre latérale, un point de couleur au lieu de «Au travail», «Vous attend»… Prend moins de place, si vous savez déjà ce que dit chaque couleur",
+            "In der Seitenleiste ein farbiger Punkt statt «Arbeitet», «Wartet auf dich»… Braucht weniger Platz, wenn du schon weißt, was jede Farbe bedeutet",
+        ],
+    ),
+    (
+        "Morado: trabajando · Amarillo: te espera · Verde: terminó · Rojo: falló",
+        [
+            "Purple: working · Yellow: waiting for you · Green: finished · Red: failed",
+            "Roxo: trabalhando · Amarelo: esperando você · Verde: terminou · Vermelho: falhou",
+            "Violet : au travail · Jaune : vous attend · Vert : terminé · Rouge : échec",
+            "Lila: arbeitet · Gelb: wartet auf dich · Grün: fertig · Rot: fehlgeschlagen",
+        ],
+    ),
+    (
         "Buscar actualizaciones",
         [
             "Check for updates",

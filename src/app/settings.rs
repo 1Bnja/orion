@@ -612,6 +612,13 @@ fn section_content(
                         ],
                     ));
                 });
+                let about = t("En la barra lateral, un punto de color en vez de «Trabajando», \
+                        «Te espera»… Ocupa menos, si ya sabes qué dice cada color");
+                setting_row(ui, t("Estado de los agentes solo con color"), about, |ui| {
+                    toggle(ui, "", &mut new.status_dots).on_hover_text(t(
+                        "Morado: trabajando · Amarillo: te espera · Verde: terminó · Rojo: falló",
+                    ));
+                });
             }
             Section::Colores => {
                 menu::theme_preview(ui, new);

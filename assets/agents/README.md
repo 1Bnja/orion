@@ -9,7 +9,7 @@ them itself (`src/logo.rs`), which only reads a single `<path>` with space-separ
 
 ## Brand logos
 
-Ollama, Qwen Code, Copilot, Cursor Agent, Goose and Kimi CLI use their brand's logo, not a drawing
+Ollama, Qwen Code, Copilot, Cursor Agent, Goose, Kimi CLI and Antigravity CLI use their brand's logo, not a drawing
 of ours. They are trademarks of their owners, are not covered by the repo's MIT license, and Orion
 shows them only so that you can recognize which agent is running in each tab.
 
@@ -18,6 +18,7 @@ shows them only so that you can recognize which agent is running in each tab.
 | `ollama.svg` | [LobeHub Icons](https://lobehub.com/icons/ollama) (`@lobehub/icons-static-svg` 1.106.0) |
 | `cursor.svg` | [LobeHub Icons](https://lobehub.com/icons/cursor) (`@lobehub/icons-static-svg` 1.106.0) |
 | `kimi.svg` | [LobeHub Icons](https://lobehub.com/icons/kimi) (`@lobehub/icons-static-svg` 1.106.0) |
+| `antigravity.svg` | [LobeHub Icons](https://lobehub.com/icons/antigravity) (`@lobehub/icons-static-svg` 1.106.0) |
 | `qwen.svg` | [UXWing](https://uxwing.com/qwen-ai-icon/) |
 | `copilot.svg` | [UXWing](https://uxwing.com/github-copilot-icon/) |
 | `goose.svg` | [devicons.io](https://devicons.io/icons/goose/) (only the goose, without the text) |

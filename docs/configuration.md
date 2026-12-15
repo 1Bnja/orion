@@ -32,6 +32,7 @@ theme = "Orion"         # Orion, Vercel, Tokyo Night, Catppuccin Mocha, Dracula,
 shell = "PowerShell"    # the shell used for new tabs
 backdrop = "Mica"       # the names the file takes: Ninguno (none), Mica or Acrílico (acrylic)
 check_updates = true    # check GitHub Releases for a new version on launch
+status_dots = false     # sidebar: each agent's state as a colored dot instead of its text
 ui_scale = 1.0          # size of the whole interface, text included; 1.0 = the system scale
 renderer = "Automático" # Automático (auto), DirectX 12, Vulkan, Metal or OpenGL (those available); on restart
 grid = "Automático"     # what draws the terminal grid: Automático (auto), GPU or egui; applies at once

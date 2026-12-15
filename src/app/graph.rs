@@ -1600,6 +1600,11 @@ impl GraphTab {
     }
 
     /// La segunda línea de su fila en la barra lateral.
+    /// Cuántos commits leyó (None mientras carga o si falló): la cifra de su fila en el sidebar.
+    pub(super) fn commits(&self) -> Option<usize> {
+        self.view.as_ref().map(|view| view.all.len())
+    }
+
     pub(super) fn detail(&self) -> String {
         match (&self.view, &self.error) {
             (_, Some(_)) => t("No se pudo leer").into(),
