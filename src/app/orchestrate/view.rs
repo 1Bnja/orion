@@ -972,6 +972,8 @@ fn brand(logo: crate::logo::Logo) -> Color32 {
 /// El encabezado de un menú: su nombre, para qué es y, a la derecha, un dato.
 fn menu_header(ui: &mut Ui, title: &str, hint: &str, count: &str) {
     ui.horizontal(|ui| {
+        // Los menús dejan en 0 el espacio entre filas: el título y su texto lo necesitan.
+        ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_space(6.0);
         ui.label(RichText::new(title).font(medium(13.0)).color(theme().fg));
         ui.label(RichText::new(hint).size(11.5).color(faint_text()));
@@ -1106,8 +1108,8 @@ fn planner_pill(ui: &mut Ui, o: &mut Orchestrate) {
         .show(|ui| {
             ui.set_width(MENU_WIDTH);
             ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-            let hint = t(" analiza el repo y arma el plan, sin cambiar código");
-            menu_header(ui, t("Planificador "), hint, "");
+            let hint = t("analiza el repo y arma el plan, sin cambiar código");
+            menu_header(ui, t("Planificador"), hint, "");
             if available.is_empty() {
                 note(
                     ui,
@@ -1181,8 +1183,8 @@ fn team_pill(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<In
                     &[("activos", &on.to_string()), ("total", &total.to_string())],
                 )
             };
-            let hint = t(" quiénes pueden recibir subtareas");
-            menu_header(ui, t("Equipo "), hint, &of(active, team.len()));
+            let hint = t("quiénes pueden recibir subtareas");
+            menu_header(ui, t("Equipo"), hint, &of(active, team.len()));
             if team.is_empty() {
                 note(
                     ui,

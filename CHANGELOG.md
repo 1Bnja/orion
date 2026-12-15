@@ -17,6 +17,11 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ### Changed
 
+- **The orchestrator tab was redesigned.** The task is written in a centered box whose «+»
+  attaches an image, a project file or folder, a document or a link; the team and the planner are
+  chosen from its bar, in menus grouped by provider with each one's logo, and the last plans of the
+  project are listed below. The plan and its tracking show the subtasks and their dependencies on
+  the left and the chosen one in a panel on the right, to edit it or review it.
 - **The orchestrator is a tab of its project**, beside the Git graph, instead of a floating window.
   Closing it keeps the plan while Orion stays open, and its row in the sidebar shows its progress
   (`3/5 finished`, or `Finished`).
