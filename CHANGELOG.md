@@ -8,8 +8,22 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **Images in the orchestrator task:** paste an image into the task (`Ctrl+V`). It is saved as a
+  PNG and shown as a pill that can be removed with its X; hovering its name shows a thumbnail and
+  the path. The planner receives the absolute paths as attachments and can put them in the prompts
+  of the subtasks that need them.
+
 ### Changed
 
+- **The orchestrator is a tab of its project**, beside the Git graph, instead of a floating window.
+  Closing it keeps the plan while Orion stays open, and its row in the sidebar shows its progress
+  (`3/5 finished`, or `Finished`).
+- **A terminal opened in an agent's worktree sits indented under its agent**, next to a guide line
+  that links it to the worktree.
+- **`AGENTS.md` and its project map were brought up to date** with the current repository
+  structure, including tab restoration, the GPU grid modules and frame stats.
 - **Each project in the sidebar is a box.** Its header (arrow, folder, name, «Active» on the
   project of the current tab, and the «+» under the mouse) folds and unfolds it. Inside, one line
   per row: Git graph and Orchestrator always (a click opens them), then «Agents» and «Terminals».
