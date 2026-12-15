@@ -38,7 +38,7 @@ Read it before you change the file: it is the real documentation.
   OSC 133 marks the shell sends), [`input.rs`](src/input.rs) (keyboard and mouse to bytes),
   [`links.rs`](src/links.rs) (Ctrl+click on URLs and `file:line` paths), and the shell integration
   scripts that emit those marks: [`shell_integration.ps1`](src/shell_integration.ps1),
-  [`.zsh`](src/shell_integration.zsh) and [`.bash`](src/shell_integration.bash).
+  [`shell_integration.zsh`](src/shell_integration.zsh) and [`shell_integration.bash`](src/shell_integration.bash).
 - **How it looks**: [`colors.rs`](src/colors.rs) (themes, the ANSI palette, truecolor, minimum
   contrast), [`fonts.rs`](src/fonts.rs), [`renderer.rs`](src/renderer.rs) (wgpu over DirectX 12 on
   Windows and Metal on macOS, OpenGL as fallback), [`backdrop.rs`](src/backdrop.rs) (Mica, acrylic,
