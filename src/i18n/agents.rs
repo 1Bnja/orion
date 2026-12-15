@@ -3366,4 +3366,298 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Nur das Terminal",
         ],
     ),
+    ("Imágenes", ["Images", "Imagens", "Images", "Bilder"]),
+    (
+        "Documentos",
+        ["Documents", "Documentos", "Documents", "Dokumente"],
+    ),
+    ("Imagen", ["Image", "Imagem", "Image", "Bild"]),
+    (
+        "Archivo del proyecto",
+        [
+            "Project file",
+            "Arquivo do projeto",
+            "Fichier du projet",
+            "Projektdatei",
+        ],
+    ),
+    (
+        "Carpeta del proyecto",
+        [
+            "Project folder",
+            "Pasta do projeto",
+            "Dossier du projet",
+            "Projektordner",
+        ],
+    ),
+    (
+        "Documento",
+        ["Document", "Documento", "Document", "Dokument"],
+    ),
+    ("Enlace", ["Link", "Link", "Lien", "Link"]),
+    (
+        "Pega el enlace: un issue, un PR o una página",
+        [
+            "Paste the link: an issue, a PR or a page",
+            "Cole o link: uma issue, um PR ou uma página",
+            "Collez le lien : une issue, une PR ou une page",
+            "Füge den Link ein: ein Issue, ein PR oder eine Seite",
+        ],
+    ),
+    ("Añadir", ["Add", "Adicionar", "Ajouter", "Hinzufügen"]),
+    ("Adjuntar", ["Attach", "Anexar", "Joindre", "Anhängen"]),
+    (
+        "Imagen o captura",
+        [
+            "Image or screenshot",
+            "Imagem ou captura",
+            "Image ou capture",
+            "Bild oder Screenshot",
+        ],
+    ),
+    (
+        "PNG, JPG o WebP · también se puede pegar",
+        [
+            "PNG, JPG or WebP · you can also paste it",
+            "PNG, JPG ou WebP · também dá para colar",
+            "PNG, JPG ou WebP · on peut aussi la coller",
+            "PNG, JPG oder WebP · auch per Einfügen",
+        ],
+    ),
+    (
+        "El plan lo cita por su ruta",
+        [
+            "The plan refers to it by its path",
+            "O plano o cita pelo caminho",
+            "Le plan le cite par son chemin",
+            "Der Plan nennt sie über ihren Pfad",
+        ],
+    ),
+    (
+        "Los agentes empiezan mirando ahí",
+        [
+            "The agents start by looking there",
+            "Os agentes começam olhando ali",
+            "Les agents commencent par regarder là",
+            "Die Agenten schauen zuerst dort",
+        ],
+    ),
+    (
+        "MD, TXT o PDF de fuera del repo",
+        [
+            "MD, TXT or PDF from outside the repo",
+            "MD, TXT ou PDF de fora do repo",
+            "MD, TXT ou PDF hors du dépôt",
+            "MD, TXT oder PDF außerhalb des Repos",
+        ],
+    ),
+    (
+        "Issue, PR o página de referencia",
+        [
+            "Issue, PR or reference page",
+            "Issue, PR ou página de referência",
+            "Issue, PR ou page de référence",
+            "Issue, PR oder Referenzseite",
+        ],
+    ),
+    ("ninguno", ["none", "nenhum", "aucun", "keiner"]),
+    ("Planifica", ["Planned by", "Planeja", "Planifie", "Plant"]),
+    (
+        "Analiza el repo y arma el plan, sin cambiar código",
+        [
+            "Analyzes the repo and builds the plan, without changing code",
+            "Analisa o repo e monta o plano, sem mudar código",
+            "Analyse le dépôt et construit le plan, sans modifier le code",
+            "Analysiert das Repo und erstellt den Plan, ohne Code zu ändern",
+        ],
+    ),
+    ("1 agente", ["1 agent", "1 agente", "1 agent", "1 Agent"]),
+    (
+        "{n} agentes",
+        ["{n} agents", "{n} agentes", "{n} agents", "{n} Agenten"],
+    ),
+    (
+        "Quiénes pueden recibir subtareas",
+        [
+            "Who can receive subtasks",
+            "Quem pode receber subtarefas",
+            "Qui peut recevoir des sous-tâches",
+            "Wer Teilaufgaben bekommen kann",
+        ],
+    ),
+    (
+        "Las ramas del plan salen de la rama actual del repo",
+        [
+            "The plan's branches start from the repo's current branch",
+            "Os branches do plano saem do branch atual do repo",
+            "Les branches du plan partent de la branche actuelle du dépôt",
+            "Die Branches des Plans gehen vom aktuellen Branch des Repos aus",
+        ],
+    ),
+    (
+        "Planes de este proyecto",
+        [
+            "Plans in this project",
+            "Planos deste projeto",
+            "Plans de ce projet",
+            "Pläne dieses Projekts",
+        ],
+    ),
+    (
+        "Las ramas salen de",
+        [
+            "Branches start from",
+            "Os branches saem de",
+            "Les branches partent de",
+            "Die Branches gehen aus von",
+        ],
+    ),
+    (
+        "la rama actual",
+        [
+            "the current branch",
+            "o branch atual",
+            "la branche actuelle",
+            "dem aktuellen Branch",
+        ],
+    ),
+    (
+        "Ver historial en el Grafo",
+        [
+            "See history in the Graph",
+            "Ver histórico no Grafo",
+            "Voir l'historique dans le Graphe",
+            "Verlauf im Graph ansehen",
+        ],
+    ),
+    (
+        "Cada subtarea abre una pestaña con su propia rama. Haz clic en una para editarla, o en un círculo y luego en otro para poner o quitar una dependencia.",
+        [
+            "Each subtask opens a tab with its own branch. Click one to edit it, or click a circle and then another to add or remove a dependency.",
+            "Cada subtarefa abre uma aba com seu próprio branch. Clique em uma para editá-la, ou em um círculo e depois em outro para pôr ou tirar uma dependência.",
+            "Chaque sous-tâche ouvre un onglet avec sa propre branche. Cliquez sur l'une pour la modifier, ou sur un cercle puis sur un autre pour ajouter ou retirer une dépendance.",
+            "Jede Teilaufgabe öffnet einen Tab mit eigenem Branch. Klicke auf eine, um sie zu bearbeiten, oder auf einen Kreis und dann auf einen anderen, um eine Abhängigkeit zu setzen oder zu entfernen.",
+        ],
+    ),
+    (
+        "¿Qué quieres lograr en {repo}?",
+        [
+            "What do you want to achieve in {repo}?",
+            "O que você quer alcançar em {repo}?",
+            "Que voulez-vous accomplir dans {repo} ?",
+            "Was willst du in {repo} erreichen?",
+        ],
+    ),
+    (
+        "desde {rama}",
+        [
+            "from {rama}",
+            "a partir de {rama}",
+            "depuis {rama}",
+            "von {rama}",
+        ],
+    ),
+    (
+        "{teclas} para planificar",
+        [
+            "{teclas} to plan",
+            "{teclas} para planejar",
+            "{teclas} pour planifier",
+            "{teclas} zum Planen",
+        ],
+    ),
+    (
+        "{hechas} de {total} listas",
+        [
+            "{hechas} of {total} done",
+            "{hechas} de {total} prontas",
+            "{hechas} sur {total} terminées",
+            "{hechas} von {total} fertig",
+        ],
+    ),
+    (
+        " · integrado en {rama}",
+        [
+            " · integrated into {rama}",
+            " · integrado em {rama}",
+            " · intégré dans {rama}",
+            " · in {rama} integriert",
+        ],
+    ),
+    (
+        "desbloquea {lista}",
+        [
+            "unlocks {lista}",
+            "desbloqueia {lista}",
+            "débloque {lista}",
+            "gibt {lista} frei",
+        ],
+    ),
+    (
+        "necesita {lista}",
+        [
+            "needs {lista}",
+            "precisa de {lista}",
+            "nécessite {lista}",
+            "braucht {lista}",
+        ],
+    ),
+    (
+        "Subtarea {n} · Ronda {r}",
+        [
+            "Subtask {n} · Round {r}",
+            "Subtarefa {n} · Rodada {r}",
+            "Sous-tâche {n} · Tour {r}",
+            "Teilaufgabe {n} · Runde {r}",
+        ],
+    ),
+    (
+        "Arranca en su propio worktree desde {rama}.",
+        [
+            "Starts in its own worktree from {rama}.",
+            "Começa no seu próprio worktree a partir de {rama}.",
+            "Démarre dans son propre worktree depuis {rama}.",
+            "Startet in einem eigenen Worktree von {rama} aus.",
+        ],
+    ),
+    (
+        "Arranca en su propio worktree desde la rama de #{n}: ve su código.",
+        [
+            "Starts in its own worktree from #{n}'s branch: it sees its code.",
+            "Começa no seu próprio worktree a partir do branch de #{n}: vê o código dela.",
+            "Démarre dans son propre worktree depuis la branche de #{n} : elle voit son code.",
+            "Startet in einem eigenen Worktree vom Branch von #{n}: sieht dessen Code.",
+        ],
+    ),
+    (
+        "Arranca en su propio worktree desde la rama de #{n} y le fusiona las de las demás que necesita: ve el código de todas.",
+        [
+            "Starts in its own worktree from #{n}'s branch and merges in the others it needs: it sees the code of all of them.",
+            "Começa no seu próprio worktree a partir do branch de #{n} e mescla os das outras de que precisa: vê o código de todas.",
+            "Démarre dans son propre worktree depuis la branche de #{n} et y fusionne celles des autres dont elle a besoin : elle voit le code de toutes.",
+            "Startet in einem eigenen Worktree vom Branch von #{n} und führt die der anderen, die sie braucht, zusammen: sieht den Code aller.",
+        ],
+    ),
+    (
+        "Esperan por ella: {lista}.",
+        [
+            "Waiting for it: {lista}.",
+            "Esperam por ela: {lista}.",
+            "En attente d'elle : {lista}.",
+            "Warten auf sie: {lista}.",
+        ],
+    ),
+    (
+        "{n} modelos",
+        ["{n} models", "{n} modelos", "{n} modèles", "{n} Modelle"],
+    ),
+    (
+        "{activos} de {total}",
+        [
+            "{activos} of {total}",
+            "{activos} de {total}",
+            "{activos} sur {total}",
+            "{activos} von {total}",
+        ],
+    ),
 ];

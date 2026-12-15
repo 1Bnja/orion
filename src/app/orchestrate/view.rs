@@ -1,6 +1,9 @@
-//! Cómo se ve el orquestador en su pestaña: un panel por pasos (describir, revisar el plan, en
-//! marcha), centrado y con un ancho tope para que no se estire. Cada proyecto tiene su pestaña.
-//! Solo dibuja: lo que se pide vuelve como `Intent` y lo aplica `Orion::orchestrate_tab`.
+//! Cómo se ve el orquestador en su pestaña, que ocupa toda la ventana. La tarea se escribe en una
+//! caja centrada (con lo adjuntado, el equipo y el planificador en su barra, y los planes de antes
+//! debajo); el plan y el seguimiento muestran las subtareas con su grafo de dependencias a la
+//! izquierda y la elegida en un panel a la derecha, para editarla o revisarla. Cada proyecto tiene
+//! su pestaña. Solo dibuja: lo que se pide vuelve como `Intent` y lo aplica
+//! `Orion::orchestrate_tab`.
 
 use super::super::chrome::{self, Icon, draw_icon_size, elapsed, medium};
 use super::super::overlay::{
@@ -13,6 +16,7 @@ use crate::colors::theme;
 use crate::config::{Executor, Price};
 use crate::file_graph::FileGraph;
 use crate::i18n::{t, tf};
+use crate::orchestrator::Attachment;
 use crate::orchestrator::{
     INSTRUCTIONS_FILE, MAX_SUBTASKS, Subtask, all_planners, can_wait_for, clashes, launch_blocker,
     project_instructions, toggle_dependency,
@@ -24,8 +28,6 @@ use eframe::egui::{
 };
 use std::time::Duration;
 
-/// El ancho tope del panel: más ancho, las tarjetas y los campos se estiran de más.
-pub(super) const WIDTH: f32 = 860.0;
 /// Cada cuánto se repinta mientras algo gira: la pestaña entera, así que no al máximo.
 const SPINNER_FRAME: std::time::Duration = super::super::agentbar::FRAME;
 /// Una vuelta del destello que recorre el título de una subtarea en marcha.
@@ -34,8 +36,6 @@ const PAD: i8 = 20;
 
 /// Lo que se pidió desde la pestaña.
 pub(super) enum Intent {
-    /// Cerrar la pestaña: el orquestador y su plan siguen.
-    Close,
     Plan,
     Launch,
     /// Volver a la tarea; durante la planificación, cancelarla.
@@ -75,10 +75,15 @@ pub(super) enum Intent {
     Try(usize),
     /// Abrir Configuración → Agentes para agregar ejecutores.
     EditConfig,
-    /// Se pegó una imagen con el foco en la tarea: se guarda y se suma a la lista.
+    /// Se pegó una imagen con el foco en la tarea: se guarda y se suma a lo adjuntado.
     Paste(std::sync::Arc<egui::ColorImage>),
-    /// Quitar de la tarea la imagen con ese índice.
-    RemoveImage(usize),
+    /// Con el «+»: elegir qué adjuntar en el selector del sistema, o adjuntar un enlace.
+    Browse(Browse),
+    Attach(Attachment),
+    /// Quitar lo adjuntado con ese índice.
+    Unattach(usize),
+    /// Abrir la pestaña Grafo del proyecto.
+    OpenGraph,
 }
 
 /// Un ejecutor del catálogo y por qué no se puede usar (None = está instalado).
@@ -192,73 +197,6 @@ fn use_for_of(id: &str, own: &str) -> String {
     }
 }
 
-/// Un chip de una fila del planificador o del equipo.
-struct Chip {
-    text: String,
-    on: bool,
-    /// Con marca (se prende y apaga) o sin ella (se elige uno).
-    check: bool,
-    tip: Option<String>,
-}
-
-/// Una fila con el nombre del grupo a la izquierda y sus chips a la derecha, todos de `width` y en
-/// columnas: con el mismo ancho en todas las filas, las columnas se alinean entre grupos.
-/// Devuelve el índice del chip tocado.
-fn chip_grid(ui: &mut Ui, label: &str, chips: &[Chip], width: f32) -> Option<usize> {
-    let mut clicked = None;
-    ui.horizontal_top(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(GROUP_LABEL, 26.0), Sense::hover());
-        ui.painter().text(
-            pos2(rect.min.x, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(11.5),
-            faint_text(),
-        );
-        let columns = grid_columns(ui.available_width(), width);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = vec2(CHIP_GAP, CHIP_GAP);
-            for (row, chunk) in chips.chunks(columns).enumerate() {
-                ui.horizontal(|ui| {
-                    for (i, chip) in chunk.iter().enumerate() {
-                        let response = overlay::chip_sized(
-                            ui,
-                            &chip.text,
-                            chip.on,
-                            true,
-                            chip.check,
-                            Some(width),
-                        );
-                        let response = match &chip.tip {
-                            Some(tip) => response.on_hover_text(tip),
-                            None => response,
-                        };
-                        if response.clicked() {
-                            clicked = Some(row * columns + i);
-                        }
-                    }
-                });
-            }
-        });
-    });
-    clicked
-}
-
-/// Cuántos chips de `width` caben en `available`, con su separación. Al menos uno.
-fn grid_columns(available: f32, width: f32) -> usize {
-    (((available + CHIP_GAP) / (width + CHIP_GAP)).floor() as usize).max(1)
-}
-
-/// El ancho común de los chips: el del texto más largo, para que ninguno se corte.
-fn grid_width(ui: &Ui, chips: &[(&str, bool)]) -> f32 {
-    chips
-        .iter()
-        .map(|(text, check)| overlay::chip_width(ui, text, *check))
-        .fold(0.0, f32::max)
-}
-
-/// El ancho de la columna con el nombre del grupo en las filas de chips.
-const GROUP_LABEL: f32 = 92.0;
 const CHIP_GAP: f32 = 8.0;
 
 /// El equipo agrupado por CLI, siempre en el mismo orden. Dentro de Codex, el que usa el modelo de
@@ -274,7 +212,14 @@ fn team_groups(team: &[Member]) -> Vec<(String, Vec<&Member>)> {
     ];
     let mut groups: Vec<(String, Vec<&Member>)> = Vec::new();
     for member in team {
-        let group = member_group(&member.0.id);
+        let mut group = member_group(&member.0.id);
+        // Un agente tuyo que corre un CLI con sección propia («opencode -m …») va con los de ese CLI.
+        if group == "Tus agentes"
+            && let Some(cli) = crate::agents::provider_for(&member.0.command)
+            && ORDER[..5].contains(&cli.name)
+        {
+            group = cli.name.to_string();
+        }
         match groups.iter_mut().find(|(g, _)| *g == group) {
             Some((_, members)) => members.push(member),
             None => groups.push((group, vec![member])),
@@ -297,8 +242,26 @@ pub(super) fn rounds(subtasks: &[&Subtask]) -> Vec<usize> {
     rounds
 }
 
-/// La pestaña entera: el panel, centrado y con un ancho tope (el de la revisión grande, más
-/// ancho: el diff necesita lugar), de arriba abajo.
+/// El ancho de la caja de la tarea y de lo que va debajo de ella.
+const BOX: f32 = 760.0;
+/// El ancho tope del panel de la derecha del plan y del seguimiento, con la subtarea elegida.
+const SIDE: f32 = 520.0;
+/// El alto de la barra de pasos, arriba, y del pie.
+const BAR: f32 = 48.0;
+const FOOT: f32 = 60.0;
+
+/// Qué se elige en el selector del sistema con el «+» de la caja.
+#[derive(Clone, Copy)]
+pub(super) enum Browse {
+    Image,
+    File,
+    Folder,
+    Document,
+}
+
+/// La pestaña entera, que ocupa toda la ventana. La tarea va en una caja centrada; el plan y el
+/// seguimiento, con la barra de pasos arriba, las subtareas a la izquierda, la elegida en un
+/// panel a la derecha y el pie abajo. La revisión grande va centrada, con su ancho tope.
 pub(super) fn tab(
     ui: &mut Ui,
     o: &mut Orchestrate,
@@ -308,16 +271,30 @@ pub(super) fn tab(
     out: &mut Vec<Intent>,
 ) {
     let full = ui.available_rect_before_wrap();
-    let width = if o.inspecting.is_some() {
-        super::review::WIDTH
-    } else {
-        WIDTH
-    };
-    let x = full.center().x - width.min(full.width()) / 2.0;
-    let rect = Rect::from_x_y_ranges(x..=full.max.x.min(x + width), full.y_range());
-    let layout = egui::Layout::top_down(egui::Align::Min);
-    let mut column = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-    panel(&mut column, o, step, team, spend, out);
+    // La revisión grande ocupa la pestaña mientras su subtarea siga por revisar; si ya no (se
+    // aprobó, descartó o pidió cambios), se vuelve sola al plan.
+    if let Some(mut inspect) = o.inspecting.take() {
+        let open = matches!(
+            o.plan.get(inspect.i),
+            Some((_, Run::Review { branch, .. } | Run::CheckFailed { branch, .. }))
+                if *branch == inspect.branch
+        );
+        if open {
+            let width = super::review::WIDTH.min(full.width());
+            let x = full.center().x - width / 2.0;
+            let rect = Rect::from_x_y_ranges(x..=x + width, full.y_range());
+            super::review::panel(&mut region(ui, rect), o, &mut inspect, out);
+            o.inspecting = Some(inspect);
+            ui.advance_cursor_after_rect(full);
+            return;
+        }
+    }
+    match step {
+        _ if !o.plan.is_empty() => split(ui, full, 2, o, step, team, spend, out),
+        Step::Ready(..) => split(ui, full, 1, o, step, team, spend, out),
+        Step::Planning => planning_page(&mut region(ui, full), o, out),
+        Step::Writing | Step::Failed(_) => task_page(&mut region(ui, full), o, step, team, out),
+    }
     ui.advance_cursor_after_rect(full);
 }
 
@@ -338,139 +315,170 @@ pub(super) fn remember_footer(ui: &Ui, id: egui::Id, before: f32) {
         .data_mut(|d| d.insert_temp(id.with("alto del pie"), height));
 }
 
-/// El panel: el encabezado, los pasos, el cuerpo del paso en que va (con scroll) y su pie, abajo.
-fn panel(
+/// Una `Ui` que dibuja dentro de `rect`, de arriba abajo.
+fn region(ui: &mut Ui, rect: Rect) -> Ui {
+    let layout = egui::Layout::top_down(egui::Align::Min);
+    ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout))
+}
+
+/// Un trozo de la pestaña con scroll y el margen de siempre.
+fn scrolled(ui: &mut Ui, id: egui::Id, content: impl FnOnce(&mut Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Frame::new().inner_margin(PAD).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                content(ui);
+            });
+        });
+}
+
+/// Una columna de `width` (o menos, si no entra) centrada en lo que queda de `ui`.
+fn column(ui: &mut Ui, width: f32, content: impl FnOnce(&mut Ui)) {
+    let room = ui.available_rect_before_wrap();
+    let width = width.min(room.width() - 48.0).max(240.0);
+    let x = room.center().x - width / 2.0;
+    let rect = Rect::from_x_y_ranges(x..=x + width, room.y_range());
+    let mut child = region(ui, rect);
+    child.spacing_mut().item_spacing = vec2(8.0, 8.0);
+    content(&mut child);
+    let used = child.min_rect();
+    ui.advance_cursor_after_rect(Rect::from_x_y_ranges(room.x_range(), used.y_range()));
+}
+
+/// El plan (`current` 1) o el seguimiento (2): la barra de pasos, las subtareas a la izquierda,
+/// la elegida a la derecha y el pie.
+#[allow(clippy::too_many_arguments)]
+fn split(
     ui: &mut Ui,
+    full: Rect,
+    current: usize,
     o: &mut Orchestrate,
     step: &Step,
     team: &[Member],
     spend: &Spend,
     out: &mut Vec<Intent>,
 ) {
-    let current = if !o.plan.is_empty() {
-        2
-    } else {
-        match step {
-            Step::Ready(..) => 1,
-            _ => 0,
-        }
-    };
-    // La revisión grande ocupa la pestaña entera mientras su subtarea siga por revisar; si ya
-    // no (se aprobó, descartó o pidió cambios), se vuelve sola al plan.
-    if let Some(mut inspect) = o.inspecting.take() {
-        let open = matches!(
-            o.plan.get(inspect.i),
-            Some((_, Run::Review { branch, .. } | Run::CheckFailed { branch, .. }))
-                if *branch == inspect.branch
-        );
-        if open {
-            super::review::panel(ui, o, &mut inspect, out);
-            o.inspecting = Some(inspect);
-            return;
-        }
-    }
-    header(ui, o, out);
-    stepper(ui, current);
-    overlay::divider(ui);
+    // Confirmar «Limpiar» necesita un renglón más en el pie.
+    let foot = if o.cleanup.is_some() { 96.0 } else { FOOT };
+    let top = Rect::from_min_max(full.min, pos2(full.max.x, full.min.y + BAR));
+    let bottom = Rect::from_min_max(pos2(full.min.x, full.max.y - foot), full.max);
+    let body = Rect::from_min_max(pos2(full.min.x, top.max.y), pos2(full.max.x, bottom.min.y));
+    let width = (full.width() * 0.36).clamp(320.0, SIDE);
+    let side = Rect::from_min_max(pos2(body.max.x - width, body.min.y), body.max);
+    let left = Rect::from_min_max(body.min, pos2(side.min.x, body.max.y));
+    let line = Stroke::new(1.0, border());
+    ui.painter().rect_filled(side, 0.0, tint(0.018));
+    ui.painter().hline(full.x_range(), top.max.y, line);
+    ui.painter().hline(full.x_range(), bottom.min.y, line);
+    ui.painter().vline(side.min.x, body.y_range(), line);
 
-    // El cuerpo cambia de scroll en cada paso (y cada proyecto tiene el suyo): al pasar al plan,
-    // arranca desde arriba.
+    top_bar(&mut region(ui, top), o, step, current);
+    // Cada paso (y cada proyecto) tiene su scroll: al pasar al seguimiento, arranca desde arriba.
     let id = egui::Id::unique(("orquestador", &o.dir, current));
-    egui::ScrollArea::vertical()
-        .id_salt(id)
-        .max_height(room(ui, id))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            egui::Frame::new().inner_margin(PAD).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                if !o.plan.is_empty() {
-                    running(ui, o, spend, out);
-                } else {
-                    match step {
-                        Step::Writing => writing(ui, o, team, out),
-                        Step::Planning => planning(ui, o, out),
-                        Step::Ready(subtasks, offered, note, files) => {
-                            let files = files.as_deref();
-                            review(ui, o, subtasks, offered, team, note, files, out)
-                        }
-                        Step::Failed(e) => failed(ui, e),
-                    }
-                }
-            });
-        });
-    let before = ui.cursor().min.y;
-    overlay::divider(ui);
-    footer(ui, o, step, team, out);
-    remember_footer(ui, id, before);
+    scrolled(&mut region(ui, left), id.with("subtareas"), |ui| {
+        if current == 2 {
+            running(ui, o, spend, out);
+        } else if let Step::Ready(subtasks, offered, note, files) = step {
+            review(ui, o, subtasks, offered, team, note, files.as_deref(), out);
+        }
+    });
+    scrolled(&mut region(ui, side), id.with("panel"), |ui| {
+        if current == 2 {
+            running_side(ui, o, spend, out);
+        } else if let Step::Ready(subtasks, offered, ..) = step {
+            review_side(ui, o, subtasks, offered, team, out);
+        }
+    });
+    footer(&mut region(ui, bottom), o, step, out);
 }
 
-fn header(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
-    // Solo el nombre del repo: la ruta completa queda al pasar el mouse.
-    let repo = super::super::folder_name(&o.dir);
-    let top = overlay::header(
-        ui,
-        t("Orquestador"),
-        &repo,
-        t("Cerrar la pestaña. El plan se conserva mientras Orion siga abierto."),
-    );
-    top.subtitle.on_hover_text(o.dir.display().to_string());
-    if top.close {
-        out.push(Intent::Close);
-    }
-}
-
-/// ① Tarea ─ ② Plan ─ ③ Seguimiento, con la línea que avanza.
-fn stepper(ui: &mut Ui, current: usize) {
+/// ✓ Tarea ─ ② Plan ─ ③ Seguimiento, de qué se trata y, a la derecha, un resumen.
+fn top_bar(ui: &mut Ui, o: &Orchestrate, step: &Step, current: usize) {
     const STEPS: [&str; 3] = ["Tarea", "Plan", "Seguimiento"];
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
-    let inner = rect.shrink2(vec2(PAD as f32, 0.0));
-    let each = (inner.width() - 16.0) / 3.0;
-    let at = ui.ctx().animate_value_with_time(
-        egui::Id::unique("orquestador-paso"),
-        current as f32,
-        0.12,
-    );
+    let rect = ui.max_rect();
+    let painter = ui.painter().clone();
+    let y = rect.center().y;
+    let mut x = rect.min.x + PAD as f32;
     for (i, &name) in STEPS.iter().enumerate() {
-        let x = inner.min.x + i as f32 * (each + 8.0);
-        let bar = Rect::from_min_size(pos2(x, inner.max.y - 9.0), vec2(each, 3.0));
-        ui.painter().rect_filled(bar, 2.0, tint(0.09));
-        let filled = (at - i as f32 + 1.0).clamp(0.0, 1.0);
-        if filled > 0.0 {
-            let part = Rect::from_min_size(bar.min, vec2(each * filled, 3.0));
-            ui.painter().rect_filled(part, 2.0, tint(0.75));
+        if i > 0 {
+            painter.hline(x..=x + 24.0, y, Stroke::new(1.0, tint(0.16)));
+            x += 36.0;
         }
-        let done = i < current;
-        let color = if i == current {
-            theme().fg
-        } else if done {
-            dim_text()
-        } else {
-            faint_text()
+        let color = match i.cmp(&current) {
+            std::cmp::Ordering::Equal => theme().fg,
+            std::cmp::Ordering::Less => dim_text(),
+            std::cmp::Ordering::Greater => faint_text(),
         };
-        let circle = pos2(x + 8.0, inner.min.y + 13.0);
-        if done {
-            draw_icon_size(ui, Icon::Check, circle, dim_text(), 13.0);
+        let circle = pos2(x + 9.0, y);
+        if i < current {
+            draw_icon_size(ui, Icon::Check, circle, dim_text(), 15.0);
         } else {
-            ui.painter()
-                .circle_stroke(circle, 7.5, Stroke::new(1.0, color));
-            overlay::centered(
-                ui.painter(),
-                circle,
-                &(i + 1).to_string(),
-                medium(10.0),
-                color,
-            );
+            painter.circle_stroke(circle, 8.5, Stroke::new(1.0, color));
+            let n = (i + 1).to_string();
+            overlay::centered(&painter, circle, &n, medium(10.5), color);
         }
-        let text = Rect::from_min_max(
-            pos2(x + 22.0, circle.y - 9.0),
-            pos2(x + each, circle.y + 9.0),
+        let galley = painter.layout_no_wrap(t(name).to_string(), medium(13.0), color);
+        let width = galley.size().x;
+        painter.galley(pos2(x + 24.0, y - galley.size().y / 2.0), galley, color);
+        x += 24.0 + width + 12.0;
+    }
+
+    let summary = match step {
+        _ if current == 2 => {
+            let done = (o.plan.iter())
+                .filter(|(s, run)| matches!(run, Run::Done { .. }) && !run.label(&s.title).1)
+                .count();
+            let total = o.plan.len().to_string();
+            tf(
+                "{hechas} de {total} subtareas listas",
+                &[("hechas", &done.to_string()), ("total", &total)],
+            )
+        }
+        Step::Ready(subtasks, ..) => {
+            let refs: Vec<&Subtask> = subtasks.iter().collect();
+            let total = rounds(&refs).into_iter().max().unwrap_or(1);
+            let plural = |n: usize, one: &str, many: &str| {
+                format!("{n} {}", if n == 1 { one } else { many })
+            };
+            tf(
+                "{subtareas} en {rondas}",
+                &[
+                    (
+                        "subtareas",
+                        &plural(subtasks.len(), t("subtarea"), t("subtareas")),
+                    ),
+                    ("rondas", &plural(total, t("ronda"), t("rondas"))),
+                ],
+            )
+        }
+        _ => String::new(),
+    };
+    let galley = painter.layout_no_wrap(summary, FontId::proportional(12.5), dim_text());
+    let right = rect.max.x - PAD as f32;
+    let start = right - galley.size().x;
+    painter.galley(pos2(start, y - galley.size().y / 2.0), galley, dim_text());
+    // De qué se trata, entre los pasos y el resumen: lo que entre.
+    let task = if current == 2 {
+        o.plan_title()
+    } else {
+        super::first_line(&o.task)
+    };
+    if !task.is_empty() && start - x > 120.0 {
+        let room = Rect::from_min_max(pos2(x + 8.0, y - 9.0), pos2(start - 20.0, y + 9.0));
+        let text = format!("«{task}»");
+        overlay::line_at(
+            &painter,
+            room,
+            &text,
+            FontId::proportional(12.5),
+            faint_text(),
         );
-        overlay::line_at(ui.painter(), text, t(name), medium(12.0), color);
     }
 }
 
-/// El título de una sección, con una aclaración al lado.
 fn section(ui: &mut Ui, title: &str, hint: &str) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -526,37 +534,71 @@ fn card<R>(ui: &mut Ui, accent: Option<Color32>, content: impl FnOnce(&mut Ui) -
         frame.frame.stroke.color = tint(0.20);
     }
     if let Some(color) = accent {
-        frame.frame.stroke.color = mix(panel_fill(), color, if hovered { 0.6 } else { 0.4 });
+        frame.frame.stroke.color = mix(panel_fill(), color, if hovered { 0.75 } else { 0.6 });
     }
     frame.paint(ui);
     inner
 }
 
-fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Intent>) {
+/// Un clic en la tarjeta que ocupa `rect` (en su fondo o en lo que tiene adentro) la elige. Con
+/// un menú abierto, el clic es para el menú, aunque caiga encima de otra tarjeta.
+fn clicked_card(ui: &Ui, rect: Rect) -> bool {
+    ui.rect_contains_pointer(rect)
+        && !egui::Popup::is_any_open(ui.ctx())
+        && ui.input(|i| i.pointer.primary_clicked())
+}
+
+/// La pantalla de la tarea: la pregunta, la caja (con lo adjuntado, el «+», el equipo, el
+/// planificador y enviar), de dónde salen las ramas, los puntos de partida y los planes de antes.
+fn task_page(
+    ui: &mut Ui,
+    o: &mut Orchestrate,
+    step: &Step,
+    team: &[Member],
+    out: &mut Vec<Intent>,
+) {
     // Se consume antes de la caja: si no, ⌘/Ctrl+Enter también metería una línea.
     if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
         && plan_blocker(o, team).is_none()
     {
         out.push(Intent::Plan);
     }
+    let height = ui.max_rect().height();
+    let id = egui::Id::unique(("orquestador-inicio", &o.dir));
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.add_space((height * 0.2).max(28.0));
+            column(ui, BOX, |ui| {
+                let repo = super::super::folder_name(&o.dir);
+                ui.vertical_centered(|ui| {
+                    let title = tf("¿Qué quieres lograr en {repo}?", &[("repo", &repo)]);
+                    let title = RichText::new(title).font(medium(28.0)).color(theme().fg);
+                    ui.label(title).on_hover_text(o.dir.display().to_string());
+                });
+                ui.add_space(14.0);
+                if let Step::Failed(e) = step {
+                    failed(ui, e);
+                }
+                task_box(ui, o, team, out);
+                below_box(ui, o, team);
+                ui.add_space(12.0);
+                examples(ui, o);
+                history(ui, o);
+                ui.add_space(24.0);
+            });
+        });
+}
 
-    ui.label(
-        RichText::new(t("¿Qué quieres lograr?"))
-            .font(medium(14.0))
-            .color(theme().fg),
-    );
-    note(
-        ui,
-        t(
-            "La tarea se divide en partes, tú apruebas el plan y cada agente trabaja en su propia pestaña y rama.",
-        ),
-    );
+/// La caja: lo adjuntado, el texto y su barra (el «+», el equipo, el planificador y enviar).
+fn task_box(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Intent>) {
     let id = egui::Id::unique("orquestador-tarea");
     let focused = ui.memory(|m| m.has_focus(id));
     let focus = ui
         .ctx()
         .animate_bool_with_time(id.with("foco"), focused, 0.08);
-    // Con el foco en la tarea, una imagen pegada va a su lista; el campo no la muestra.
+    // Con el foco en la tarea, una imagen pegada va a lo adjuntado; el campo no la muestra.
     if focused {
         let pasted = ui.input_mut(|i| {
             let mut found = Vec::new();
@@ -571,77 +613,476 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
         });
         out.extend(pasted.into_iter().map(Intent::Paste));
     }
+    // El campo del enlace, abierto desde el «+»: vive en la memoria de egui mientras se escribe.
+    let link_id = id.with("enlace");
+    let mut link: Option<String> = ui.data(|d| d.get_temp(link_id));
     egui::Frame::new()
-        .fill(tint(0.028))
-        .stroke(Stroke::new(1.0, tint(0.14 + 0.22 * focus)))
-        .corner_radius(10.0)
-        .inner_margin(12)
+        .fill(tint(0.05))
+        .stroke(Stroke::new(1.0, tint(0.12 + 0.2 * focus)))
+        .corner_radius(16.0)
+        .inner_margin(egui::Margin {
+            left: 16,
+            right: 12,
+            top: 14,
+            bottom: 10,
+        })
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !o.attachments.is_empty() {
+                attachments(ui, o, out);
+                ui.add_space(6.0);
+            }
             let hint = RichText::new(t(
                 "Describe el resultado que esperas. Cuanto más concreto (archivos, comportamiento, cómo probarlo), mejor será el plan.",
             ))
-            .size(13.5)
+            .size(15.0)
             .color(faint_text());
             let edit = egui::TextEdit::multiline(&mut o.task)
                 .id(id)
                 .hint_text(hint)
-                .font(FontId::proportional(13.5))
+                .font(FontId::proportional(15.0))
                 .frame(egui::Frame::NONE)
-                .desired_rows(4)
+                .desired_rows(3)
                 .desired_width(f32::INFINITY);
             let edit = ui.add(edit);
             if ui.memory(|m| m.focused().is_none()) {
                 edit.request_focus();
             }
-        });
-    if !o.images.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            for (k, path) in o.images.iter().enumerate() {
-                let name = path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-                    .into_owned();
-                // La vista previa, al pasar el mouse: su textura se sube recién la primera vez.
-                let badge = overlay::badge(ui, &name, dim_text());
-                badge.on_hover_ui(|ui| {
-                    if let Some(thumb) = o.thumbs.get_mut(path) {
-                        let texture = thumb.texture(ui.ctx());
-                        ui.image((texture.id(), texture.size_vec2()));
-                    }
-                    ui.weak(path.display().to_string());
+            if let Some(text) = &mut link
+                && link_field(ui, link_id.with("campo"), text, out)
+            {
+                link = None;
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.set_height(34.0);
+                plus_menu(ui, link_id.with("campo"), &mut link, out);
+                team_pill(ui, o, team, out);
+                right(ui, |ui| {
+                    send_button(ui, plan_blocker(o, team), out);
+                    planner_pill(ui, o);
                 });
-                let (rect, _) = ui.allocate_exact_size(vec2(18.0, 26.0), Sense::hover());
-                let rect = Rect::from_center_size(rect.center(), vec2(18.0, 18.0));
-                let id = ui.scope_id().with(("quitar-imagen", k));
-                let close = chrome::icon_button(ui, rect, id, Icon::Close);
-                if close.on_hover_text(t("Quitar esta imagen")).clicked() {
-                    out.push(Intent::RemoveImage(k));
-                }
-            }
+            });
         });
-    }
-    ui.horizontal(|ui| {
-        ui.set_height(26.0);
-        note(ui, t("Empezar con:"));
-        for (name, text) in EXAMPLES {
-            let (name, text) = (t(name), t(text));
-            if overlay::chip(ui, name, false, true, false).clicked() {
-                // Lo que ya escribiste no se pierde: va después del encabezado.
-                if !o.task.starts_with(text) {
-                    o.task = format!("{text}{}", o.task);
-                }
-                ui.memory_mut(|m| m.request_focus(id));
+    ui.data_mut(|d| match link {
+        Some(text) => {
+            d.insert_temp(link_id, text);
+        }
+        None => d.remove::<String>(link_id),
+    });
+}
+
+/// Lo adjuntado, en tarjetas chicas con su ícono (o su miniatura), su nombre y una ×.
+fn attachments(ui: &mut Ui, o: &mut Orchestrate, out: &mut Vec<Intent>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (k, attachment) in o.attachments.iter().enumerate() {
+            let (icon, kind) = match attachment {
+                Attachment::Image(_) => (Icon::Photo, t("Imagen")),
+                Attachment::File(_) => (Icon::FileCode, t("Archivo del proyecto")),
+                Attachment::Folder(_) => (Icon::Folder, t("Carpeta del proyecto")),
+                Attachment::Document(_) => (Icon::FileText, t("Documento")),
+                Attachment::Link(_) => (Icon::Link, t("Enlace")),
+            };
+            let full = attachment.text();
+            let name = match attachment {
+                Attachment::Link(url) => url.clone(),
+                _ => std::path::Path::new(&full)
+                    .file_name()
+                    .map_or(full.clone(), |n| n.to_string_lossy().into_owned()),
+            };
+            let (rect, response) = ui.allocate_exact_size(vec2(224.0, 46.0), Sense::hover());
+            let hovered = response.hovered();
+            ui.painter().rect(
+                rect,
+                10.0,
+                tint(0.035),
+                Stroke::new(1.0, tint(if hovered { 0.2 } else { 0.12 })),
+                StrokeKind::Inside,
+            );
+            let tile = Rect::from_min_size(rect.min + vec2(5.0, 5.0), vec2(36.0, 36.0));
+            ui.painter().rect_filled(tile, 7.0, tint(0.07));
+            draw_icon_size(ui, icon, tile.center(), dim_text(), 17.0);
+            let text = |y: f32| {
+                Rect::from_min_max(
+                    pos2(tile.max.x + 9.0, y - 9.0),
+                    pos2(rect.max.x - 28.0, y + 9.0),
+                )
+            };
+            overlay::line_at(
+                ui.painter(),
+                text(rect.min.y + 16.0),
+                &name,
+                FontId::proportional(13.0),
+                theme().fg,
+            );
+            overlay::line_at(
+                ui.painter(),
+                text(rect.min.y + 32.0),
+                kind,
+                FontId::proportional(11.5),
+                faint_text(),
+            );
+            let close =
+                Rect::from_center_size(pos2(rect.max.x - 15.0, rect.center().y), vec2(18.0, 18.0));
+            let id = ui.scope_id().with(("quitar-adjunto", k));
+            if chrome::icon_button(ui, close, id, Icon::Close)
+                .on_hover_text(t("Quitar"))
+                .clicked()
+            {
+                out.push(Intent::Unattach(k));
             }
+            // La imagen se ve al pasar el mouse: su textura se sube recién la primera vez.
+            response.on_hover_ui(|ui| {
+                if let Attachment::Image(path) = attachment
+                    && let Some(thumb) = o.thumbs.get_mut(path)
+                {
+                    let texture = thumb.texture(ui.ctx());
+                    ui.image((texture.id(), texture.size_vec2()));
+                }
+                ui.weak(&full);
+            });
         }
     });
+}
 
-    section(
+/// El campo para pegar un enlace. Devuelve si hay que cerrarlo (se agregó o se canceló).
+fn link_field(ui: &mut Ui, id: egui::Id, text: &mut String, out: &mut Vec<Intent>) -> bool {
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.set_height(30.0);
+        let (icon, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+        draw_icon_size(ui, Icon::Link, icon.center(), dim_text(), 16.0);
+        let edit = egui::TextEdit::singleline(text)
+            .id(id)
+            .hint_text(t("Pega el enlace: un issue, un PR o una página"))
+            .desired_width(ui.available_width() - 110.0);
+        let field = ui.add(edit);
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let add = Button::new(t("Añadir"), Kind::Secondary)
+            .small()
+            .show(ui)
+            .clicked();
+        if (enter || add) && !text.trim().is_empty() {
+            out.push(Intent::Attach(Attachment::Link(text.trim().into())));
+            close = true;
+        }
+        let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+        let cancel = chrome::icon_button(ui, rect, id.with("cerrar"), Icon::Close);
+        close |= cancel.on_hover_text(t("Cancelar")).clicked();
+    });
+    close
+}
+
+/// Una fila de un menú: ícono, nombre y, debajo, para qué sirve.
+fn menu_row(ui: &mut Ui, icon: Icon, label: &str, hint: &str) -> egui::Response {
+    let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+    if row.hovered() {
+        ui.painter().rect_filled(rect, 7.0, tint(0.11));
+    }
+    draw_icon_size(
         ui,
-        t("Planificador"),
-        t("analiza el repo y arma el plan, sin cambiar código"),
+        icon,
+        pos2(rect.min.x + 20.0, rect.center().y),
+        dim_text(),
+        17.0,
     );
+    let line = |y: f32| {
+        Rect::from_min_max(
+            pos2(rect.min.x + 40.0, y - 9.0),
+            pos2(rect.max.x - 10.0, y + 9.0),
+        )
+    };
+    overlay::line_at(
+        ui.painter(),
+        line(rect.min.y + 15.0),
+        label,
+        medium(12.5),
+        theme().fg,
+    );
+    overlay::line_at(
+        ui.painter(),
+        line(rect.min.y + 32.0),
+        hint,
+        FontId::proportional(11.0),
+        faint_text(),
+    );
+    row.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// El «+» de la caja: qué adjuntar. Las cuatro primeras abren el selector del sistema; «Enlace»,
+/// un campo dentro de la caja.
+fn plus_menu(ui: &mut Ui, field: egui::Id, link: &mut Option<String>, out: &mut Vec<Intent>) {
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() || open,
+        0.06,
+    );
+    ui.painter().rect_filled(rect, 8.0, tint(0.1 * hover));
+    draw_icon_size(
+        ui,
+        Icon::Plus,
+        rect.center(),
+        mix(dim_text(), theme().fg, hover),
+        18.0,
+    );
+    let response = response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(t("Adjuntar"));
+    egui::Popup::menu(&response)
+        .align(egui::RectAlign::BOTTOM_START)
+        .gap(6.0)
+        .show(|ui| {
+            ui.set_width(300.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let options = [
+                (
+                    Icon::Photo,
+                    t("Imagen o captura"),
+                    t("PNG, JPG o WebP · también se puede pegar"),
+                    Some(Browse::Image),
+                ),
+                (
+                    Icon::FileCode,
+                    t("Archivo del proyecto"),
+                    t("El plan lo cita por su ruta"),
+                    Some(Browse::File),
+                ),
+                (
+                    Icon::Folder,
+                    t("Carpeta del proyecto"),
+                    t("Los agentes empiezan mirando ahí"),
+                    Some(Browse::Folder),
+                ),
+                (
+                    Icon::FileText,
+                    t("Documento"),
+                    t("MD, TXT o PDF de fuera del repo"),
+                    Some(Browse::Document),
+                ),
+                (
+                    Icon::Link,
+                    t("Enlace"),
+                    t("Issue, PR o página de referencia"),
+                    None,
+                ),
+            ];
+            for (icon, label, hint, browse) in options {
+                if browse.is_none() {
+                    let (line, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 7.0), Sense::hover());
+                    ui.painter().hline(
+                        line.x_range().shrink(6.0),
+                        line.center().y,
+                        Stroke::new(1.0, border()),
+                    );
+                }
+                if menu_row(ui, icon, label, hint).clicked() {
+                    match browse {
+                        Some(kind) => out.push(Intent::Browse(kind)),
+                        None => {
+                            *link = Some(link.take().unwrap_or_default());
+                            ui.memory_mut(|m| m.request_focus(field));
+                        }
+                    }
+                    ui.close();
+                }
+            }
+        });
+}
+
+/// Un botón de la barra de la caja: «Equipo · 4 agentes», «Planifica Opus 5.5 ⌄».
+fn pill(ui: &mut Ui, icon: Option<Icon>, label: &str, value: &str) -> egui::Response {
+    let font = FontId::proportional(13.0);
+    let label = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), dim_text());
+    let value = ui
+        .painter()
+        .layout_no_wrap(value.to_string(), medium(13.0), theme().fg);
+    let lead = if icon.is_some() { 22.0 } else { 0.0 };
+    let width = 10.0 + lead + label.size().x + 5.0 + value.size().x + 22.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() || open,
+        0.06,
+    );
+    ui.painter().rect_filled(rect, 8.0, tint(0.09 * hover));
+    let mut x = rect.min.x + 10.0;
+    if let Some(icon) = icon {
+        draw_icon_size(ui, icon, pos2(x + 8.0, rect.center().y), dim_text(), 15.0);
+        x += lead;
+    }
+    let y = |g: &egui::Galley| rect.center().y - g.size().y / 2.0;
+    let after = x + label.size().x + 5.0;
+    ui.painter().galley(pos2(x, y(&label)), label, dim_text());
+    let end = after + value.size().x;
+    ui.painter()
+        .galley(pos2(after, y(&value)), value, theme().fg);
+    draw_icon_size(
+        ui,
+        Icon::Chevron,
+        pos2(end + 11.0, rect.center().y),
+        faint_text(),
+        13.0,
+    );
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// El ancho de los menús de «Equipo» y «Planifica», y el alto tope de su lista: con muchos
+/// agentes o modelos, la lista hace scroll y el menú no pasa del borde de la ventana.
+const MENU_WIDTH: f32 = 380.0;
+const MENU_LIST: f32 = 360.0;
+
+/// El nombre de un planificador dentro de su CLI: al lado de sus modelos, el que no fija ninguno
+/// es el de la config del CLI.
+fn planner_name(i: usize, group_size: usize) -> &'static str {
+    let all = all_planners();
+    match all[i].model {
+        None if group_size > 1 => t("Predeterminado"),
+        _ => all[i].name.as_str(),
+    }
+}
+
+/// El color de cada proveedor en los menús de agentes: así su sección y sus modelos se
+/// reconocen de un vistazo.
+fn brand(logo: crate::logo::Logo) -> Color32 {
+    use crate::logo::Logo;
+    match logo {
+        Logo::Claude => Color32::from_rgb(0xd9, 0x77, 0x57),
+        Logo::Gemini => Color32::from_rgb(0x5b, 0x8d, 0xf6),
+        Logo::Codex => Color32::from_rgb(0x4f, 0xb8, 0x9a),
+        Logo::OpenCode => Color32::from_rgb(0xe0, 0xa4, 0x4a),
+        Logo::Aider => Color32::from_rgb(0x5c, 0xc2, 0x6a),
+        Logo::Qwen => Color32::from_rgb(0x7b, 0x74, 0xf0),
+        Logo::Copilot => Color32::from_rgb(0x9b, 0x7b, 0xe8),
+        Logo::Cursor => Color32::from_rgb(0x9a, 0xa4, 0xb2),
+        Logo::Goose => Color32::from_rgb(0xe8, 0xc5, 0x4a),
+        Logo::Kimi => Color32::from_rgb(0x4a, 0xb3, 0xe8),
+        Logo::Ollama => Color32::from_rgb(0xc8, 0xc8, 0xc8),
+        Logo::Antigravity => Color32::from_rgb(0xb0, 0x8c, 0xf0),
+        Logo::Generic => Color32::from_rgb(0x7f, 0xc8, 0xa9),
+    }
+}
+
+/// El encabezado de un menú: su nombre, para qué es y, a la derecha, un dato.
+fn menu_header(ui: &mut Ui, title: &str, hint: &str, count: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        ui.label(RichText::new(title).font(medium(13.0)).color(theme().fg));
+        ui.label(RichText::new(hint).size(11.5).color(faint_text()));
+        right(ui, |ui| {
+            ui.add_space(6.0);
+            ui.label(RichText::new(count).size(11.5).color(dim_text()));
+        });
+    });
+}
+
+/// El logo de un proveedor en su color, centrado en `center`.
+fn brand_logo(ui: &Ui, logo: crate::logo::Logo, center: Pos2) {
+    let left = pos2(center.x - chrome::LOGO / 2.0, center.y);
+    chrome::draw_logo(ui, logo, left, brand(logo));
+}
+
+/// El nombre de la sección de un proveedor, chico y tenue, con su logo si todos sus agentes
+/// comparten uno.
+fn provider_header(ui: &mut Ui, logo: Option<crate::logo::Logo>, name: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+    let y = rect.center().y + 2.0;
+    let mut x = rect.min.x + 10.0;
+    if let Some(logo) = logo {
+        brand_logo(ui, logo, pos2(x + 7.0, y));
+        x += 20.0;
+    }
+    let at = pos2(x, y);
+    let font = FontId::proportional(11.5);
+    (ui.painter()).text(at, egui::Align2::LEFT_CENTER, name, font, faint_text());
+}
+
+/// Un CLI plegado del planificador: su logo, su nombre y una flecha; un clic lo abre.
+fn provider_row(ui: &mut Ui, logo: crate::logo::Logo, name: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 8.0, tint(0.05));
+    }
+    let y = rect.center().y;
+    brand_logo(ui, logo, pos2(rect.min.x + 17.0, y));
+    let name_rect = Rect::from_min_size(
+        pos2(rect.min.x + 38.0, y - 9.0),
+        vec2(rect.width() - 70.0, 18.0),
+    );
+    overlay::line_at(ui.painter(), name_rect, name, medium(13.0), theme().fg);
+    let chevron = pos2(rect.max.x - 16.0, y);
+    draw_icon_size(ui, Icon::ChevronRight, chevron, faint_text(), 13.0);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Una fila de modelo o agente: el nombre y, debajo, para qué sirve. Elegida, con fondo. Con
+/// `logo` (en las secciones que mezclan proveedores) lo lleva a la izquierda, en su color.
+/// `trail` reserva lugar a la derecha para el interruptor o el check. Devuelve la respuesta y el
+/// rect de la fila.
+fn agent_row(
+    ui: &mut Ui,
+    logo: Option<crate::logo::Logo>,
+    name: &str,
+    about: &str,
+    on: bool,
+    trail: f32,
+) -> (egui::Response, Rect) {
+    let indent = if logo.is_some() { 34.0 } else { 10.0 };
+    let width = ui.available_width();
+    let text_width = (width - indent - trail - 10.0).max(40.0);
+    let about = ui.painter().layout(
+        about.to_string(),
+        FontId::proportional(11.5),
+        faint_text(),
+        text_width,
+    );
+    let height = 9.0 + 17.0 + about.size().y + 8.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let hover =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.06);
+    let fill = tint(if on { 0.07 } else { 0.0 } + 0.04 * hover);
+    if fill.a() > 0 {
+        ui.painter().rect_filled(rect, 8.0, fill);
+    }
+    let x = rect.min.x + indent;
+    if let Some(logo) = logo {
+        brand_logo(ui, logo, pos2(rect.min.x + 17.0, rect.min.y + 17.0));
+    }
+    let name_rect = Rect::from_min_size(pos2(x, rect.min.y + 8.0), vec2(text_width, 18.0));
+    overlay::line_at(ui.painter(), name_rect, name, medium(13.0), theme().fg);
+    ui.painter()
+        .galley(pos2(x, rect.min.y + 27.0), about, faint_text());
+    (response.on_hover_cursor(CursorIcon::PointingHand), rect)
+}
+
+/// Un interruptor de 30×18 a la derecha de `rect`, centrado en su alto, que se desliza al cambiar.
+fn switch(ui: &Ui, rect: Rect, id: egui::Id, on: bool) {
+    let at = ui.ctx().animate_bool_with_time(id.with("switch"), on, 0.1);
+    let center = pos2(rect.max.x - 25.0, rect.center().y);
+    let track = Rect::from_center_size(center, vec2(30.0, 18.0));
+    ui.painter()
+        .rect_filled(track, 9.0, mix(tint(0.16), theme().fg, at));
+    let x = track.min.x + 9.0 + 12.0 * at;
+    let knob = mix(dim_text(), panel_fill(), at);
+    ui.painter()
+        .circle_filled(pos2(x, track.center().y), 7.0, knob);
+}
+
+/// El logo de un planificador: el de su CLI.
+fn planner_logo(i: usize) -> crate::logo::Logo {
+    crate::agents::logo_for(all_planners()[i].binary)
+}
+
+/// «Planifica Opus 5.5»: quién arma el plan. Su menú tiene una sección por CLI: la del abierto
+/// lista sus modelos con para qué sirve cada uno; las otras van plegadas y un clic las abre.
+fn planner_pill(ui: &mut Ui, o: &mut Orchestrate) {
     // Solo los instalados: si el elegido desaparece, pasa al primero que haya.
     let available = crate::orchestrator::planners(&o.favorites);
     if !available.contains(&o.planner_model)
@@ -649,141 +1090,308 @@ fn writing(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Inte
     {
         o.planner_model = first;
     }
-    // Primero el CLI y después sus modelos: todos juntos eran una docena de chips sin orden.
     let all = all_planners();
-    let groups: Vec<&[usize]> = available
-        .chunk_by(|&a, &b| all[a].group == all[b].group)
-        .collect();
-    // Al lado de sus modelos, el que no fija ninguno es el de la config del CLI.
-    let model_name = |i: usize, group_size: usize| match all[i].model {
-        None if group_size > 1 => t("Predeterminado"),
-        _ => all[i].name.as_str(),
+    let name = match available.is_empty() {
+        true => t("ninguno"),
+        false => all[o.planner_model].name.as_str(),
     };
-    let team_groups = team_groups(team);
-    // Un solo ancho para todos los chips de la pestaña: las columnas quedan alineadas entre filas.
-    let mut texts: Vec<(String, bool)> = Vec::new();
-    for group in &groups {
-        texts.push((all[group[0]].group.to_string(), false));
-        texts.extend(
-            group
-                .iter()
-                .map(|&i| (model_name(i, group.len()).to_string(), false)),
-        );
-    }
-    for (_, members) in &team_groups {
-        texts.extend((members.iter()).map(|m| (member_label(&m.0.id, members.len()), true)));
-    }
-    let borrowed: Vec<(&str, bool)> = texts.iter().map(|(t, c)| (t.as_str(), *c)).collect();
-    let width = grid_width(ui, &borrowed);
+    let response = pill(ui, None, t("Planifica"), name)
+        .on_hover_text(t("Analiza el repo y arma el plan, sin cambiar código"));
+    // El CLI desplegado: el del elegido, hasta que abras otro.
+    let open_id = response.id.with("cli abierto");
+    egui::Popup::menu(&response)
+        .align(egui::RectAlign::BOTTOM_END)
+        .gap(6.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(MENU_WIDTH);
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            let hint = t(" analiza el repo y arma el plan, sin cambiar código");
+            menu_header(ui, t("Planificador "), hint, "");
+            if available.is_empty() {
+                note(
+                    ui,
+                    t(
+                        "No encuentro ningún planificador: instala Claude Code, Gemini CLI, Codex, Qwen Code o Antigravity CLI.",
+                    ),
+                );
+                return;
+            }
+            let groups: Vec<&[usize]> = available
+                .chunk_by(|&a, &b| all[a].group == all[b].group)
+                .collect();
+            let open: &str = ui
+                .data(|d| d.get_temp::<&'static str>(open_id))
+                .unwrap_or(all[o.planner_model].group);
+            egui::ScrollArea::vertical()
+                .max_height(MENU_LIST)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for group in &groups {
+                        let cli = all[group[0]].group;
+                        let logo = planner_logo(group[0]);
+                        if cli != open {
+                            if provider_row(ui, logo, cli).clicked() {
+                                ui.data_mut(|d| d.insert_temp(open_id, cli));
+                            }
+                            continue;
+                        }
+                        provider_header(ui, Some(logo), cli);
+                        for &i in group.iter() {
+                            let on = o.planner_model == i;
+                            let label = planner_name(i, group.len());
+                            let (row, rect) = agent_row(ui, None, label, &all[i].about, on, 26.0);
+                            if on {
+                                let at = pos2(rect.max.x - 18.0, rect.center().y);
+                                draw_icon_size(ui, Icon::Check, at, theme().fg, 15.0);
+                            }
+                            if row.clicked() {
+                                o.planner_model = i;
+                                o.chosen = Some(all[i].id.clone());
+                                ui.close();
+                            }
+                        }
+                        ui.add_space(4.0);
+                    }
+                });
+        });
+}
 
-    if groups.len() > 1 {
-        let chips: Vec<Chip> = (groups.iter())
-            .map(|group| Chip {
-                text: all[group[0]].group.to_string(),
-                on: all[o.planner_model].group == all[group[0]].group,
-                check: false,
-                tip: None,
-            })
-            .collect();
-        if let Some(k) = chip_grid(ui, "CLI", &chips, width)
-            && !chips[k].on
-        {
-            o.planner_model = groups[k][0];
-            o.chosen = Some(all[groups[k][0]].id.clone());
-        }
-    }
-    let current = groups
-        .iter()
-        .find(|g| all[g[0]].group == all[o.planner_model].group);
-    if let Some(group) = current {
-        let label = if groups.len() > 1 {
-            t("Modelo")
-        } else {
-            all[group[0]].group
-        };
-        let chips: Vec<Chip> = (group.iter())
-            .map(|&i| Chip {
-                text: model_name(i, group.len()).to_string(),
-                on: o.planner_model == i,
-                check: false,
-                tip: Some(all[i].about.clone()),
-            })
-            .collect();
-        if let Some(k) = chip_grid(ui, label, &chips, width) {
-            o.planner_model = group[k];
-            o.chosen = Some(all[group[k]].id.clone());
-        }
-    }
-    note(
-        ui,
-        if available.is_empty() {
-            t(
-                "No encuentro ningún planificador: instala Claude Code, Gemini CLI, Codex, Qwen Code o Antigravity CLI.",
-            )
-        } else {
-            &all[o.planner_model].about
-        },
-    );
-
-    section(ui, t("Equipo"), t("quiénes pueden recibir subtareas"));
+/// «Equipo · 4 agentes»: quiénes pueden recibir subtareas. Su menú tiene una sección por CLI con
+/// cuántos tiene prendidos, y en cada una sus agentes con para qué sirven y un interruptor.
+fn team_pill(ui: &mut Ui, o: &mut Orchestrate, team: &[Member], out: &mut Vec<Intent>) {
     let on = |o: &Orchestrate, m: &Member| m.1.is_none() && !o.excluded.contains(&m.0.id);
     let active = team.iter().filter(|m| on(o, m)).count();
-    for (group, members) in &team_groups {
-        let chips: Vec<Chip> = (members.iter())
-            .map(|member| {
-                let (executor, _) = member;
-                let selected = on(o, member);
-                // El último que queda no se puede apagar: alguien tiene que hacer el trabajo.
-                let use_for = use_for_of(&executor.id, &executor.use_for);
-                let tip = if selected && active == 1 {
-                    format!(
-                        "{use_for}\n\n{}",
-                        t("Debe quedar al menos un agente activo.")
-                    )
-                } else {
-                    format!("{use_for}\n\n{}", executor.command)
-                };
-                Chip {
-                    text: member_label(&executor.id, members.len()),
-                    on: selected,
-                    check: true,
-                    tip: Some(tip),
-                }
-            })
-            .collect();
-        if let Some(k) = chip_grid(ui, &group_name(group), &chips, width) {
-            let id = &members[k].0.id;
-            if !chips[k].on {
-                o.excluded.remove(id);
-            } else if active > 1 {
-                o.excluded.insert(id.clone());
+    let count = match active {
+        1 => t("1 agente").to_string(),
+        n => tf("{n} agentes", &[("n", &n.to_string())]),
+    };
+    let response = pill(ui, Some(Icon::Robot), t("Equipo"), &count)
+        .on_hover_text(t("Quiénes pueden recibir subtareas"));
+    egui::Popup::menu(&response)
+        .align(egui::RectAlign::BOTTOM_START)
+        .gap(6.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(MENU_WIDTH);
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            let of = |on: usize, total: usize| {
+                tf(
+                    "{activos} de {total}",
+                    &[("activos", &on.to_string()), ("total", &total.to_string())],
+                )
+            };
+            let hint = t(" quiénes pueden recibir subtareas");
+            menu_header(ui, t("Equipo "), hint, &of(active, team.len()));
+            if team.is_empty() {
+                note(
+                    ui,
+                    t("No hay ningún agente instalado: agrégalos en Configuración → Agentes."),
+                );
             }
-        }
+            egui::ScrollArea::vertical()
+                .max_height(MENU_LIST)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (group, members) in &team_groups(team) {
+                        let logos: Vec<crate::logo::Logo> = (members.iter())
+                            .map(|m| crate::agents::logo_for(&m.0.command))
+                            .collect();
+                        // «Otros» y «Tus agentes» mezclan proveedores: el logo va en cada fila.
+                        let shared = logos.iter().all(|&l| l == logos[0]);
+                        provider_header(ui, shared.then_some(logos[0]), &group_name(group));
+                        for (member, &logo) in members.iter().zip(&logos) {
+                            let (executor, _) = member;
+                            let selected = on(o, member);
+                            let label = member_label(&executor.id, members.len());
+                            let use_for = use_for_of(&executor.id, &executor.use_for);
+                            let (row, rect) = agent_row(ui, (!shared).then_some(logo), &label, &use_for, selected, 46.0);
+                            switch(ui, rect, row.id, selected);
+                            // El último que queda no se puede apagar: alguien tiene que hacer el trabajo.
+                            let last = selected && active == 1;
+                            let tip = if last {
+                                t("Debe quedar al menos un agente activo.").to_string()
+                            } else {
+                                executor.command.clone()
+                            };
+                            if row.on_hover_text(tip).clicked() {
+                                if !selected {
+                                    o.excluded.remove(&executor.id);
+                                } else if !last {
+                                    o.excluded.insert(executor.id.clone());
+                                }
+                            }
+                        }
+                        ui.add_space(4.0);
+                    }
+                });
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
+            ui.painter()
+                .hline(line.x_range(), line.center().y, Stroke::new(1.0, border()));
+            if Button::new(t("Añadir otro agente"), Kind::Ghost)
+                .icon(Icon::Plus)
+                .small()
+                .show(ui)
+                .on_hover_text(t(
+                    "Abre Configuración → Agentes para sumar agentes al equipo (OpenCode, Codex, Gemini…).",
+                ))
+                .clicked()
+            {
+                out.push(Intent::EditConfig);
+                ui.close();
+            }
+        });
+}
+
+/// La flecha que crea el plan, apagada (y con el motivo) si todavía no se puede.
+fn send_button(ui: &mut Ui, why: Option<&str>, out: &mut Vec<Intent>) {
+    let sense = if why.is_none() {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), sense);
+    let (fill, color) = match why {
+        None if response.hovered() => (mix(theme().fg, panel_fill(), 0.12), panel_fill()),
+        None => (theme().fg, panel_fill()),
+        Some(_) => (tint(0.1), faint_text()),
+    };
+    ui.painter().rect_filled(rect, 9.0, fill);
+    draw_icon_size(ui, Icon::ArrowUp, rect.center(), color, 17.0);
+    let tip = match why {
+        Some(why) => why.to_string(),
+        None => format!("{} ({})", t("Crear plan"), keys!("+Enter")),
+    };
+    if response.on_hover_text(tip).clicked() {
+        out.push(Intent::Plan);
     }
-    if team.is_empty() {
-        note(
-            ui,
-            t("No hay ningún agente instalado: agrégalos en Configuración → Agentes."),
-        );
-    }
+}
+
+/// Bajo la caja: de qué rama saldrán las del plan y cómo se planifica (o qué falta).
+fn below_box(ui: &mut Ui, o: &Orchestrate, team: &[Member]) {
     ui.horizontal(|ui| {
-        if Button::new(t("Añadir otro agente"), Kind::Ghost)
-            .icon(Icon::Plus)
-            .small()
-            .show(ui)
-            .on_hover_text(t(
-                "Abre Configuración → Agentes para sumar agentes al equipo (OpenCode, Codex, Gemini…).",
-            ))
-            .clicked()
-        {
-            out.push(Intent::EditConfig);
+        ui.set_height(24.0);
+        ui.add_space(6.0);
+        if let Some(head) = &o.head {
+            let (icon, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+            draw_icon_size(ui, Icon::GitBranch, icon.center(), faint_text(), 14.0);
+            let text = tf("desde {rama}", &[("rama", &head.branch)]);
+            ui.label(RichText::new(text).size(12.5).color(dim_text()))
+                .on_hover_text(t("Las ramas del plan salen de la rama actual del repo"));
+        }
+        right(ui, |ui| {
+            ui.add_space(6.0);
+            match plan_blocker(o, team) {
+                Some(why) => note(ui, why),
+                None => note(
+                    ui,
+                    &tf("{teclas} para planificar", &[("teclas", keys!("+Enter"))]),
+                ),
+            }
+        });
+    });
+}
+
+/// Puntos de partida para no empezar con la caja vacía, centrados.
+fn examples(ui: &mut Ui, o: &mut Orchestrate) {
+    let widths: f32 = (EXAMPLES.iter())
+        .map(|(name, _)| overlay::chip_width(ui, t(name), false))
+        .sum();
+    let total = widths + CHIP_GAP * (EXAMPLES.len() - 1) as f32;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = CHIP_GAP;
+        ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
+        for (name, text) in EXAMPLES {
+            let (name, text) = (t(name), t(text));
+            if overlay::chip(ui, name, false, true, false).clicked() {
+                // Lo que ya escribiste no se pierde: va después del encabezado.
+                if !o.task.starts_with(text) {
+                    o.task = format!("{text}{}", o.task);
+                }
+                ui.memory_mut(|m| m.request_focus(egui::Id::unique("orquestador-tarea")));
+            }
         }
     });
 }
 
+/// Los planes que se dejaron de seguir en este proyecto, el último primero.
+fn history(ui: &mut Ui, o: &Orchestrate) {
+    if o.history.is_empty() {
+        return;
+    }
+    ui.add_space(28.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(t("Planes de este proyecto"))
+                .size(12.0)
+                .color(faint_text()),
+        );
+    });
+    let line = Stroke::new(1.0, tint(0.08));
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for past in &o.history {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+        ui.painter().hline(rect.x_range(), rect.min.y, line);
+        let finished = past.done == past.total;
+        let dot = if finished {
+            theme().ansi[2]
+        } else {
+            theme().ansi[3]
+        };
+        ui.painter()
+            .circle_filled(pos2(rect.min.x + 16.0, rect.center().y), 4.0, dot);
+        let mut meta = tf(
+            "{hechas} de {total} listas",
+            &[
+                ("hechas", &past.done.to_string()),
+                ("total", &past.total.to_string()),
+            ],
+        );
+        if let Some(branch) = &past.branch {
+            meta += &tf(" · integrado en {rama}", &[("rama", branch)]);
+        }
+        let galley = ui
+            .painter()
+            .layout_no_wrap(meta, FontId::proportional(12.5), dim_text());
+        let at = rect.max.x - 12.0 - galley.size().x;
+        ui.painter().galley(
+            pos2(at, rect.center().y - galley.size().y / 2.0),
+            galley,
+            dim_text(),
+        );
+        let title = Rect::from_min_max(
+            pos2(rect.min.x + 32.0, rect.min.y),
+            pos2(at - 16.0, rect.max.y),
+        );
+        overlay::line_at(
+            ui.painter(),
+            title,
+            &past.title,
+            FontId::proportional(13.5),
+            theme().fg,
+        );
+    }
+    let end = ui.cursor().min.y;
+    ui.painter().hline(ui.max_rect().x_range(), end, line);
+}
+
+/// Mientras se planifica: quién lo hace, la tarea y dónde van a aparecer las subtareas.
+fn planning_page(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
+    let height = ui.max_rect().height();
+    let id = egui::Id::unique(("orquestador-planificando", &o.dir));
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.add_space((height * 0.2).max(28.0));
+            column(ui, BOX, |ui| planning(ui, o, out));
+        });
+}
+
 /// Por qué no se puede planificar todavía; None = se puede.
 fn plan_blocker(o: &Orchestrate, team: &[Member]) -> Option<&'static str> {
-    if o.task.trim().is_empty() && o.images.is_empty() {
+    if o.task.trim().is_empty() && o.attachments.is_empty() {
         Some(t("Escribe la tarea para continuar"))
     } else if !team
         .iter()
@@ -798,7 +1406,6 @@ fn plan_blocker(o: &Orchestrate, team: &[Member]) -> Option<&'static str> {
 }
 
 fn planning(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
-    let _ = out;
     let time = ui.input(|i| i.time);
     let seconds = o.started.map_or(0, |s| s.elapsed().as_secs());
     ui.horizontal(|ui| {
@@ -852,6 +1459,17 @@ fn planning(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
         );
         ui.painter().rect_filled(bar, 5.0, ghost);
     }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        right(ui, |ui| {
+            if Button::new(t("Cancelar"), Kind::Secondary)
+                .show(ui)
+                .clicked()
+            {
+                out.push(Intent::Back);
+            }
+        });
+    });
     ui.ctx().request_repaint_after(SPINNER_FRAME);
 }
 
@@ -1210,7 +1828,7 @@ fn editor(ui: &mut Ui, id: u32, i: usize, subtasks: &[Subtask], out: &mut Vec<In
         .hint_text(t(
             "Qué tiene que hacer el agente, que no ve las otras subtareas",
         ))
-        .desired_rows(4)
+        .desired_rows(9)
         .font(FontId::proportional(12.5));
     changed |= field(ui, text);
     if changed {
@@ -1236,17 +1854,52 @@ fn editor(ui: &mut Ui, id: u32, i: usize, subtasks: &[Subtask], out: &mut Vec<In
             }
         });
     }
-    if subtasks.len() > 1
-        && Button::new(t("Quitar subtarea"), Kind::Danger)
-            .icon(Icon::Trash)
-            .small()
-            .show(ui)
-            .clicked()
-    {
-        out.push(Intent::Remove(i));
-    }
 }
 
+/// «Las ramas salen de develop fa62b45 …» y el atajo al Grafo, arriba de las subtareas.
+fn head_line(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
+    ui.horizontal(|ui| {
+        ui.set_height(26.0);
+        note(ui, t("Las ramas salen de"));
+        match &o.head {
+            Some(head) => {
+                overlay::badge(ui, &head.branch, theme().fg);
+                let hash = RichText::new(&head.hash)
+                    .monospace()
+                    .size(11.5)
+                    .color(dim_text());
+                ui.label(hash);
+            }
+            None => note(ui, t("la rama actual")),
+        }
+        right(ui, |ui| {
+            if Button::new(t("Ver historial en el Grafo"), Kind::Ghost)
+                .icon(Icon::ExternalLink)
+                .small()
+                .show(ui)
+                .clicked()
+            {
+                out.push(Intent::OpenGraph);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if let Some(head) = &o.head {
+                    let subject = RichText::new(&head.subject).size(12.0).color(faint_text());
+                    ui.add(egui::Label::new(subject).truncate());
+                }
+            });
+        });
+    });
+}
+
+/// "#1 #2": los números de unas subtareas, como se ven en sus círculos.
+fn numbers(list: impl IntoIterator<Item = usize>) -> String {
+    let list: Vec<String> = list.into_iter().map(|j| format!("#{}", j + 1)).collect();
+    list.join(" ")
+}
+
+/// El plan a revisar, a la izquierda: de dónde salen las ramas, los choques entre subtareas y
+/// las tarjetas por ronda, con el grafo de dependencias en su margen. Un clic en una tarjeta la
+/// abre en el panel de la derecha.
 #[allow(clippy::too_many_arguments)]
 fn review(
     ui: &mut Ui,
@@ -1265,37 +1918,21 @@ fn review(
     let rounds = rounds(&refs);
     let total = rounds.iter().copied().max().unwrap_or(1);
     let graph = Graph::new(&refs, &rounds);
-    let plural =
-        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    ui.label(
-        RichText::new(tf(
-            "{subtareas} en {rondas}",
-            &[
-                (
-                    "subtareas",
-                    &plural(subtasks.len(), t("subtarea"), t("subtareas")),
-                ),
-                ("rondas", &plural(total, t("ronda"), t("rondas"))),
-            ],
-        ))
-        .font(medium(14.0))
-        .color(theme().fg),
-    );
-    note(
-        ui,
-        t(
-            "Cada subtarea abre una pestaña con su propia rama. Antes de lanzar puedes editarlas; haz clic en un círculo y luego en otro para poner o quitar una dependencia.",
-        ),
-    );
-    if let Some(a) = o.linking {
-        let a = a + 1;
-        note(
+    head_line(ui, o, out);
+    match o.linking {
+        Some(a) => note(
             ui,
             &tf(
                 "Elige otro círculo para unirlo con #{a} (Esc cancela).",
-                &[("a", &a.to_string())],
+                &[("a", &(a + 1).to_string())],
             ),
-        );
+        ),
+        None => note(
+            ui,
+            t(
+                "Cada subtarea abre una pestaña con su propia rama. Haz clic en una para editarla, o en un círculo y luego en otro para poner o quitar una dependencia.",
+            ),
+        ),
     }
 
     for (a, b, why) in clashes(subtasks, files) {
@@ -1349,53 +1986,50 @@ fn review(
         for i in members {
             let s = &subtasks[i];
             let top = ui.cursor().min.y;
-            card(ui, None, |ui| {
-                let open = o.expanded == Some(i);
+            let selected = o.expanded == Some(i);
+            card(ui, selected.then(|| theme().accent()), |ui| {
                 ui.horizontal(|ui| {
                     ui.set_height(28.0);
                     cards.1[i].0 = link_circle(ui, o, subtasks, i, out);
                     ui.add_space(2.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         executor_menu(ui, i, &s.executor, offered, team, out);
-                        let text = if open { t("Cerrar") } else { t("Editar") };
-                        if Button::new(text, Kind::Ghost).small().show(ui).clicked() {
-                            o.open_editor((!open).then_some(i));
+                        let unlocks: Vec<usize> = (0..subtasks.len())
+                            .filter(|&j| subtasks[j].after.contains(&i))
+                            .collect();
+                        if !unlocks.is_empty() {
+                            let text = tf("desbloquea {lista}", &[("lista", &numbers(unlocks))]);
+                            ui.label(RichText::new(text).size(12.0).color(dim_text()));
                         }
                         if !s.after.is_empty() {
-                            overlay::badge(ui, &super::after_text(&s.after), dim_text());
+                            let list = numbers(s.after.iter().copied());
+                            overlay::badge(
+                                ui,
+                                &tf("necesita {lista}", &[("lista", &list)]),
+                                theme().fg,
+                            );
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             let title =
                                 RichText::new(&s.title).font(medium(13.5)).color(theme().fg);
                             ui.add(egui::Label::new(title).truncate());
+                            let prompt = s.prompt.lines().next().unwrap_or_default();
+                            let prompt = RichText::new(prompt).size(12.5).color(faint_text());
+                            ui.add(egui::Label::new(prompt).truncate());
                         });
                     });
                 });
-                if open {
-                    editor(ui, o.editor, i, subtasks, out);
-                }
             });
-            cards.1[i].1 = card_rect(ui, top);
+            let rect = card_rect(ui, top);
+            if clicked_card(ui, rect) && o.expanded != Some(i) {
+                o.open_editor(Some(i));
+            }
+            cards.1[i].1 = rect;
         }
     }
     graph.finish(parent, cards, |_| Line::Solid(dim_text()));
     let ui = parent;
     ui.add_space(4.0);
-    let full = subtasks.len() >= MAX_SUBTASKS;
-    let add = Button::new(t("Agregar subtarea"), Kind::Secondary)
-        .icon(Icon::Plus)
-        .small()
-        .enabled(!full)
-        .show(ui);
-    if add.clicked() {
-        out.push(Intent::Add);
-    }
-    if full {
-        add.on_hover_text(tf(
-            "Un plan admite hasta {n} subtareas",
-            &[("n", &MAX_SUBTASKS.to_string())],
-        ));
-    }
     // ponytail: se lee en cada frame (es un archivo chico) y así se ve lo recién editado.
     if let Some(common) = project_instructions(&o.dir) {
         let title = RichText::new(t("Instrucciones comunes"))
@@ -1416,6 +2050,68 @@ fn review(
     }
     if !availability.is_empty() {
         note(ui, availability);
+    }
+}
+
+/// El panel de la derecha del plan: la subtarea elegida, para editarla.
+fn review_side(
+    ui: &mut Ui,
+    o: &mut Orchestrate,
+    subtasks: &[Subtask],
+    offered: &[String],
+    team: &[Member],
+    out: &mut Vec<Intent>,
+) {
+    if o.expanded.is_none_or(|i| i >= subtasks.len()) && !subtasks.is_empty() {
+        o.open_editor(Some(0));
+    }
+    let Some(i) = o.expanded else {
+        return;
+    };
+    let s = &subtasks[i];
+    let refs: Vec<&Subtask> = subtasks.iter().collect();
+    let round = rounds(&refs)[i];
+    note(
+        ui,
+        &tf(
+            "Subtarea {n} · Ronda {r}",
+            &[("n", &(i + 1).to_string()), ("r", &round.to_string())],
+        ),
+    );
+    editor(ui, o.editor, i, subtasks, out);
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        note(ui, t("Agente"));
+        right(ui, |ui| {
+            executor_menu(ui, i, &s.executor, offered, team, out)
+        });
+    });
+    let branch = o.head.as_ref().map_or("", |h| h.branch.as_str());
+    let base = match s.after.split_first() {
+        None => tf(
+            "Arranca en su propio worktree desde {rama}.",
+            &[("rama", branch)],
+        ),
+        Some((first, [])) => tf(
+            "Arranca en su propio worktree desde la rama de #{n}: ve su código.",
+            &[("n", &(first + 1).to_string())],
+        ),
+        Some((first, _)) => tf(
+            "Arranca en su propio worktree desde la rama de #{n} y le fusiona las de las demás que necesita: ve el código de todas.",
+            &[("n", &(first + 1).to_string())],
+        ),
+    };
+    let text = RichText::new(base).size(12.0).color(dim_text());
+    ui.add(egui::Label::new(text).wrap());
+    ui.add_space(8.0);
+    if subtasks.len() > 1
+        && Button::new(t("Quitar subtarea"), Kind::Danger)
+            .icon(Icon::Trash)
+            .small()
+            .show(ui)
+            .clicked()
+    {
+        out.push(Intent::Remove(i));
     }
 }
 
@@ -1526,20 +2222,14 @@ fn review_card(
             .map(String::as_str)
             .chain(summary.stat.lines())
         {
-            ui.horizontal(|ui| {
-                ui.add_space(32.0);
-                let text = RichText::new(line).size(11.0).color(dim_text()).monospace();
-                ui.add(egui::Label::new(text).truncate());
-            });
+            let text = RichText::new(line).size(11.0).color(dim_text()).monospace();
+            ui.add(egui::Label::new(text).truncate());
         }
         if summary.dirty {
-            ui.horizontal(|ui| {
-                ui.add_space(32.0);
-                note(
-                    ui,
-                    t("Tiene cambios sin commitear: no entran en lo que se aprueba"),
-                );
-            });
+            note(
+                ui,
+                t("Tiene cambios sin commitear: no entran en lo que se aprueba"),
+            );
         }
     }
     review_actions(ui, i, failed, out);
@@ -1552,8 +2242,7 @@ fn review_card(
 fn review_actions(ui: &mut Ui, i: usize, failed: bool, out: &mut Vec<Intent>) {
     let id = egui::Id::unique(("cambios", i));
     let mut message: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
-    ui.horizontal(|ui| {
-        ui.add_space(32.0);
+    ui.horizontal_wrapped(|ui| {
         if Button::new(t("Revisar cambios"), Kind::Primary)
             .small()
             .show(ui)
@@ -1594,7 +2283,6 @@ fn review_actions(ui: &mut Ui, i: usize, failed: bool, out: &mut Vec<Intent>) {
         }
     });
     ui.horizontal(|ui| {
-        ui.add_space(32.0);
         let hint = if failed {
             t("Algo más que deba cambiar (opcional)…")
         } else {
@@ -1663,7 +2351,10 @@ fn subtask_spend(ui: &mut Ui, dir: &std::path::Path, spend: &Spend) {
     }
 }
 
-fn running(ui: &mut Ui, o: &Orchestrate, spend: &Spend, out: &mut Vec<Intent>) {
+/// El seguimiento, a la izquierda: el avance, el consumo y las tarjetas por ronda, con el grafo
+/// de dependencias en su margen (cada línea del color de cómo va su subtarea). Un clic en una
+/// tarjeta la abre en el panel de la derecha, con sus acciones.
+fn running(ui: &mut Ui, o: &mut Orchestrate, spend: &Spend, out: &mut Vec<Intent>) {
     if o.paused {
         note(
             ui,
@@ -1675,14 +2366,6 @@ fn running(ui: &mut Ui, o: &Orchestrate, spend: &Spend, out: &mut Vec<Intent>) {
         .filter(|(s, run)| matches!(run, Run::Done { .. }) && !run.label(&s.title).1)
         .count();
     let total = o.plan.len();
-    ui.label(
-        RichText::new(tf(
-            "{hechas} de {total} subtareas listas",
-            &[("hechas", &done.to_string()), ("total", &total.to_string())],
-        ))
-        .font(medium(14.0))
-        .color(theme().fg),
-    );
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
     ui.painter().rect_filled(bar, 3.0, tint(0.09));
     let part = ui.ctx().animate_value_with_time(
@@ -1704,10 +2387,6 @@ fn running(ui: &mut Ui, o: &Orchestrate, spend: &Spend, out: &mut Vec<Intent>) {
             "Cuando un agente acabe, revisa su trabajo, confirma que hizo commit y escribe /exit. Las que dependen de él empiezan solas.",
         ),
     );
-    note(
-        ui,
-        t("Al final, «Integrar» fusiona las ramas en una feat/… nueva: no toca tu rama principal."),
-    );
     ui.add_space(4.0);
 
     let refs: Vec<&Subtask> = o.plan.iter().map(|(s, _)| s).collect();
@@ -1719,6 +2398,7 @@ fn running(ui: &mut Ui, o: &Orchestrate, spend: &Spend, out: &mut Vec<Intent>) {
     let (parent, ui) = (ui, &mut cards.0);
 
     let mut working = false;
+    let mut picked = None;
     for round in 1..=rounds.iter().copied().max().unwrap_or(0) {
         let hint = match active {
             Some(active) if round == active => t("en curso"),
@@ -1733,7 +2413,10 @@ fn running(ui: &mut Ui, o: &Orchestrate, spend: &Spend, out: &mut Vec<Intent>) {
                 continue;
             }
             let (label, color, why) = status(run, &s.title);
-            let accent = why.is_some().then_some(color);
+            let accent = match o.expanded == Some(i) {
+                true => Some(theme().accent()),
+                false => why.is_some().then_some(color),
+            };
             let top = ui.cursor().min.y;
             card(ui, accent, |ui| {
                 ui.horizontal(|ui| {
@@ -1755,147 +2438,221 @@ fn running(ui: &mut Ui, o: &Orchestrate, spend: &Spend, out: &mut Vec<Intent>) {
                             overlay::badge(ui, t("Ya hizo commit"), theme().ansi[3]);
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            // Mientras su agente trabaja, un destello recorre el título: es lo
-                            // que se le pidió, y se ve que sigue en marcha sin leer el estado.
-                            let font = medium(13.5);
-                            let title = if matches!(run, Run::Working { .. }) {
-                                let phase = chrome::sweep(time, SWEEP);
-                                let glow = theme().accent();
-                                let job =
-                                    chrome::shimmer_job(&s.title, font, theme().fg, glow, phase);
-                                egui::Label::new(job)
-                            } else {
-                                egui::Label::new(
-                                    RichText::new(&s.title).font(font).color(theme().fg),
-                                )
-                            };
-                            // `truncate` también con el destello: el título nunca pasa bajo las insignias.
-                            ui.add(title.truncate()).on_hover_text(&s.prompt);
+                            ui.add(title_label(&s.title, run, time).truncate())
+                                .on_hover_text(&s.prompt);
+                            let detail = second_line(o, i);
+                            let detail = RichText::new(detail).size(12.0).color(faint_text());
+                            ui.add(egui::Label::new(detail).truncate());
                         });
                     });
                 });
-                // Segunda línea: ejecutor · tiempo · detalle · consumo.
-                ui.horizontal(|ui| {
-                    ui.add_space(32.0);
-                    ui.label(
-                        RichText::new(display_name(&s.executor))
-                            .size(11.5)
-                            .color(dim_text()),
-                    );
-                    if let Run::Working { pane, .. } = run
-                        && let Some(since) = o.since.get(pane)
-                    {
-                        note(ui, &format!("·  {}", elapsed(since.elapsed())));
-                    }
-                    if let Run::Waiting = run
-                        && !s.after.is_empty()
-                    {
-                        let detail = waiting_text(s.after.iter().map(|&j| {
-                            let run = &o.plan[j].1;
-                            let since = match run {
-                                Run::Working { pane, .. } => o.since.get(pane),
-                                _ => None,
-                            };
-                            (j, run, since.map(|since| since.elapsed()))
-                        }));
-                        note(ui, &format!("·  {detail}"));
-                    }
-                    if let Some(branch) = run.branch() {
-                        note(ui, "·");
-                        let dir = crate::agents::worktree_path(&o.dir, branch);
-                        subtask_spend(ui, &dir, spend);
-                    }
-                });
-                // Las acciones, en su fila bajo el título (con la misma sangría): así el título
-                // nunca compite con los botones por el ancho.
-                let retry = run.can_retry();
-                let test = run.branch().is_some()
-                    && !matches!(run, Run::Review { .. } | Run::CheckFailed { .. });
-                if retry || test || matches!(run, Run::Working { .. }) {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add_space(32.0);
-                        // «Reintentar» solo vuelve a lanzar una bloqueada. A una que ya terminó o se
-                        // cerró no la ejecuta de nuevo: mira otra vez sus commits, y así se llama.
-                        let (text, tip) = match run {
-                            Run::Blocked(_) => (
-                                t("Reintentar"),
-                                t("Intenta arrancarla de nuevo cuando estén listas las que necesita"),
-                            ),
-                            Run::CheckFailed { .. } => (
-                                t("Reintentar"),
-                                t("Vuelve a correr la comprobación y, si pasa, a revisión"),
-                            ),
-                            _ => (
-                                t("Revisar commits"),
-                                t("No vuelve a ejecutar el agente: mira si su rama tiene commits y, si los tiene, la pasa a comprobación y revisión"),
-                            ),
-                        };
-                        if retry
-                            && Button::new(text, Kind::Secondary)
-                                .icon(Icon::Refresh)
-                                .small()
-                                .show(ui)
-                                .on_hover_text(tip)
-                                .clicked()
-                        {
-                            out.push(Intent::Retry(i));
-                        }
-                        if test
-                            && Button::new(t("Probar"), Kind::Secondary)
-                                .icon(Icon::Terminal)
-                                .small()
-                                .show(ui)
-                                .on_hover_text(t(
-                                    "Abre una terminal en su worktree y escribe el comando de .orion/run",
-                                ))
-                                .clicked()
-                        {
-                            out.push(Intent::Try(i));
-                        }
-                        if let Run::Working { pane, .. } = run {
-                            if Button::new(t("Ver pestaña"), Kind::Secondary)
-                                .icon(Icon::ExternalLink)
-                                .small()
-                                .show(ui)
-                                .clicked()
-                            {
-                                out.push(Intent::Reveal(*pane));
-                            }
-                            // Plan B si la shell no avisa cuándo termina el agente (cmd, WSL).
-                            if Button::new(t("Marcar terminada"), Kind::Ghost)
-                                .small()
-                                .show(ui)
-                                .on_hover_text(t(
-                                    "Úsalo si Orion no detectó que el agente cerró (cmd, WSL). Se comprueban sus commits.",
-                                ))
-                                .clicked()
-                            {
-                                out.push(Intent::Finish(i));
-                            }
-                        }
-                    });
-                }
-                if let Run::Review { branch, .. } | Run::CheckFailed { branch, .. } = run {
-                    let failed = matches!(run, Run::CheckFailed { .. });
-                    review_card(ui, i, o.reviews.get(branch), failed, out);
-                }
-                if let Some(why) = why {
-                    ui.horizontal(|ui| {
-                        ui.add_space(32.0);
-                        ui.add(egui::Label::new(RichText::new(why).size(12.0).color(color)).wrap());
-                    });
-                }
             });
-            cards.1[i].1 = card_rect(ui, top);
+            let rect = card_rect(ui, top);
+            if clicked_card(ui, rect) {
+                picked = Some(i);
+            }
+            cards.1[i].1 = rect;
         }
     }
     graph.finish(parent, cards, |from| line(runs[from], &refs[from].title));
+    if picked.is_some() {
+        o.expanded = picked;
+    }
+    note(
+        parent,
+        t("Al final, «Integrar» fusiona las ramas en una feat/… nueva: no toca tu rama principal."),
+    );
     if working {
         parent.ctx().request_repaint_after(SPINNER_FRAME);
     }
 }
 
-fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut Vec<Intent>) {
+/// El título de una subtarea lanzada. Mientras su agente trabaja, un destello lo recorre: es lo
+/// que se le pidió, y se ve que sigue en marcha sin leer el estado.
+fn title_label(title: &str, run: &Run, time: f64) -> egui::Label {
+    let font = medium(13.5);
+    if matches!(run, Run::Working { .. }) {
+        let phase = chrome::sweep(time, SWEEP);
+        let job = chrome::shimmer_job(title, font, theme().fg, theme().accent(), phase);
+        egui::Label::new(job)
+    } else {
+        egui::Label::new(RichText::new(title).font(font).color(theme().fg))
+    }
+}
+
+/// Lo que se dice de una subtarea lanzada bajo su título: ejecutor · tiempo · qué espera.
+fn second_line(o: &Orchestrate, i: usize) -> String {
+    let (s, run) = &o.plan[i];
+    let mut parts = vec![display_name(&s.executor)];
+    if let Run::Working { pane, .. } = run
+        && let Some(since) = o.since.get(pane)
+    {
+        parts.push(elapsed(since.elapsed()));
+    }
+    if let Run::Waiting = run
+        && !s.after.is_empty()
+    {
+        parts.push(waiting_text(s.after.iter().map(|&j| {
+            let run = &o.plan[j].1;
+            let since = match run {
+                Run::Working { pane, .. } => o.since.get(pane),
+                _ => None,
+            };
+            (j, run, since.map(|since| since.elapsed()))
+        })));
+    }
+    parts.join("  ·  ")
+}
+
+/// La subtarea que el panel muestra si no elegiste ninguna: la primera que te necesita (por
+/// revisar o con un problema), si no la primera que trabaja, si no la primera.
+fn first_to_show(o: &Orchestrate) -> usize {
+    let needs = |run: &Run, title: &str| {
+        matches!(run, Run::Review { .. } | Run::CheckFailed { .. }) || run.label(title).1
+    };
+    (o.plan.iter().position(|(s, run)| needs(run, &s.title)))
+        .or_else(|| (o.plan.iter()).position(|(_, run)| matches!(run, Run::Working { .. })))
+        .unwrap_or(0)
+}
+
+/// El panel de la derecha del seguimiento: la subtarea elegida, cómo va, lo que hizo y qué hacer
+/// con ella.
+fn running_side(ui: &mut Ui, o: &mut Orchestrate, spend: &Spend, out: &mut Vec<Intent>) {
+    if o.expanded.is_none_or(|i| i >= o.plan.len()) {
+        o.expanded = Some(first_to_show(o));
+    }
+    let Some(i) = o.expanded else {
+        return;
+    };
+    let o = &*o;
+    let (s, run) = &o.plan[i];
+    let refs: Vec<&Subtask> = o.plan.iter().map(|(s, _)| s).collect();
+    let round = rounds(&refs)[i];
+    let mut where_ = tf(
+        "Subtarea {n} · Ronda {r}",
+        &[("n", &(i + 1).to_string()), ("r", &round.to_string())],
+    );
+    if let Some(branch) = run.branch() {
+        where_ = format!("{where_} · {branch}");
+    }
+    note(ui, &where_);
+    let title = RichText::new(&s.title).font(medium(16.0)).color(theme().fg);
+    ui.add(egui::Label::new(title).wrap());
+    let (label, color, why) = status(run, &s.title);
+    ui.horizontal(|ui| {
+        overlay::badge(ui, label, color);
+        if let Run::Working { branch, .. } = run
+            && o.committed.contains(branch)
+        {
+            overlay::badge(ui, t("Ya hizo commit"), theme().ansi[3]);
+        }
+        let detail = RichText::new(second_line(o, i))
+            .size(12.0)
+            .color(dim_text());
+        ui.add(egui::Label::new(detail).truncate());
+    });
+    if let Some(branch) = run.branch() {
+        let dir = crate::agents::worktree_path(&o.dir, branch);
+        subtask_spend(ui, &dir, spend);
+    }
+    if let Some(why) = &why {
+        ui.add(egui::Label::new(RichText::new(why).size(12.5).color(color)).wrap());
+    }
+    egui::Frame::new()
+        .fill(panel_fill())
+        .stroke(Stroke::new(1.0, border()))
+        .corner_radius(8.0)
+        .inner_margin(10)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let prompt = RichText::new(&s.prompt).size(12.5).color(dim_text());
+            ui.add(egui::Label::new(prompt).wrap());
+        });
+
+    // Las acciones de cómo va: «Reintentar» solo vuelve a lanzar una bloqueada. A una que ya
+    // terminó o se cerró no la ejecuta de nuevo: mira otra vez sus commits, y así se llama.
+    let retry = run.can_retry();
+    let test =
+        run.branch().is_some() && !matches!(run, Run::Review { .. } | Run::CheckFailed { .. });
+    if retry || test || matches!(run, Run::Working { .. }) {
+        ui.horizontal_wrapped(|ui| {
+            let (text, tip) = match run {
+                Run::Blocked(_) => (
+                    t("Reintentar"),
+                    t("Intenta arrancarla de nuevo cuando estén listas las que necesita"),
+                ),
+                Run::CheckFailed { .. } => (
+                    t("Reintentar"),
+                    t("Vuelve a correr la comprobación y, si pasa, a revisión"),
+                ),
+                _ => (
+                    t("Revisar commits"),
+                    t("No vuelve a ejecutar el agente: mira si su rama tiene commits y, si los tiene, la pasa a comprobación y revisión"),
+                ),
+            };
+            if retry
+                && Button::new(text, Kind::Secondary)
+                    .icon(Icon::Refresh)
+                    .small()
+                    .show(ui)
+                    .on_hover_text(tip)
+                    .clicked()
+            {
+                out.push(Intent::Retry(i));
+            }
+            if test
+                && Button::new(t("Probar"), Kind::Secondary)
+                    .icon(Icon::Terminal)
+                    .small()
+                    .show(ui)
+                    .on_hover_text(t(
+                        "Abre una terminal en su worktree y escribe el comando de .orion/run",
+                    ))
+                    .clicked()
+            {
+                out.push(Intent::Try(i));
+            }
+            if let Run::Working { pane, .. } = run {
+                if Button::new(t("Ver pestaña"), Kind::Secondary)
+                    .icon(Icon::ExternalLink)
+                    .small()
+                    .show(ui)
+                    .clicked()
+                {
+                    out.push(Intent::Reveal(*pane));
+                }
+                // Plan B si la shell no avisa cuándo termina el agente (cmd, WSL).
+                if Button::new(t("Marcar terminada"), Kind::Ghost)
+                    .small()
+                    .show(ui)
+                    .on_hover_text(t(
+                        "Úsalo si Orion no detectó que el agente cerró (cmd, WSL). Se comprueban sus commits.",
+                    ))
+                    .clicked()
+                {
+                    out.push(Intent::Finish(i));
+                }
+            }
+        });
+    }
+    if let Run::Review { branch, .. } | Run::CheckFailed { branch, .. } = run {
+        let failed = matches!(run, Run::CheckFailed { .. });
+        ui.add_space(4.0);
+        review_card(ui, i, o.reviews.get(branch), failed, out);
+        let unlocks: Vec<usize> = (0..o.plan.len())
+            .filter(|&j| o.plan[j].0.after.contains(&i))
+            .collect();
+        if !unlocks.is_empty() && !failed {
+            let text = tf(
+                "Esperan por ella: {lista}.",
+                &[("lista", &numbers(unlocks))],
+            );
+            note(ui, &text);
+        }
+    }
+}
+
+fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, out: &mut Vec<Intent>) {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(PAD, 12))
         .show(ui, |ui| {
@@ -1952,77 +2709,51 @@ fn footer(ui: &mut Ui, o: &Orchestrate, step: &Step, team: &[Member], out: &mut 
                     }
                     return;
                 }
-                match step {
-                    Step::Writing => {
-                        right(ui, |ui| {
-                            let why = plan_blocker(o, team);
-                            let button = Button::new(t("Crear plan"), Kind::Primary)
-                                .keys(keys!("+Enter"))
-                                .enabled(why.is_none())
-                                .show(ui);
-                            if button.clicked() {
-                                out.push(Intent::Plan);
-                            }
-                            if let Some(why) = why {
-                                button.on_hover_text(why);
-                                note(ui, why);
-                            }
-                        });
-                    }
-                    Step::Planning => right(ui, |ui| {
-                        if Button::new(t("Cancelar"), Kind::Secondary).show(ui).clicked() {
-                            out.push(Intent::Back);
-                        }
-                    }),
-                    Step::Ready(subtasks, ..) => {
-                        if Button::new(t("Volver"), Kind::Ghost)
-                            .icon(Icon::ArrowBackUp)
-                            .show(ui)
-                            .on_hover_text(t("Descarta este plan y tus cambios"))
-                            .clicked()
-                        {
-                            out.push(Intent::Back);
-                        }
-                        right(ui, |ui| {
-                            let n = subtasks.len();
-                            let text = if n == 1 {
-                                t("Lanzar 1 agente").into()
-                            } else {
-                                tf("Lanzar {n} agentes", &[("n", &n.to_string())])
-                            };
-                            let why = launch_blocker(subtasks);
-                            let button = Button::new(&text, Kind::Primary)
-                                .keys(keys!("+Enter"))
-                                .enabled(why.is_none())
-                                .show(ui);
-                            if button.clicked() {
-                                out.push(Intent::Launch);
-                            }
-                            if let Some(why) = why {
-                                button.on_hover_text(&why);
-                                note(ui, &why);
-                            }
-                        });
-                    }
-                    Step::Failed(_) => {
-                        if Button::new(t("Editar la tarea"), Kind::Ghost)
-                            .icon(Icon::ArrowBackUp)
-                            .show(ui)
-                            .clicked()
-                        {
-                            out.push(Intent::Back);
-                        }
-                        right(ui, |ui| {
-                            if Button::new(t("Reintentar"), Kind::Primary)
-                                .icon(Icon::Refresh)
-                                .show(ui)
-                                .clicked()
-                            {
-                                out.push(Intent::Plan);
-                            }
-                        });
-                    }
+                let Step::Ready(subtasks, ..) = step else {
+                    return;
+                };
+                if Button::new(t("Volver"), Kind::Ghost)
+                    .icon(Icon::ArrowBackUp)
+                    .show(ui)
+                    .on_hover_text(t("Descarta este plan y tus cambios"))
+                    .clicked()
+                {
+                    out.push(Intent::Back);
                 }
+                let full = subtasks.len() >= MAX_SUBTASKS;
+                let add = Button::new(t("Agregar subtarea"), Kind::Secondary)
+                    .icon(Icon::Plus)
+                    .enabled(!full)
+                    .show(ui);
+                if add.clicked() {
+                    out.push(Intent::Add);
+                }
+                if full {
+                    add.on_hover_text(tf(
+                        "Un plan admite hasta {n} subtareas",
+                        &[("n", &MAX_SUBTASKS.to_string())],
+                    ));
+                }
+                right(ui, |ui| {
+                    let n = subtasks.len();
+                    let text = if n == 1 {
+                        t("Lanzar 1 agente").into()
+                    } else {
+                        tf("Lanzar {n} agentes", &[("n", &n.to_string())])
+                    };
+                    let why = launch_blocker(subtasks);
+                    let button = Button::new(&text, Kind::Primary)
+                        .keys(keys!("+Enter"))
+                        .enabled(why.is_none())
+                        .show(ui);
+                    if button.clicked() {
+                        out.push(Intent::Launch);
+                    }
+                    if let Some(why) = why {
+                        button.on_hover_text(&why);
+                        note(ui, &why);
+                    }
+                });
             });
         });
 }
@@ -2072,12 +2803,40 @@ mod tests {
     }
 
     #[test]
-    fn chips_of_the_same_width_fill_whole_columns() {
-        // 4 de 120 con su separación ocupan 504: en 504 caben 4, en 503 ya no.
-        assert_eq!(grid_columns(504.0, 120.0), 4);
-        assert_eq!(grid_columns(503.0, 120.0), 3);
-        // Aunque no quepa ni uno, va uno por fila.
-        assert_eq!(grid_columns(50.0, 120.0), 1);
+    fn an_own_agent_goes_with_the_cli_it_runs() {
+        let member = |id: &str, command: &str| -> Member {
+            let (id, command) = (id.into(), command.into());
+            (
+                Executor {
+                    id,
+                    use_for: String::new(),
+                    command,
+                },
+                None,
+            )
+        };
+        let team = [
+            member(
+                "opencode-deepseek-deepseek-v4-pro",
+                "opencode -m deepseek/v4",
+            ),
+            member(
+                "deepseek-pro",
+                "opencode -m deepseek/deepseek-v4-pro --prompt {prompt}",
+            ),
+            member("junie", "junie --prompt={prompt}"),
+        ];
+        let groups = team_groups(&team);
+        let ids = |g: &[&Member]| g.iter().map(|m| m.0.id.clone()).collect::<Vec<_>>();
+        assert_eq!(groups[0].0, "OpenCode");
+        assert_eq!(
+            ids(&groups[0].1),
+            ["opencode-deepseek-deepseek-v4-pro", "deepseek-pro"]
+        );
+        assert_eq!(
+            (groups[1].0.as_str(), ids(&groups[1].1)),
+            ("Tus agentes", vec!["junie".to_string()])
+        );
     }
 
     #[test]

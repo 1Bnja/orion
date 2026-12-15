@@ -183,21 +183,83 @@ fn instructions(
     )
 }
 
-/// La tarea tal como la recibe el planificador: el texto y, si se pegaron imágenes, la lista de sus
-/// rutas. Son absolutas porque los agentes corren en worktrees de otra carpeta. Sin imágenes, es el
-/// mismo texto.
-pub(crate) fn with_images(task: &str, images: &[PathBuf]) -> String {
-    if images.is_empty() {
+/// Lo que se adjunta a la tarea con el «+» de su caja (o, una imagen, pegándola).
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Attachment {
+    /// Una captura o imagen: una ruta absoluta (las pegadas se guardan como PNG en temp).
+    Image(PathBuf),
+    /// Un archivo o una carpeta del proyecto, relativos a su raíz: así valen igual en cada
+    /// worktree. Si se eligió algo de fuera del repo, queda la ruta absoluta.
+    File(PathBuf),
+    Folder(PathBuf),
+    /// Un documento de fuera del repo (una especificación, notas): una ruta absoluta.
+    Document(PathBuf),
+    /// Un issue, un PR o una página de referencia.
+    Link(String),
+}
+
+impl Attachment {
+    /// Lo que se muestra y se le pasa al planificador.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::Image(p) | Self::File(p) | Self::Folder(p) | Self::Document(p) => {
+                p.display().to_string()
+            }
+            Self::Link(url) => url.clone(),
+        }
+    }
+
+    /// Un archivo o carpeta elegido en `dir` (el repo), relativo a él si está adentro.
+    pub(crate) fn in_project(dir: &Path, path: PathBuf, folder: bool) -> Self {
+        let path = path
+            .strip_prefix(dir)
+            .map(Path::to_path_buf)
+            .unwrap_or(path);
+        if folder {
+            Self::Folder(path)
+        } else {
+            Self::File(path)
+        }
+    }
+}
+
+/// La tarea tal como la recibe el planificador: el texto y, por tipo, lo adjuntado. Las imágenes y
+/// los documentos van con su ruta absoluta (los agentes corren en worktrees de otra carpeta); los
+/// archivos del proyecto, relativos a la raíz, que es la misma en cada worktree. Sin adjuntos, es
+/// el mismo texto.
+pub(crate) fn with_attachments(task: &str, attached: &[Attachment]) -> String {
+    let section = |title: &str, keep: fn(&Attachment) -> bool| {
+        let list: Vec<String> = (attached.iter())
+            .filter(|a| keep(a))
+            .map(|a| format!("- {}", a.text()))
+            .collect();
+        (!list.is_empty()).then(|| format!("{title}\n{}", list.join("\n")))
+    };
+    let sections: Vec<String> = [
+        section(
+            "Imágenes adjuntas (léelas con tu herramienta de leer archivos):",
+            |a| matches!(a, Attachment::Image(_)),
+        ),
+        section(
+            "Archivos y carpetas del proyecto a tener en cuenta (rutas desde la raíz del repo):",
+            |a| matches!(a, Attachment::File(_) | Attachment::Folder(_)),
+        ),
+        section("Documentos adjuntos (léelos antes de planificar):", |a| {
+            matches!(a, Attachment::Document(_))
+        }),
+        section("Enlaces de referencia:", |a| {
+            matches!(a, Attachment::Link(_))
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if sections.is_empty() {
         return task.to_string();
     }
-    let list: Vec<String> = images
-        .iter()
-        .map(|p| format!("- {}", p.display()))
-        .collect();
     format!(
-        "{task}\n\nImágenes adjuntas (léelas con tu herramienta de leer archivos):\n{}\n\
-         Si una subtarea las necesita, pon su ruta en su prompt.",
-        list.join("\n")
+        "{task}\n\n{}\nSi una subtarea necesita algo de esto, pon su ruta o su enlace en su prompt.",
+        sections.join("\n\n")
     )
 }
 
@@ -1436,18 +1498,24 @@ executor = "mi-agente --interactive {prompt}"
     }
 
     #[test]
-    fn pasted_images_reach_the_planner_as_absolute_paths() {
-        assert_eq!(with_images("Arregla esto", &[]), "Arregla esto");
-        let shots: Vec<PathBuf> = ["imagen-1.png", "imagen-2.png"]
-            .iter()
-            .map(|name| std::env::temp_dir().join(name))
-            .collect();
-        let text = with_images("Arregla esto", &shots);
+    fn attachments_reach_the_planner_grouped_by_kind() {
+        assert_eq!(with_attachments("Arregla esto", &[]), "Arregla esto");
+        let shot = std::env::temp_dir().join("imagen-1.png");
+        let repo = std::env::temp_dir().join("repo");
+        let attached = [
+            Attachment::Image(shot.clone()),
+            Attachment::in_project(&repo, repo.join("src").join("config.rs"), false),
+            Attachment::Link("https://example.com/issue/1".into()),
+        ];
+        let text = with_attachments("Arregla esto", &attached);
         assert!(text.starts_with("Arregla esto\n"), "{text}");
-        for shot in &shots {
-            assert!(shot.is_absolute());
-            assert!(text.contains(&format!("- {}", shot.display())), "{text}");
-        }
+        assert!(shot.is_absolute());
+        assert!(text.contains(&format!("- {}", shot.display())), "{text}");
+        // El archivo del proyecto va relativo a la raíz: vale igual en cada worktree.
+        let file = Path::new("src").join("config.rs");
+        assert!(text.contains(&format!("- {}\n", file.display())), "{text}");
+        assert!(text.contains("- https://example.com/issue/1"), "{text}");
+        assert!(!text.contains("Documentos adjuntos"), "{text}");
     }
 
     #[test]

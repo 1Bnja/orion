@@ -73,6 +73,14 @@ pub(super) enum Icon {
     /// El grafo de dependencias (mapa de archivos): tres nodos unidos. No es de Tabler: está
     /// dibujado para Orion con sus mismas reglas (ver `assets/icons/README.md`).
     GraphNodes = 44,
+    /// Los adjuntos de la tarea del orquestador: una imagen, un archivo de código, un documento y
+    /// un enlace.
+    Photo = 45,
+    FileCode = 46,
+    FileText = 47,
+    Link = 48,
+    /// Enviar (crear el plan).
+    ArrowUp = 49,
 }
 
 impl Icon {
@@ -120,6 +128,11 @@ impl Icon {
             Icon::Robot => include_bytes!("../../assets/icons/robot.png"),
             Icon::Sparkles => include_bytes!("../../assets/icons/sparkles.png"),
             Icon::GraphNodes => include_bytes!("../../assets/icons/graph-nodes.png"),
+            Icon::Photo => include_bytes!("../../assets/icons/photo.png"),
+            Icon::FileCode => include_bytes!("../../assets/icons/file-code.png"),
+            Icon::FileText => include_bytes!("../../assets/icons/file-text.png"),
+            Icon::Link => include_bytes!("../../assets/icons/link.png"),
+            Icon::ArrowUp => include_bytes!("../../assets/icons/arrow-up.png"),
         }
     }
 }
@@ -679,6 +692,11 @@ mod tests {
             Icon::Robot,
             Icon::Sparkles,
             Icon::GraphNodes,
+            Icon::Photo,
+            Icon::FileCode,
+            Icon::FileText,
+            Icon::Link,
+            Icon::ArrowUp,
         ] {
             let image = image::load_from_memory(icon.png()).expect("png");
             assert_eq!(image.width(), 48);
