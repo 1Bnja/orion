@@ -1256,14 +1256,21 @@ impl Orion {
             ctx.clone(),
         );
         std::thread::spawn(move || {
-            let result = match crate::orchestrator::plan(&task, &dir, model, &planner, &catalog) {
+            // Una sola carga (con caché incremental) por plan, fuera del hilo de la ventana:
+            // alimenta el digest del planificador, `map_files` y la detección de choques.
+            let graph = crate::file_graph::load_cached(&dir)
+                .ok()
+                .map(|loaded| Arc::new(loaded.graph));
+            let result = match crate::orchestrator::plan(
+                &task,
+                &dir,
+                model,
+                &planner,
+                &catalog,
+                graph.as_deref(),
+            ) {
                 Ok((mut subtasks, offered)) => {
                     suggest_executors(&mut subtasks, &offered, &simple, &complex);
-                    // Una sola carga por plan, acá que ya estamos fuera del hilo de la ventana.
-                    let graph = (subtasks.iter().any(|s| !s.files.is_empty()))
-                        .then(|| crate::file_graph::load(&dir).ok())
-                        .flatten()
-                        .map(Arc::new);
                     map_files(&mut subtasks, &dir, graph.as_deref());
                     // Por qué el menú ofrece lo que ofrece: cuántos vienen de config.toml y cuáles faltan.
                     let missing = crate::orchestrator::unavailable(&catalog);
