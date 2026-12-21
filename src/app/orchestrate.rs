@@ -794,6 +794,28 @@ impl Orchestrators {
         }
     }
 
+    /// Abre el orquestador de `dir` y pre-carga `context` en la tarea si está listo para escribir.
+    /// Devuelve `false` si ya había un plan activo (para no sobrescribir nada).
+    fn show_with_context(&mut self, dir: &Path, context: &str) -> bool {
+        self.open(dir);
+        let k = self.ensure(dir);
+        let o = &mut self.list[k];
+        if !matches!(o.step(), Step::Writing) || !o.plan.is_empty() {
+            return false;
+        }
+        let ctx = context.trim();
+        if ctx.is_empty() {
+            return true;
+        }
+        if o.task.trim().is_empty() {
+            o.task = format!("{ctx}\n\n");
+        } else {
+            let existing = o.task.trim_end();
+            o.task = format!("{existing}\n\n{ctx}\n");
+        }
+        true
+    }
+
     /// Se cerró la pestaña de `dir`. Lo que se estaba mirando (una confirmación, la revisión
     /// grande) no se queda; el plan, la tarea escrita y una planificación en curso sí: reabrirla
     /// los muestra igual. Uno sin nada que perder se olvida.
@@ -805,41 +827,6 @@ impl Orchestrators {
             self.list.remove(k);
         }
     }
-    
-  
-    /// Abre el orquestador de `dir` y pre-carga `context` en la tarea si está listo para escribir.
-        /// Devuelve `false` si ya había un plan activo (para no sobrescribir nada).
-        fn show_with_context(&mut self, dir: &Path, context: &str) -> bool {
-            self.open(dir);
-            let k = self.ensure(dir);
-            let o = &mut self.list[k];
-            if !matches!(o.step(), Step::Writing) || !o.plan.is_empty() {
-                return false;
-            }
-            let ctx = context.trim();
-            if ctx.is_empty() {
-                return true;
-            }
-            if o.task.trim().is_empty() {
-                o.task = format!("{ctx}\n\n");
-            } else {
-                let existing = o.task.trim_end();
-                o.task = format!("{existing}\n\n{ctx}\n");
-            }
-            true
-        }
-
-        /// Se cerró la pestaña de `dir`. Lo que se estaba mirando (una confirmación, la revisión
-        /// grande) no se queda; el plan, la tarea escrita y una planificación en curso sí: reabrirla
-        /// los muestra igual. Uno sin nada que perder se olvida.
-        pub(super) fn closed(&mut self, dir: &Path) {
-            let Some(k) = self.index_of(dir) else { return };
-            let o = &mut self.list[k];
-            (o.cleanup, o.inspecting, o.linking) = (None, None, None);
-            if o.idle() {
-                self.list.remove(k);
-            }
-        }
     /// Guarda planes y preferencias si algo cambió. Si no se puede escribir, solo se pierden al
     /// cerrar Orion.
     fn persist(&mut self) {
@@ -1271,8 +1258,7 @@ impl Orion {
             (Err(e), None) => self.show_toast(tf("Orquestar: {e}", &[("e", &e)])),
         }
     }
-    
-  
+
     /// Abre el orquestador del repo asociado a `repo`/`root` con el contexto de un nodo del mapa.
     pub(super) fn open_orchestrate_with_context(
         &mut self,
@@ -1300,12 +1286,6 @@ impl Orion {
         }
     }
 
-    /// Dibuja en `ui` (el panel de la pestaña) el orquestador de `dir` y aplica lo que se pidió.
-    /// La pestaña va sola en la vista; `keys` dice si el teclado es suyo (no hay una ventana de
-    /// Orion encima).
-    pub(super) fn orchestrate_tab(&mut self, ui: &mut egui::Ui, dir: &Path, keys: bool) {
-        let ctx = ui.ctx().clone();
-        let k = self.orchestrate.ensure(dir);
     /// Dibuja en `ui` (el panel de la pestaña) el orquestador de `dir` y aplica lo que se pidió.
     /// La pestaña va sola en la vista; `keys` dice si el teclado es suyo (no hay una ventana de
     /// Orion encima).
@@ -2484,26 +2464,28 @@ mod tests {
         assert_eq!(os.list.len(), 2);
         assert_eq!(os.index_of(Path::new(r"C:\Repos\A")), Some(0));
     }
+
+    #[test]
     fn show_with_context_prefills_appends_and_respects_active_plan() {
-            let mut os = Orchestrators::default();
-            let repo = PathBuf::from("C:/repos/orion");
+        let mut os = Orchestrators::default();
+        let repo = PathBuf::from("C:/repos/orion");
 
-            // En tarea vacía: pre-carga el contexto.
-            assert!(os.show_with_context(&repo, "Foco: src/a.rs"));
-            let k = os.index_of(&repo).unwrap();
-            assert_eq!(os.list[k].task, "Foco: src/a.rs\n\n");
+        // En tarea vacía: pre-carga el contexto.
+        assert!(os.show_with_context(&repo, "Foco: src/a.rs"));
+        let k = os.index_of(&repo).unwrap();
+        assert_eq!(os.list[k].task, "Foco: src/a.rs\n\n");
 
-            // Con texto existente: agrega al final sin pisarlo.
-            os.list[k].task = "Cambiar timeout".into();
-            assert!(os.show_with_context(&repo, "Foco: src/b.rs"));
-            assert_eq!(os.list[k].task, "Cambiar timeout\n\nFoco: src/b.rs\n");
+        // Con texto existente: agrega al final sin pisarlo.
+        os.list[k].task = "Cambiar timeout".into();
+        assert!(os.show_with_context(&repo, "Foco: src/b.rs"));
+        assert_eq!(os.list[k].task, "Cambiar timeout\n\nFoco: src/b.rs\n");
 
-            // Con plan activo: no sobrescribe y devuelve false.
-            os.list[k].plan = with_plan("C:/repos/orion").plan;
-            let before = os.list[k].task.clone();
-            assert!(!os.show_with_context(&repo, "Foco: src/c.rs"));
-            assert_eq!(os.list[k].task, before);
-        }
+        // Con plan activo: no sobrescribe y devuelve false.
+        os.list[k].plan = with_plan("C:/repos/orion").plan;
+        let before = os.list[k].task.clone();
+        assert!(!os.show_with_context(&repo, "Foco: src/c.rs"));
+        assert_eq!(os.list[k].task, before);
+    }
     #[test]
     fn closing_the_tab_keeps_what_there_is_to_lose() {
         let mut os = Orchestrators {

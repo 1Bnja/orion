@@ -2261,20 +2261,20 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
     ),
     (
         "El orquestador ya tiene un plan activo; se copió el contexto al portapapeles",
-            [
-                "The orchestrator already has an active plan; context copied to clipboard",
-                "O orquestrador já tem um plano ativo; contexto copiado para a área de transferência",
-                "L'orchestrateur a déjà un plan actif ; contexte copié dans le presse-papiers",
-                "Der Orchestrator hat bereits einen aktiven Plan; Kontext in die Zwischenablage kopiert",
-            ],
-        ),
-        (
-            "{hechas}/{total} terminadas",
-            [
-                "{hechas}/{total} finished",
-                "{hechas}/{total} concluídas",
-                "{hechas}/{total} terminées",
-                "{hechas}/{total} fertig",
-            ],
-        ),
-    ];
+        [
+            "The orchestrator already has an active plan; context copied to clipboard",
+            "O orquestrador já tem um plano ativo; contexto copiado para a área de transferência",
+            "L'orchestrateur a déjà un plan actif ; contexte copié dans le presse-papiers",
+            "Der Orchestrator hat bereits einen aktiven Plan; Kontext in die Zwischenablage kopiert",
+        ],
+    ),
+    (
+        "{hechas}/{total} terminadas",
+        [
+            "{hechas}/{total} finished",
+            "{hechas}/{total} concluídas",
+            "{hechas}/{total} terminées",
+            "{hechas}/{total} fertig",
+        ],
+    ),
+];
