@@ -81,7 +81,8 @@ Read it before you change the file: it is the real documentation.
   [`cli_models.rs`](src/cli_models.rs) (the models each CLI offers),
   [`local_models.rs`](src/local_models.rs) (Ollama models and templates),
   [`file_graph.rs`](src/file_graph.rs) (reads the files and their links for the orchestrator and the
-  map; no egui here), and [`project_map.rs`](src/project_map.rs) (this file: find it, generate it,
+  map, with its incremental cache in `file_graph/cache.rs` and pure queries in `file_graph/query.rs`;
+  no egui here), and [`project_map.rs`](src/project_map.rs) (this file: find it, generate it,
   write the pointers).
 - **Usage**: [`usage.rs`](src/usage.rs) (tokens and cost, read from the session files that Claude
   Code and Codex leave on disk; daily limits).
@@ -112,6 +113,21 @@ Orion reads these files from the project it is running in:
 - `.worktreeinclude`: git-ignored files to copy into new worktrees, such as `.env`.
 
 Worktrees live in `.orion/worktrees/<task>-N`, on branches named `orion/<task>-N`.
+
+### Dependency graph cache and CLI
+
+Orion caches each repository's dependency graph centrally under `config::data_file("graphs")`
+(`graphs/<id>.json` and `graphs/index.json` in Orion's data folder, never inside the repository).
+Reloads reuse unchanged files by `(size, mtime)` and incrementally re-parse modified ones.
+
+From the terminal, agents and users can inspect the cached graph with the `orion graph` subcommand:
+
+- `orion graph query <file>`: incoming and outgoing dependencies of a file without scanning the
+  whole repo.
+- `orion graph summary`: totals, top hubs and folder-to-folder dependencies.
+- `orion graph path <from> <to>`: shortest directed dependency path between two files.
+- `orion graph refresh`: rebuild or incrementally update the cached graph for the current repo.
+- `orion graph list` / `orion graph clear`: list or clear cached graphs.
 
 ## Project map
 

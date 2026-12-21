@@ -246,6 +246,10 @@ pub(crate) const TASK_PROMPT: &str =
 pub(crate) const SCOPE: &str = "Haz solo lo que pide esta tarea, sin cambios de más: si el plan tiene otras \
                      partes, las hacen otros agentes.";
 
+/// Indicación al pie de «Archivos» para consultar dependencias sin escanear todo el repo.
+const GRAPH_QUERY_HINT: &str = "Para consultar dependencias entrantes y salientes de un archivo \
+    sin escanear todo el repo, corre `orion graph query <archivo>` en la terminal.";
+
 /// El texto de `TASK_FILE`: una sección por parte, y solo las que tienen algo. Primero lo que hay
 /// que hacer antes que nada (cerrar la fusión que chocó, leer el mapa `map`), después la tarea,
 /// sus archivos (`start_here`), lo que dejaron sus dependencias (`deps`, de `dependency_notes`),
@@ -269,11 +273,15 @@ pub(crate) fn task_text(
              se aprueba."
         )
     });
+    let files = match s.start_here.trim() {
+        "" => GRAPH_QUERY_HINT.to_string(),
+        start => format!("{start}\n\n{GRAPH_QUERY_HINT}"),
+    };
     let sections = [
         ("Antes de empezar", first.join("\n\n")),
         // Sin esto, un agente "completa" la tarea tocando lo que el plan le dio a otra subtarea.
         ("Tarea", format!("{}\n\n{SCOPE}", s.prompt.trim())),
-        ("Archivos", s.start_here.trim().to_string()),
+        ("Archivos", files),
         ("Lo que ya está hecho", deps.trim().to_string()),
         ("Cómo verificar", verify),
         ("Al terminar", COMMIT_REQUEST.to_string()),

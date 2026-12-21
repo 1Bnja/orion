@@ -134,12 +134,14 @@ fn read_trimmed(path: &Path) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// Las instrucciones para el planificador, con la tarea al final. `schema` va en el texto para los
+/// Las instrucciones para el planificador, con la tarea al final. `graph_digest` aporta un resumen
+/// compacto del grafo de dependencias cuando está disponible, y `schema` va en el texto para los
 /// CLIs que no pueden hacerlo cumplir.
 fn instructions(
     task: &str,
     executors: &[Executor],
     map: Option<&str>,
+    graph_digest: Option<&str>,
     schema: Option<&str>,
 ) -> String {
     let answer = schema.map_or_else(String::new, |s| {
@@ -151,6 +153,18 @@ fn instructions(
     let models: Vec<String> = (executors.iter())
         .map(|e| format!("- {}: {}", e.id, e.use_for))
         .collect();
+    let map_note = map.map_or_else(String::new, |m| {
+        format!(
+            "El repo tiene {m} en la raíz, con su estructura y sus convenciones: léelo antes de \
+             dividir la tarea. No lo repitas en los prompts, que cada agente lo lee igual.\n"
+        )
+    });
+    let graph_note = graph_digest
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map_or_else(String::new, |d| {
+            format!("Resumen del grafo de dependencias del repo:\n{d}\n")
+        });
     format!(
         "Eres el planificador de Orion. Divide la tarea de abajo en subtareas que distintos agentes \
          hagan en paralelo, cada uno en su propia rama de git. Prefiere subtareas independientes. \
@@ -171,15 +185,9 @@ fn instructions(
          que de verdad tocará.\n\
          Cada prompt tiene que nombrar las funciones y los tipos que hay que cambiar: lo que \
          leíste no les llega a los agentes.\n\
-         {}Si conviene, la última subtarea puede ser una revisión del conjunto que dependa de las demás.\n\
+         {map_note}{graph_note}Si conviene, la última subtarea puede ser una revisión del conjunto que dependa de las demás.\n\
          Escribe títulos y prompts en el idioma de la tarea.\n{answer}\nTarea:\n{task}",
         models.join("\n"),
-        map.map_or_else(String::new, |m| {
-            format!(
-                "El repo tiene {m} en la raíz, con su estructura y sus convenciones: léelo antes de \
-                 dividir la tarea. No lo repitas en los prompts, que cada agente lo lee igual.\n"
-            )
-        })
     )
 }
 
@@ -204,16 +212,19 @@ pub(crate) fn plan(
     planner_cli: &PlannerCli,
     planner: &Planner,
     catalog: &[Executor],
+    graph: Option<&FileGraph>,
 ) -> Result<(Vec<Subtask>, Vec<String>), String> {
     let executors = installed(catalog);
     let (schema, name) = (schema(&executors), planner_cli.name.as_str());
     // Claude y Antigravity hacen cumplir el esquema y lo devuelven en `structured_output`.
     let enforced = matches!(planner_cli.binary, "claude" | "agy");
     let map = crate::project_map::find(dir);
+    let digest = graph.map(|g| crate::file_graph::planner_digest(g, 8));
     let prompt = instructions(
         task,
         &executors,
         map,
+        digest.as_deref(),
         (!enforced).then_some(schema.as_str()),
     );
     let mut cmd = program(planner_cli)?;
@@ -1374,7 +1385,7 @@ executor = "mi-agente --interactive {prompt}"
         let schema: serde_json::Value = serde_json::from_str(&schema(&all)).unwrap();
         let ids = &schema["properties"]["subtasks"]["items"]["properties"]["executor"]["enum"];
         assert_eq!(ids.as_array().unwrap().len(), 4);
-        assert!(instructions("x", &all, None, None).contains("- junie: mix"));
+        assert!(instructions("x", &all, None, None, None).contains("- junie: mix"));
     }
 
     fn executor(id: &str, use_for: &str, command: &str) -> Executor {
@@ -1521,8 +1532,47 @@ executor = "mi-agente --interactive {prompt}"
     #[test]
     fn the_planner_is_told_about_the_map_only_when_there_is_one() {
         let all = legacy_catalog(&[]);
-        assert!(instructions("x", &all, Some("AGENTS.md"), None).contains("AGENTS.md"));
-        assert!(!instructions("x", &all, None, None).contains(".md"));
+        assert!(instructions("x", &all, Some("AGENTS.md"), None, None).contains("AGENTS.md"));
+        assert!(!instructions("x", &all, None, None, None).contains(".md"));
+    }
+
+    #[test]
+    fn the_planner_gets_the_graph_digest_only_when_present() {
+        let all = legacy_catalog(&[]);
+        let graph = crate::file_graph::build_from_sources(
+            PathBuf::new(),
+            &[("src/a.rs", "mod b;"), ("src/b.rs", "")],
+        );
+        let digest = crate::file_graph::planner_digest(&graph, 8);
+        let with = instructions("x", &all, None, Some(&digest), None);
+        assert!(with.contains("Resumen del grafo"), "{with}");
+        assert!(with.contains(&digest), "{with}");
+        let without = instructions("x", &all, None, None, None);
+        assert!(!without.contains("Resumen del grafo"), "{without}");
+        let empty = instructions("x", &all, None, Some("   \n"), None);
+        assert!(!empty.contains("Resumen del grafo"), "{empty}");
+    }
+
+    #[test]
+    fn task_file_mentions_orion_graph_query() {
+        let s = Subtask {
+            title: "Cambios".into(),
+            prompt: "Edita src/a.rs".into(),
+            start_here: "Empieza por: src/a.rs.".into(),
+            ..Subtask::default()
+        };
+        let with_files = task_text(&s, None, None, "", None, None);
+        assert!(with_files.contains("orion graph query"), "{with_files}");
+        let empty_files = Subtask {
+            title: "Cambios".into(),
+            prompt: "Edita src/a.rs".into(),
+            ..Subtask::default()
+        };
+        let without_files = task_text(&empty_files, None, None, "", None, None);
+        assert!(
+            without_files.contains("orion graph query"),
+            "{without_files}"
+        );
     }
 
     #[test]
@@ -1736,6 +1786,7 @@ executor = "mi-agente --interactive {prompt}"
 #[ignore]
 fn real_plan() {
     let dir = std::env::current_dir().unwrap();
+    let graph = crate::file_graph::load_cached(&dir).ok().map(|l| l.graph);
     let (plan, offered) = plan(
         "Agrega un comentario de una línea arriba de fn main en src/main.rs",
         &dir,
@@ -1744,6 +1795,7 @@ fn real_plan() {
             .unwrap_or(&all_planners()[0]),
         &Planner::default(),
         &catalog(&Settings::default()),
+        graph.as_ref(),
     )
     .unwrap();
     assert!(!plan.is_empty());
