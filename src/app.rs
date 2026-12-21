@@ -2882,6 +2882,8 @@ impl eframe::App for Orion {
         // Pestañas Grafo y Mapa de archivos: recoger lo que terminó, recargar la que vuelve a estar activa y vigilar el repo.
         let mut terminals = Vec::new();
         let mut open_plan = None;
+        let mut fg_toasts = Vec::new();
+        let mut fg_orchestrate: Option<(Option<PathBuf>, PathBuf, String)> = None;
         let plans = self.plan_branches();
         let in_use = self.worktrees_in_use();
         for (i, tab) in self.tabs.iter_mut().enumerate() {
@@ -2897,6 +2899,12 @@ impl eframe::App for Orion {
                 }
                 Content::FileGraph(fg) => {
                     fg.poll(ctx, i == self.active);
+                    if let Some(msg) = fg.take_toast() {
+                        fg_toasts.push(msg);
+                    }
+                    if let Some(context) = fg.take_orchestrate() {
+                        fg_orchestrate = Some((tab.repo.clone(), fg.root().to_path_buf(), context));
+                    }
                 }
                 Content::Terminal(_) => {}
             }
@@ -2907,6 +2915,12 @@ impl eframe::App for Orion {
         }
         if let Some(branch) = open_plan {
             self.open_plan_of(&branch);
+        }
+        for msg in fg_toasts {
+            self.show_toast(msg);
+        }
+        if let Some((repo, root, context)) = fg_orchestrate {
+            self.open_orchestrate_with_context(ctx, repo, root, context);
         }
         self.watch_config(ctx);
         self.collect_alerts(ctx);

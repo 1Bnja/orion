@@ -339,6 +339,64 @@ pub(crate) fn planner_digest(graph: &FileGraph, max_hubs: usize) -> String {
     lines.join("\n")
 }
 
+/// Tope de vecinos listados por dirección en `node_context_snippet` para mantener el bloque
+/// compacto incluso en archivos hub de repositorios grandes.
+const MAX_SNIPPET_NEIGHBORS: usize = 12;
+
+/// Formatea un recorte compacto de un nodo y su vecindad para pegarlo en un modelo o enviarlo
+/// al orquestador, junto con la pista para ampliar profundidad con `orion graph query`.
+pub(crate) fn node_context_snippet(
+    graph: &FileGraph,
+    target: &str,
+    depth: usize,
+) -> Option<String> {
+    let depth = depth.max(1);
+    let q = query_file(graph, target, depth, QueryDirection::Both).ok()?;
+    let mut lines = vec![
+        format!("Foco en el mapa de archivos: {}", q.target),
+        format!(
+            "Dependencias directas (entrantes: {}, salientes: {}):",
+            q.incoming_direct, q.outgoing_direct
+        ),
+    ];
+
+    let format_list = |entries: &[NeighborEntry]| -> String {
+        if entries.is_empty() {
+            return "ninguna".to_string();
+        }
+        let shown: Vec<String> = entries
+            .iter()
+            .take(MAX_SNIPPET_NEIGHBORS)
+            .map(|e| {
+                if depth > 1 {
+                    format!("{} (d={})", e.path, e.depth)
+                } else {
+                    e.path.clone()
+                }
+            })
+            .collect();
+        let rest = entries.len().saturating_sub(MAX_SNIPPET_NEIGHBORS);
+        if rest > 0 {
+            format!("{} (+{rest} más)", shown.join(", "))
+        } else {
+            shown.join(", ")
+        }
+    };
+
+    lines.push(format!(
+        "- Entrantes (lo usan): {}",
+        format_list(&q.incoming)
+    ));
+    lines.push(format!("- Salientes (usa): {}", format_list(&q.outgoing)));
+
+    let next_depth = depth + 1;
+    lines.push(format!(
+        "Para ampliar el impacto sin escanear el repo: `orion graph query {} --depth {next_depth}`",
+        q.target
+    ));
+    Some(lines.join("\n"))
+}
+
 // ---------------------------------------------------------------------------
 // Helpers internos
 // ---------------------------------------------------------------------------
@@ -645,5 +703,46 @@ mod tests {
         assert!(digest.contains("Graph: 8 files, 7 links, 2 orphans"));
         assert!(digest.contains("Top hubs:"));
         assert!(digest.contains("Folder deps:"));
+    }
+
+    #[test]
+    fn node_context_snippet_formats_neighbors_orphans_and_truncation() {
+        let g = sample_graph();
+
+        let core = node_context_snippet(&g, "src/core.rs", 1).unwrap();
+        assert!(core.contains("Foco en el mapa de archivos: src/core.rs"));
+        assert!(core.contains("entrantes: 2, salientes: 1"));
+        assert!(core.contains("src/app.rs"));
+        assert!(core.contains("src/main.rs"));
+        assert!(core.contains("src/util.rs"));
+        assert!(core.contains("orion graph query src/core.rs --depth 2"));
+
+        let orphan = node_context_snippet(&g, "tests/orphan.rs", 1).unwrap();
+        assert!(orphan.contains("- Entrantes (lo usan): ninguna"));
+        assert!(orphan.contains("- Salientes (usa): ninguna"));
+
+        assert!(node_context_snippet(&g, "no-existe.rs", 1).is_none());
+
+        // Nodo hub con más de MAX_SNIPPET_NEIGHBORS entrantes: trunca con `(+N más)`.
+        use crate::file_graph::{FileEdge, make_node};
+        let mut nodes = vec![make_node("src/hub.rs")];
+        let mut edges = Vec::new();
+        for i in 0..15 {
+            let p = format!("src/c{i:02}.rs");
+            nodes.push(make_node(&p));
+            edges.push(FileEdge { from: i + 1, to: 0 });
+        }
+        nodes[0].incoming = 15;
+        for node in nodes.iter_mut().skip(1) {
+            node.outgoing = 1;
+        }
+        let hub_graph = FileGraph {
+            root: PathBuf::from("/repo"),
+            nodes,
+            edges,
+            truncated: 0,
+        };
+        let hub = node_context_snippet(&hub_graph, "src/hub.rs", 1).unwrap();
+        assert!(hub.contains("(+3 más)"), "{hub}");
     }
 }

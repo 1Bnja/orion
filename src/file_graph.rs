@@ -8,10 +8,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 mod cache;
+mod layout;
 mod query;
 
 #[allow(unused_imports)]
 pub(crate) use cache::*;
+#[allow(unused_imports)]
+pub(crate) use layout::*;
 #[allow(unused_imports)]
 pub(crate) use query::*;
 

@@ -2182,4 +2182,58 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Graph-Caches konnten nicht aufgeräumt werden: {error}",
         ],
     ),
+    (
+        "Copiar contexto",
+        [
+            "Copy context",
+            "Copiar contexto",
+            "Copier le contexte",
+            "Kontext kopieren",
+        ],
+    ),
+    (
+        "Copiar archivo y sus dependencias para un modelo",
+        [
+            "Copy file and its dependencies for a model",
+            "Copiar arquivo e suas dependências para um modelo",
+            "Copier le fichier et ses dépendances pour un modèle",
+            "Datei und ihre Abhängigkeiten für ein Modell kopieren",
+        ],
+    ),
+    (
+        "Contexto del nodo copiado al portapapeles",
+        [
+            "Node context copied to clipboard",
+            "Contexto do nó copiado para a área de transferência",
+            "Contexte du nœud copié dans le presse-papiers",
+            "Knotenkontext in die Zwischenablage kopiert",
+        ],
+    ),
+    (
+        "Enviar al orquestador",
+        [
+            "Send to orchestrator",
+            "Enviar ao orquestrador",
+            "Envoyer à l'orchestrateur",
+            "An Orchestrator senden",
+        ],
+    ),
+    (
+        "Abrir el orquestador con este nodo y sus dependencias como foco",
+        [
+            "Open the orchestrator with this node and its dependencies as focus",
+            "Abrir o orquestrador com este nó e suas dependências como foco",
+            "Ouvrir l'orchestrateur avec ce nœud et ses dépendances comme cible",
+            "Den Orchestrator mit diesem Knoten und seinen Abhängigkeiten als Fokus öffnen",
+        ],
+    ),
+    (
+        "El orquestador ya tiene un plan activo; se copió el contexto al portapapeles",
+        [
+            "The orchestrator already has an active plan; context copied to clipboard",
+            "O orquestrador já tem um plano ativo; contexto copiado para a área de transferência",
+            "L'orchestrateur a déjà un plan actif ; contexte copié dans le presse-papiers",
+            "Der Orchestrator hat bereits einen aktiven Plan; Kontext in die Zwischenablage kopiert",
+        ],
+    ),
 ];

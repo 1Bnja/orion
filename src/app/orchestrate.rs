@@ -643,6 +643,29 @@ impl Orchestrators {
         }
     }
 
+    /// Abre el orquestador de `dir` y pre-carga `context` en la tarea si está listo para escribir.
+    /// Devuelve `false` si ya había un plan activo (para no sobrescribir nada).
+    fn show_with_context(&mut self, dir: PathBuf, context: &str) -> bool {
+        self.show(dir);
+        let Some(o) = self.shown_mut() else {
+            return false;
+        };
+        if !matches!(o.step(), Step::Writing) || !o.plan.is_empty() {
+            return false;
+        }
+        let ctx = context.trim();
+        if ctx.is_empty() {
+            return true;
+        }
+        if o.task.trim().is_empty() {
+            o.task = format!("{ctx}\n\n");
+        } else {
+            let existing = o.task.trim_end();
+            o.task = format!("{existing}\n\n{ctx}\n");
+        }
+        true
+    }
+
     /// Pasa a ver el proyecto `k`. Los que quedaron sin nada (ni tarea ni plan) y no se ven se
     /// olvidan: no merecen pestaña.
     fn switch(&mut self, k: usize) {
@@ -984,6 +1007,31 @@ impl Orion {
     pub(super) fn orchestrate_in(&mut self, i: usize) {
         if let Some(repo) = self.tabs.get(i).and_then(|t| t.repo.clone()) {
             self.orchestrate.show(repo);
+        }
+    }
+
+    /// Abre el orquestador del repo asociado a `repo`/`root` con el contexto de un nodo del mapa.
+    pub(super) fn open_orchestrate_with_context(
+        &mut self,
+        ctx: &egui::Context,
+        repo: Option<PathBuf>,
+        root: PathBuf,
+        context: String,
+    ) {
+        let dir = match repo {
+            Some(r) => Ok(r),
+            None => crate::agents::repo_root(&root),
+        };
+        match dir {
+            Ok(dir) => {
+                if !self.orchestrate.show_with_context(dir, &context) {
+                    ctx.copy_text(context);
+                    self.show_toast(t(
+                        "El orquestador ya tiene un plan activo; se copió el contexto al portapapeles",
+                    ));
+                }
+            }
+            Err(e) => self.show_toast(tf("Orquestar: {e}", &[("e", &e)])),
         }
     }
 
@@ -2127,6 +2175,31 @@ mod tests {
         os.switch(0);
         assert_eq!(os.list.len(), 2);
         assert_eq!(os.tabs()[1].name, "b");
+    }
+
+    #[test]
+    fn show_with_context_prefills_appends_and_respects_active_plan() {
+        let mut os = Orchestrators::default();
+        let repo = PathBuf::from("C:/repos/orion");
+
+        // En tarea vacía: pre-carga el contexto.
+        assert!(os.show_with_context(repo.clone(), "Foco: src/a.rs"));
+        assert!(os.open);
+        assert_eq!(os.shown().unwrap().task, "Foco: src/a.rs\n\n");
+
+        // Con texto existente: agrega al final sin pisarlo.
+        os.shown_mut().unwrap().task = "Cambiar timeout".into();
+        assert!(os.show_with_context(repo.clone(), "Foco: src/b.rs"));
+        assert_eq!(
+            os.shown().unwrap().task,
+            "Cambiar timeout\n\nFoco: src/b.rs\n"
+        );
+
+        // Con plan activo: no sobrescribe y devuelve false.
+        os.shown_mut().unwrap().plan = with_plan("C:/repos/orion").plan;
+        let before = os.shown().unwrap().task.clone();
+        assert!(!os.show_with_context(repo, "Foco: src/c.rs"));
+        assert_eq!(os.shown().unwrap().task, before);
     }
 
     #[test]

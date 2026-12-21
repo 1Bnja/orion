@@ -8,10 +8,10 @@ use portable_pty::MasterPty;
 use portable_pty::PtySize;
 use portable_pty::native_pty_system;
 use std::cell::{Cell, RefCell};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::mpsc;
@@ -171,9 +171,48 @@ pub(crate) fn usable_shell(index: usize) -> usize {
 
 /// Carpeta donde el instalador de Antigravity deja el CLI en Windows.
 #[cfg(windows)]
-pub(crate) fn antigravity_bin_dir() -> Option<std::path::PathBuf> {
-    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("agy/bin");
+pub(crate) fn antigravity_bin_dir() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("agy/bin");
     dir.join("agy.exe").is_file().then_some(dir)
+}
+
+/// Carpeta del ejecutable actual de Orion para que `orion graph ...` funcione dentro de las
+/// terminales aunque Orion no esté en el PATH del sistema (por ejemplo, desde el zip portable).
+fn orion_bin_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.to_path_buf();
+    let bin = if cfg!(windows) { "orion.exe" } else { "orion" };
+    dir.join(bin).is_file().then_some(dir)
+}
+
+/// Carpetas adicionales que se agregan al `PATH` de cada shell lanzada por Orion.
+fn extra_path_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = orion_bin_dir() {
+        dirs.push(dir);
+    }
+    #[cfg(windows)]
+    if let Some(dir) = antigravity_bin_dir() {
+        // Una ventana abierta antes de instalar agy puede traer un PATH anterior.
+        dirs.push(dir);
+    }
+    dirs
+}
+
+/// Agrega `extra` al `PATH` heredado sin duplicar carpetas ya presentes.
+fn merge_path_dirs(inherited: Option<&OsStr>, extra: &[PathBuf]) -> Option<OsString> {
+    let mut paths: Vec<PathBuf> = inherited
+        .map(std::env::split_paths)
+        .map(Iterator::collect)
+        .unwrap_or_default();
+    let mut changed = false;
+    for dir in extra {
+        if !dir.as_os_str().is_empty() && !paths.contains(dir) {
+            paths.push(dir.clone());
+            changed = true;
+        }
+    }
+    changed.then(|| std::env::join_paths(paths).ok()).flatten()
 }
 
 impl ShellKind {
@@ -191,19 +230,6 @@ impl ShellKind {
         #[cfg(not(windows))]
         if self.program == "bash" {
             return spawn_bash(size, self.program, cwd);
-        }
-        #[cfg(windows)]
-        if let Some(dir) = antigravity_bin_dir() {
-            // Una ventana abierta antes de instalar agy puede traer un PATH anterior.
-            let inherited = std::env::var_os("PATH").unwrap_or_default();
-            let mut paths = std::env::split_paths(&inherited).collect::<Vec<_>>();
-            if !paths.contains(&dir) {
-                paths.push(dir);
-                if let Ok(path) = std::env::join_paths(paths) {
-                    let env = [("PATH", path.as_os_str())];
-                    return spawn_program_in(size, self.program, &args, &env, cwd);
-                }
-            }
         }
         spawn_program_in(size, self.program, &args, &[], cwd)
     }
@@ -303,6 +329,15 @@ fn spawn_program_in(
         cmd.env("COLORTERM", "truecolor");
         if std::env::var_os("LANG").is_none() {
             cmd.env("LANG", "en_US.UTF-8");
+        }
+    }
+    let has_custom_path = extra_env
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("PATH"));
+    if !has_custom_path {
+        let extra_dirs = extra_path_dirs();
+        if let Some(path) = merge_path_dirs(std::env::var_os("PATH").as_deref(), &extra_dirs) {
+            cmd.env("PATH", path);
         }
     }
     for (k, v) in extra_env {
@@ -812,5 +847,20 @@ mod tests {
         // "History" o "HistoryAndPlugin". El eco del comando no contiene "pred:H" (ahí va "'pred:'").
         wait_for(&rx, &mut out, "pred:History");
         let _ = shell.child.kill();
+    }
+
+    #[test]
+    fn merge_path_dirs_appends_unique_dirs_only() {
+        let a = PathBuf::from("orion_bin_a");
+        let b = PathBuf::from("orion_bin_b");
+        let base = std::env::join_paths([&a]).unwrap();
+
+        // Si ya está presente, no modifica nada.
+        assert_eq!(merge_path_dirs(Some(&base), std::slice::from_ref(&a)), None);
+
+        // Si hay una carpeta nueva, la agrega al final sin duplicar la existente.
+        let merged = merge_path_dirs(Some(&base), &[a.clone(), b.clone(), b.clone()]).unwrap();
+        let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        assert_eq!(parts, vec![a, b]);
     }
 }
