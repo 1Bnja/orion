@@ -7,7 +7,7 @@ use super::chrome::{
     toggle,
 };
 use crate::colors::{mix, readable, surface, theme};
-use crate::file_graph::{FileGraph, FileNode, node_radius};
+use crate::file_graph::{FileGraph, FileNode, LoadSource, LoadedGraph, node_radius};
 use crate::i18n::{t, tf};
 use crate::links::{self, Link};
 use eframe::egui::epaint::PathShape;
@@ -265,6 +265,35 @@ fn summary_text(graph: &FileGraph, with_truncated: bool) -> String {
     }
 }
 
+/// Tooltip del resumen a la derecha: origen de carga en caché y aviso de truncado si corresponde.
+fn summary_tooltip(graph: &FileGraph, source: Option<LoadSource>) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(source) = source {
+        let line = match source {
+            LoadSource::CacheHit => t("Cargado desde caché (sin cambios)").to_string(),
+            LoadSource::Incremental { reparsed, reused } => tf(
+                "Actualización incremental: {reparsed} reanalizados, {reused} reutilizados",
+                &[
+                    ("reparsed", &reparsed.to_string()),
+                    ("reused", &reused.to_string()),
+                ],
+            ),
+            LoadSource::FullBuild => t("Análisis completo (caché actualizado)").to_string(),
+        };
+        parts.push(line);
+    }
+    if graph.truncated > 0 {
+        parts.push(tf(
+            "Se mostraron los primeros {shown} archivos ({omitted} omitidos por el tope).",
+            &[
+                ("shown", &graph.nodes.len().to_string()),
+                ("omitted", &graph.truncated.to_string()),
+            ],
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 /// Precalcula listas ordenadas de vecinos entrantes y salientes por nodo.
 fn build_adjacency(graph: &FileGraph) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
     let n = graph.nodes.len();
@@ -372,7 +401,7 @@ impl FileGraphView {
 
     /// Barra superior: búsqueda, filtros, menú de fuerzas, ajustar, recargar y resumen.
     /// Devuelve `true` si se pulsó «Recargar».
-    fn toolbar(&mut self, ui: &mut egui::Ui, busy: bool) -> bool {
+    fn toolbar(&mut self, ui: &mut egui::Ui, busy: bool, source: Option<LoadSource>) -> bool {
         let mut reload = false;
         ui.horizontal(|ui| {
             let search_w = (ui.available_width() - 560.0).clamp(130.0, 260.0);
@@ -487,11 +516,8 @@ impl FileGraphView {
                     rt = rt.color(theme().secondary());
                 }
                 let resp = ui.label(rt);
-                if self.graph.truncated > 0 {
-                    resp.on_hover_text(tf(
-                        "Se mostraron los primeros {shown} archivos ({omitted} omitidos por el tope).",
-                        &[("shown", &self.graph.nodes.len().to_string()), ("omitted", &self.graph.truncated.to_string())],
-                    ));
+                if let Some(tip) = summary_tooltip(&self.graph, source) {
+                    resp.on_hover_text(tip);
                 }
             });
         });
@@ -1202,7 +1228,8 @@ impl FileGraphView {
 pub(super) struct FileGraphTab {
     root: PathBuf,
     view: Option<FileGraphView>,
-    loading: Option<Receiver<Result<FileGraph, String>>>,
+    source: Option<LoadSource>,
+    loading: Option<Receiver<Result<LoadedGraph, String>>>,
     error: Option<String>,
     /// True una vez lanzada la primera carga al mostrarse la pestaña.
     started: bool,
@@ -1216,6 +1243,7 @@ impl FileGraphTab {
         Self {
             root,
             view: None,
+            source: None,
             loading: None,
             error: None,
             started: false,
@@ -1228,15 +1256,21 @@ impl FileGraphTab {
         &self.root
     }
 
-    /// Lanza `crate::file_graph::load` en un hilo aparte si no hay una carga en curso.
-    fn reload(&mut self, ctx: &egui::Context) {
+    /// Lanza la carga del grafo en un hilo aparte si no hay una carga en curso.
+    /// Con `fresh = false` aprovecha el caché centralizado; con `fresh = true` reanaliza todo.
+    fn reload(&mut self, ctx: &egui::Context, fresh: bool) {
         if self.loading.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         let (root, ctx) = (self.root.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(crate::file_graph::load(&root));
+            let loaded = if fresh {
+                crate::file_graph::load_fresh(&root)
+            } else {
+                crate::file_graph::load_cached(&root)
+            };
+            let _ = tx.send(loaded);
             ctx.request_repaint();
         });
         self.loading = Some(rx);
@@ -1246,7 +1280,7 @@ impl FileGraphTab {
     /// Cada frame: lanza la carga la primera vez que se muestra y recoge resultados pendientes.
     pub(super) fn poll(&mut self, ctx: &egui::Context, shown: bool) {
         if shown && !self.started && self.view.is_none() && self.loading.is_none() {
-            self.reload(ctx);
+            self.reload(ctx, false);
         }
 
         let result = self.loading.as_ref().and_then(|rx| match rx.try_recv() {
@@ -1258,11 +1292,12 @@ impl FileGraphTab {
         if let Some(result) = result {
             self.loading = None;
             match result {
-                Ok(graph) => {
+                Ok(loaded) => {
                     self.error = None;
+                    self.source = Some(loaded.source);
                     match &mut self.view {
-                        Some(view) => view.replace(graph),
-                        None => self.view = Some(FileGraphView::new(graph)),
+                        Some(view) => view.replace(loaded.graph),
+                        None => self.view = Some(FileGraphView::new(loaded.graph)),
                     }
                 }
                 Err(e) => self.error = Some(e),
@@ -1303,7 +1338,7 @@ impl FileGraphTab {
         }
         if retry {
             let ctx = ui.ctx().clone();
-            self.reload(&ctx);
+            self.reload(&ctx, false);
         }
 
         let Some(view) = &mut self.view else {
@@ -1313,14 +1348,14 @@ impl FileGraphTab {
             return;
         };
 
-        let reload = view.toolbar(ui, busy);
+        let reload = view.toolbar(ui, busy, self.source);
         ui.separator();
         view.inspector(ui);
         view.canvas(ui, self.keys);
 
         if reload {
             let ctx = ui.ctx().clone();
-            self.reload(&ctx);
+            self.reload(&ctx, true);
         }
     }
 }
@@ -1609,6 +1644,47 @@ mod tests {
                 .join("src")
                 .join("app")
                 .join("file_graph.rs")
+        );
+    }
+
+    #[test]
+    fn summary_tooltip_formats_load_source_and_truncation() {
+        let mut graph = build_from_sources(
+            PathBuf::from("/proyecto"),
+            &[("src/main.rs", "mod a;"), ("src/a.rs", "")],
+        );
+
+        assert_eq!(summary_tooltip(&graph, None), None);
+        assert_eq!(
+            summary_tooltip(&graph, Some(LoadSource::CacheHit)),
+            Some("Cargado desde caché (sin cambios)".into())
+        );
+        assert_eq!(
+            summary_tooltip(
+                &graph,
+                Some(LoadSource::Incremental {
+                    reparsed: 3,
+                    reused: 17,
+                })
+            ),
+            Some("Actualización incremental: 3 reanalizados, 17 reutilizados".into())
+        );
+        assert_eq!(
+            summary_tooltip(&graph, Some(LoadSource::FullBuild)),
+            Some("Análisis completo (caché actualizado)".into())
+        );
+
+        graph.truncated = 5;
+        assert_eq!(
+            summary_tooltip(&graph, None),
+            Some("Se mostraron los primeros 2 archivos (5 omitidos por el tope).".into())
+        );
+        assert_eq!(
+            summary_tooltip(&graph, Some(LoadSource::CacheHit)),
+            Some(
+                "Cargado desde caché (sin cambios)\nSe mostraron los primeros 2 archivos (5 omitidos por el tope)."
+                    .into()
+            )
         );
     }
 
