@@ -2056,4 +2056,130 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "{path} · {incoming} eingehend · {outgoing} ausgehend · fixiert (Rechtsklick zum Lösen)",
         ],
     ),
+    (
+        "Cargado desde caché (sin cambios)",
+        [
+            "Loaded from cache (no changes)",
+            "Carregado do cache (sem alterações)",
+            "Chargé depuis le cache (aucun changement)",
+            "Aus dem Cache geladen (keine Änderungen)",
+        ],
+    ),
+    (
+        "Actualización incremental: {reparsed} reanalizados, {reused} reutilizados",
+        [
+            "Incremental update: {reparsed} reparsed, {reused} reused",
+            "Atualização incremental: {reparsed} reanalisados, {reused} reutilizados",
+            "Mise à jour incrémentale : {reparsed} réanalysés, {reused} réutilisés",
+            "Inkrementelle Aktualisierung: {reparsed} neu analysiert, {reused} wiederverwendet",
+        ],
+    ),
+    (
+        "Análisis completo (caché actualizado)",
+        [
+            "Full scan (cache updated)",
+            "Análise completa (cache atualizado)",
+            "Analyse complète (cache mis à jour)",
+            "Vollständige Analyse (Cache aktualisiert)",
+        ],
+    ),
+    (
+        "Actualizar caché de dependencias",
+        [
+            "Refresh dependency cache",
+            "Atualizar cache de dependências",
+            "Actualiser le cache des dépendances",
+            "Abhängigkeits-Cache aktualisieren",
+        ],
+    ),
+    (
+        "Reanaliza los archivos de la carpeta y guarda el grafo en caché",
+        [
+            "Rescans the folder's files and saves the graph to cache",
+            "Reanalisa os arquivos da pasta e salva o grafo no cache",
+            "Réanalyse les fichiers du dossier et enregistre le graphe en cache",
+            "Analysiert die Dateien im Ordner neu und speichert den Graphen im Cache",
+        ],
+    ),
+    (
+        "Limpiar cachés de grafos",
+        [
+            "Clean up graph caches",
+            "Limpar caches de grafos",
+            "Nettoyer les caches de graphes",
+            "Graph-Caches aufräumen",
+        ],
+    ),
+    (
+        "Borra los cachés de carpetas que ya no existen",
+        [
+            "Deletes caches for folders that no longer exist",
+            "Apaga os caches de pastas que não existem mais",
+            "Supprime les caches des dossiers qui n'existent plus",
+            "Löscht Caches von Ordnern, die nicht mehr existieren",
+        ],
+    ),
+    (
+        "Actualizando caché de dependencias…",
+        [
+            "Refreshing dependency cache…",
+            "Atualizando cache de dependências…",
+            "Actualisation du cache des dépendances…",
+            "Abhängigkeits-Cache wird aktualisiert…",
+        ],
+    ),
+    (
+        "Caché actualizado: {n} archivos · {m} vínculos",
+        [
+            "Cache updated: {n} files · {m} links",
+            "Cache atualizado: {n} arquivos · {m} vínculos",
+            "Cache mis à jour : {n} fichiers · {m} liens",
+            "Cache aktualisiert: {n} Dateien · {m} Verknüpfungen",
+        ],
+    ),
+    (
+        "No pude actualizar el caché de dependencias: {error}",
+        [
+            "Couldn't refresh the dependency cache: {error}",
+            "Não consegui atualizar o cache de dependências: {error}",
+            "Impossible d'actualiser le cache des dépendances : {error}",
+            "Abhängigkeits-Cache konnte nicht aktualisiert werden: {error}",
+        ],
+    ),
+    (
+        "No había cachés de grafos obsoletos",
+        [
+            "No stale graph caches found",
+            "Não havia caches de grafos obsoletos",
+            "Aucun cache de graphe obsolète",
+            "Keine veralteten Graph-Caches vorhanden",
+        ],
+    ),
+    (
+        "Se eliminó 1 caché de grafo obsoleto",
+        [
+            "Removed 1 stale graph cache",
+            "1 cache de grafo obsoleto foi removido",
+            "1 cache de graphe obsolète supprimé",
+            "1 veralteter Graph-Cache entfernt",
+        ],
+    ),
+    (
+        "Se eliminaron {n} cachés de grafos obsoletos",
+        [
+            "Removed {n} stale graph caches",
+            "{n} caches de grafos obsoletos foram removidos",
+            "{n} caches de graphes obsolètes supprimés",
+            "{n} veraltete Graph-Caches entfernt",
+        ],
+    ),
+    (
+        "No pude limpiar los cachés de grafos: {error}",
+        [
+            "Couldn't clean up graph caches: {error}",
+            "Não consegui limpar os caches de grafos: {error}",
+            "Impossible de nettoyer les caches de graphes : {error}",
+            "Graph-Caches konnten nicht aufgeräumt werden: {error}",
+        ],
+    ),
 ];
