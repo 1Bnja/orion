@@ -43,10 +43,13 @@ ships as a single binary with no server and no telemetry.
 
 ## How it works
 
-1. Open the orchestrator from the command palette (**Orchestrate a task with agents**) and describe
-   what you want done.
+1. Open the orchestrator tab from the command palette (**Orchestrate a task with agents**) and
+   describe what you want done. You can paste images into the task; hovering an image's name shows
+   a thumbnail and its path.
 2. A planner agent splits the work into independent subtasks, chooses an executor for each one
-   and maps the dependencies between them. You can edit any of it before launching.
+   and maps the dependencies between them. You can edit any of it before launching. Attached
+   images travel with the task as absolute paths, so the planner can use them in the subtasks that
+   need them.
 3. Orion opens one tab per subtask, each in its own worktree and branch, and runs them in rounds
    as their dependencies are completed.
 4. You review what each agent changed on its branch, merge it or discard it, and Orion cleans up
@@ -57,11 +60,14 @@ ships as a single binary with no server and no telemetry.
 ### Orchestrator
 
 - Plans with any supported CLI you have installed: Claude Code, Codex, Gemini CLI, Qwen Code,
-  Antigravity or OpenCode.
+  Antigravity or OpenCode. See [agents and executors](docs/agent-providers.md) for the full list
+  and what each one can do.
 - Assigns each subtask the most cost-effective executor that fits it, and lets you switch it per
   subtask before launching.
 - An editable plan: rename subtasks, rewrite prompts, add or remove them, and edit the dependency
   graph.
+- Attach images to the task by pasting them from the clipboard. Each one is saved as a PNG, can be
+  removed with its X before planning, and shows a thumbnail and its path when hovered.
 - Live progress for every agent: its round, elapsed time and latest line of activity.
 - Team-wide rules (such as "run the tests" or "commit on your branch") written once in
   `.orion/instructions.md` and added to every subtask.
@@ -70,12 +76,12 @@ ships as a single binary with no server and no telemetry.
 
 ### Any agent, any provider
 
-- Installed CLIs are **detected automatically**: Claude Code, Codex, Gemini CLI, GitHub Copilot
-  CLI, Cursor Agent, OpenCode, Qwen Code, Goose, Aider and more.
+- Installed CLIs are **detected automatically**: Claude Code, Gemini CLI, Antigravity CLI, Codex,
+  OpenCode, Aider, Qwen Code, GitHub Copilot CLI, Cursor Agent, Goose, Kimi CLI and Ollama.
 - Mix providers in a single plan: Claude for the hard parts, a cheaper model for tests, a local
   [Ollama](https://ollama.com) model for the rest.
 - Add any other CLI as an agent or executor with a few lines of `config.toml`
-  ([configuration reference](docs/configuration.md)).
+  ([configuration reference](docs/configuration.md), [agents and executors](docs/agent-providers.md)).
 
 ### Worktree workflow
 
@@ -97,7 +103,8 @@ ships as a single binary with no server and no telemetry.
   session files Claude Code and Codex keep on disk. Optional daily budgets warn you at 80% and
   100%.
 - A tab pulses when its agent finishes or asks for permission, even while you are looking at
-  another one.
+  another one. Agent state can also be shown as a colored dot that pulses while it works
+  (Settings → Appearance, or `status_dots = true`).
 
 ### Git, built in
 
@@ -111,9 +118,12 @@ ships as a single binary with no server and no telemetry.
 - Every command and its output form a block labeled with its result and duration, such as
   `✓ 120 ms`. Failed commands stand out in red. Copy, collapse, and jump between blocks with
   `Ctrl+↑` / `Ctrl+↓`.
-- Tabs live in a sidebar grouped by repository, with split panes and a command palette
-  (`Ctrl+Shift+P`) for every action. Right-click a tab to rename it or to tint its row with one of
+- Each project in the sidebar is a box with its git graph and orchestrator, its agents and its
+  terminals; other open and saved projects stay folded below. Split panes and a command palette
+  (`Ctrl+Shift+P`) cover the rest. Right-click a tab to rename it or tint its row with one of
   seven colors.
+- The terminal grid is drawn on the GPU by default (`grid = "Automático"`), falling back to the
+  egui renderer when the GPU is unavailable.
 - Suggestions from your history appear as you type, and `→` accepts them.
 
 ### Terminal assistant (optional)
@@ -134,7 +144,10 @@ never run automatically. The assistant is disabled by default.
 - **Shells:** PowerShell, Windows PowerShell, cmd and WSL on Windows; zsh, bash, fish and
   PowerShell on macOS and Linux.
 - **A complete terminal:** 24-bit color, mouse support, full-screen apps, `Ctrl+click` on links and
-  `file:line` paths, and multi-line input with `Shift+Enter`.
+  `file:line` paths, multi-line input with `Shift+Enter`, and pasted images saved as PNGs whose
+  path is typed for you.
+- **Tabs come back** when Orion reopens, even after a crash; a tab that had an agent asks whether
+  to resume the conversation (Claude Code) or start from scratch.
 - **Automatic updates** on Windows, macOS and Linux.
 
 ## Installation
@@ -210,7 +223,7 @@ On macOS, use `Cmd` wherever the table says `Ctrl`, except for `Ctrl+C` (interru
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Alt+1` to `Alt+9` | Go to tab by position (`Cmd+1` to `Cmd+9` on macOS) |
 | `Ctrl+Shift+D` / `Ctrl+Shift+E` | Split right / down |
-| `Ctrl+Alt+Arrow` | Move focus to the neighboring pane |
+| `Ctrl+Alt+Arrow` | Move focus to the neighboring pane (`Cmd+Option+Arrow` on macOS) |
 | `Ctrl+Shift+W` | Remove the pane from the view (its tab stays open) |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom the interface in / out / back to the default size |
 | `Ctrl+↑` / `Ctrl+↓` | Previous / next command block |
@@ -241,7 +254,8 @@ size = 14.0
 ```
 
 See the **[configuration reference](docs/configuration.md)** for every option, including agent
-profiles, orchestrator executors, the terminal assistant and usage budgets.
+profiles, orchestrator executors, the terminal assistant and usage budgets. The supported CLIs and
+their executor templates are listed in [agents and executors](docs/agent-providers.md).
 
 ### Shell support
 

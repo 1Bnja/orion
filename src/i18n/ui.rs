@@ -205,12 +205,34 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ["Terminals", "Terminais", "Terminaux", "Terminals"],
     ),
     (
-        "Ramas de agentes",
+        "Grafo de git",
+        ["Git graph", "Grafo do git", "Graphe git", "Git-Graph"],
+    ),
+    (
+        "Abrir el grafo de dependencias del proyecto",
         [
-            "Agent branches",
-            "Branches de agentes",
-            "Branches d'agents",
-            "Agenten-Branches",
+            "Open the project's dependency graph",
+            "Abrir o grafo de dependências do projeto",
+            "Ouvrir le graphe de dépendances du projet",
+            "Den Abhängigkeitsgraphen des Projekts öffnen",
+        ],
+    ),
+    (
+        "Mostrar los guardados",
+        [
+            "Show saved projects",
+            "Mostrar os salvos",
+            "Afficher les enregistrés",
+            "Gespeicherte anzeigen",
+        ],
+    ),
+    (
+        "Esconder los guardados",
+        [
+            "Hide saved projects",
+            "Ocultar os salvos",
+            "Masquer les enregistrés",
+            "Gespeicherte ausblenden",
         ],
     ),
     (
@@ -495,6 +517,16 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
     ("Empezar", ["Start", "Começar", "Démarrer", "Loslegen"]),
     ("Pestañas", ["Tabs", "Abas", "Onglets", "Tabs"]),
     ("Proyectos", ["Projects", "Projetos", "Projets", "Projekte"]),
+    ("Activo", ["Active", "Ativo", "Actif", "Aktiv"]),
+    (
+        "Abrir con {agente}",
+        [
+            "Open with {agente}",
+            "Abrir com {agente}",
+            "Ouvrir avec {agente}",
+            "Mit {agente} öffnen",
+        ],
+    ),
     (
         "Paneles y vista",
         [
@@ -2229,11 +2261,20 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
     ),
     (
         "El orquestador ya tiene un plan activo; se copió el contexto al portapapeles",
-        [
-            "The orchestrator already has an active plan; context copied to clipboard",
-            "O orquestrador já tem um plano ativo; contexto copiado para a área de transferência",
-            "L'orchestrateur a déjà un plan actif ; contexte copié dans le presse-papiers",
-            "Der Orchestrator hat bereits einen aktiven Plan; Kontext in die Zwischenablage kopiert",
-        ],
-    ),
-];
+            [
+                "The orchestrator already has an active plan; context copied to clipboard",
+                "O orquestrador já tem um plano ativo; contexto copiado para a área de transferência",
+                "L'orchestrateur a déjà un plan actif ; contexte copié dans le presse-papiers",
+                "Der Orchestrator hat bereits einen aktiven Plan; Kontext in die Zwischenablage kopiert",
+            ],
+        ),
+        (
+            "{hechas}/{total} terminadas",
+            [
+                "{hechas}/{total} finished",
+                "{hechas}/{total} concluídas",
+                "{hechas}/{total} terminées",
+                "{hechas}/{total} fertig",
+            ],
+        ),
+    ];

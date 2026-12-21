@@ -19,6 +19,8 @@
 //! en pie.
 //! ponytail: los splits de la vista y las pestañas Grafo y Mapa no se guardan; vuelven como
 //! pestañas sueltas (o no vuelven, el Grafo y el Mapa se abren en un clic).
+//! ponytail: la pestaña del orquestador tampoco vuelve: su plan sí (`orchestrate.json`, en
+//! pausa) y se ve al abrirla con un clic. Si molesta, se guardaría su repo como un Grafo.
 
 use super::Orion;
 use super::chrome::medium;

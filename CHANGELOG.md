@@ -8,6 +8,39 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **Images in the orchestrator task:** paste an image into the task (`Ctrl+V`). It is saved as a
+  PNG and shown as a pill that can be removed with its X; hovering its name shows a thumbnail and
+  the path. The planner receives the absolute paths as attachments and can put them in the prompts
+  of the subtasks that need them.
+
+### Changed
+
+- **The orchestrator tab was redesigned.** The task is written in a centered box whose «+»
+  attaches an image, a project file or folder, a document or a link; the team and the planner are
+  chosen from its bar, in menus grouped by provider with each one's logo, and the last plans of the
+  project are listed below. The plan and its tracking show the subtasks and their dependencies on
+  the left and the chosen one in a panel on the right, to edit it or review it.
+- **The orchestrator is a tab of its project**, beside the Git graph, instead of a floating window.
+  Closing it keeps the plan while Orion stays open, and its row in the sidebar shows its progress
+  (`3/5 finished`, or `Finished`).
+- **A terminal opened in an agent's worktree sits indented under its agent**, next to a guide line
+  that links it to the worktree.
+- **`AGENTS.md` and its project map were brought up to date** with the current repository
+  structure, including tab restoration, the GPU grid modules and frame stats.
+- **Each project in the sidebar is a box.** Its header (arrow, folder, name, «Active» on the
+  project of the current tab, and the «+» under the mouse) folds and unfolds it. Inside, one line
+  per row: Git graph and Orchestrator always (a click opens them), then «Agents» and «Terminals».
+  Each agent shows its state on the right of its name and, below it in a small quiet line, its
+  subtask, which shimmers while the agent works. The other projects, open or saved, are listed
+  below, folded, and unfold the same way.
+- **Agent state as a colored dot** (Settings → Appearance, or `status_dots = true`): for those who
+  already know what each color means, a dot that pulses while the agent works replaces the text.
+- **«Working» is purple in every theme**: before it used the accent, which in the monochrome themes
+  (Orion, Vercel) is the color of the text and did not stand out.
+- **Antigravity CLI has its own logo** instead of the generic terminal.
+
 ## [1.4.0] - 2026-12-13
 
 ### Added

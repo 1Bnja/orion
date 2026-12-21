@@ -140,9 +140,15 @@ pub(super) fn first_line_y(rect: Rect) -> f32 {
 /// Cómo va un agente, en dos palabras y con su color; lo usan la banda y la barra lateral.
 /// «Te espera» es solo cuando te pide algo: si contestó y no necesita nada, «Terminó», igual
 /// que cuando se cierra.
+/// El color de un agente que trabaja: el morado (magenta) de la paleta del tema. No el acento,
+/// que en los temas monocromos es el color del texto y no se distinguiría de un nombre.
+pub(super) fn working_color() -> Color32 {
+    theme().ansi[5]
+}
+
 pub(super) fn status_label(status: AgentStatus, activity: Option<Activity>) -> (String, Color32) {
     match (status, activity) {
-        (_, Some(Activity::Working)) => (t("Trabajando").into(), theme().accent()),
+        (_, Some(Activity::Working)) => (t("Trabajando").into(), working_color()),
         (_, Some(Activity::Asking)) => (t("Te espera").into(), theme().ansi[3]),
         (_, Some(Activity::Answered)) => (t("Terminó").into(), theme().ansi[2]),
         (AgentStatus::Done(Some(code)), None) if code != 0 => (
