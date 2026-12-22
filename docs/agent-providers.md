@@ -63,7 +63,7 @@ the planner picker after restarting Orion. The window shows only planners whose 
 
 | Planner group | Id / choices | Command and behavior | Schema |
 | --- | --- | --- | --- |
-| Claude Code | `claude-opus-5-5` (Opus 5.5), `claude-sonnet-5-5` (Sonnet 5.5), `claude-haiku-5-5` (Haiku 5.5), `claude-fable-5-2` (Fable 5.2) | `claude -p --model <id> --output-format json --json-schema <schema> --tools Read,Glob,Grep --strict-mcp-config --disable-slash-commands --no-session-persistence`; prompt on stdin; plan read from `structured_output` | Enforced by `--json-schema` |
+| Claude Code | `claude-opus`, `claude-sonnet`, `claude-haiku`, `claude-fable` (latest of each family) | `claude -p --model <alias> --output-format json --json-schema <schema> --tools Read,Glob,Grep --strict-mcp-config --disable-slash-commands --no-session-persistence`; prompt on stdin; plan read from `structured_output` | Enforced by `--json-schema` |
 | Codex | `codex` (configured model) and one `codex-<slug>` per visible model in the cache | `codex exec --sandbox read-only -` (generic) or `codex exec -m <model> --sandbox read-only -`; prompt on stdin; plan parsed from text | In the instructions |
 | OpenCode | `opencode` (configured model) and one `opencode-<slug>` per favorite model | `opencode run --agent plan` (generic) or `opencode run -m <model> --agent plan`; prompt on stdin; `plan` agent is read-only; plan parsed from text | In the instructions |
 | Gemini CLI | `gemini` | `gemini --approval-mode plan -p Responde`; prompt on stdin; uses the account/model configured in Gemini | In the instructions |
@@ -77,14 +77,25 @@ from text. All of them use the account configured in their own CLI.
 ## Executors
 
 The base catalog is always the three Claude executors from `orchestrator::catalog::CLAUDE`, with
-commands `claude --model <id> {prompt}`:
+commands `claude --model <alias> {prompt}`, where the alias is the family (`opus`, `sonnet`, `haiku`):
 
-- `claude-opus-5-5` — design, architecture and difficult problems
-- `claude-sonnet-5-5` — functions, fixes and tests
-- `claude-haiku-5-5` — simple changes: renaming, formatting and documentation
+- `claude-opus` — design, architecture and difficult problems
+- `claude-sonnet` — functions, fixes and tests
+- `claude-haiku` — simple changes: renaming, formatting and documentation
 
-(Claude Code's *planner* list also offers `claude-fable-5-2`, but it is not one of the three
+(Claude Code's *planner* list also offers `claude-fable`, but it is not one of the three
 built-in executors.)
+
+Claude Code resolves each alias to the latest model of its family, so a new model is used without
+updating Orion. The version shown ("Opus 5.6") comes from the newest `*-cc.json` in
+`~/.claude/cache/model-catalog/` (or under `$CLAUDE_CONFIG_DIR`), an internal file of Claude Code:
+without it Orion shows just "Opus", and what runs does not change. To pin an older version, add an
+`[[executor]]` with `command = "claude --model claude-opus-5-5 {prompt}"`.
+
+The versioned ids used up to Orion 1.4 (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`,
+`claude-fable-5-2`) are converted when the settings and the saved planner and team are read, unless
+one of your `[[executor]]` or `[[agent]]` executors has that id. Subtasks of a plan that was already
+launched keep the model they were planned with.
 
 When `auto_executors = true` (the default, also when reading an older config), the catalog adds the
 providers that have an `executor` template, with id `agents::slug(name)`:

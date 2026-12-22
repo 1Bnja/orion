@@ -94,21 +94,23 @@ pub(crate) fn merge<'a>(tallies: impl IntoIterator<Item = &'a Tally>) -> Tally {
 
 // --- Precios y texto ---
 
-/// USD por millón de tokens de los modelos de Claude (API de Anthropic, noviembre de 2026):
+/// USD por millón de tokens de los modelos de Claude (API de Anthropic, diciembre de 2026):
 /// (modelo, entrada, salida, lectura de caché). Escribir en caché cuesta 1,25× la entrada
 /// (5 minutos) o 2× (1 hora). De los demás no hay precio: se agregan con [[price]].
 /// ponytail: Haiku 5.5 cobra más sobre 100 mil tokens de prompt; acá va el tramo barato.
-const DEFAULTS: [(&str, f64, f64, f64); 15] = [
+const DEFAULTS: [(&str, f64, f64, f64); 17] = [
     ("claude-fable-5-2", 8.0, 40.0, 0.2),
     ("claude-mythos-5-2", 8.0, 40.0, 0.2),
     ("claude-fable-5-1", 10.0, 50.0, 1.0),
     ("claude-mythos-5-1", 10.0, 50.0, 1.0),
     ("claude-fable-5", 10.0, 50.0, 1.0),
+    ("claude-opus-5-6", 4.0, 20.0, 0.2),
     ("claude-opus-5-5", 4.0, 20.0, 0.2),
     ("claude-opus-5", 5.0, 25.0, 0.5),
     ("claude-opus-4-8", 5.0, 25.0, 0.5),
     ("claude-opus-4-7", 5.0, 25.0, 0.5),
     ("claude-opus-4-6", 5.0, 25.0, 0.5),
+    ("claude-sonnet-5-6", 2.0, 10.0, 0.1),
     ("claude-sonnet-5-5", 2.0, 10.0, 0.1),
     ("claude-sonnet-5", 2.0, 10.0, 0.2),
     ("claude-sonnet-4-6", 3.0, 15.0, 0.3),
@@ -1077,6 +1079,8 @@ mod tests {
         }];
         assert_eq!(summary(&mine, &custom), "5,0 M tokens · US$ 5,00");
         assert!(price("claude-haiku-4-5-20251001", &[]).is_some());
+        assert!(price("claude-opus-5-6", &[]).is_some());
+        assert!(price("claude-sonnet-5-6", &[]).is_some());
         // Un modelo desconocido no toma el precio de uno parecido.
         assert!(price("claude-opus-5-9", &[]).is_none());
         assert_eq!(summary(&Tally::new(), &[]), "sin datos");

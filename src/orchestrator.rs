@@ -836,7 +836,7 @@ mod tests {
         assert_eq!(unique.len(), all.len());
         // Sin caché de Codex queda la lista de siempre, con Opus primero.
         let plain = build_planners(&[], &[]);
-        assert_eq!(plain[0].id, "claude-opus-5-5");
+        assert_eq!(plain[0].id, "claude-opus");
         assert_eq!(plain.iter().filter(|p| p.binary == "codex").count(), 1);
     }
 
@@ -853,7 +853,7 @@ mod tests {
         let all = ids(&Settings::default(), &models);
         // Claude: sus modelos, sin un «Claude Code» con el modelo por defecto.
         assert!(!all.iter().any(|id| id == "claude-code"));
-        assert!(CLAUDE.iter().all(|(id, _)| all.iter().any(|a| a == id)));
+        assert!(CLAUDE.iter().all(|(id, ..)| all.iter().any(|a| a == id)));
         // Codex: un ejecutor por modelo, y ya no el genérico.
         assert!(all.iter().any(|id| id == "codex-gpt-a"));
         assert!(all.iter().any(|id| id == "codex-gpt-b"));
@@ -926,10 +926,7 @@ mod tests {
             args("codex-gpt-a"),
             ["exec", "-m", "gpt-a", "--sandbox", "read-only", "-"]
         );
-        assert_eq!(
-            args("claude-haiku-5-5")[..3],
-            ["-p", "--model", "claude-haiku-5-5"]
-        );
+        assert_eq!(args("claude-haiku")[..3], ["-p", "--model", "haiku"]);
         assert_eq!(
             args("gemini"),
             ["--approval-mode", "plan", "-p", "Responde"]
@@ -1134,7 +1131,7 @@ executor = "mi-agente --interactive {prompt}"
         let items: Vec<String> = after
             .iter()
             .map(|a| {
-                format!(r#"{{"title":"T","prompt":"p","executor":"claude-haiku-5-5","after":{a}}}"#)
+                format!(r#"{{"title":"T","prompt":"p","executor":"claude-haiku","after":{a}}}"#)
             })
             .collect();
         format!(
@@ -1156,7 +1153,7 @@ executor = "mi-agente --interactive {prompt}"
         // Sin `after`, independiente.
         let out = format!(
             r#"{{"structured_output":{{"subtasks":[{}]}}}}"#,
-            subtask("claude-haiku-5-5")
+            subtask("claude-haiku")
         );
         assert!(
             parse_plan(&out, &legacy_catalog(&[]), "Claude Code").unwrap()[0]
@@ -1396,7 +1393,7 @@ executor = "mi-agente --interactive {prompt}"
     fn the_plan_comes_in_structured_output() {
         let out = format!(
             r#"{{"type":"result","is_error":false,"result":"…","structured_output":{{"subtasks":[{}]}}}}"#,
-            subtask("claude-haiku-5-5")
+            subtask("claude-haiku")
         );
         let plan = parse_plan(&out, &legacy_catalog(&[]), "Claude Code").unwrap();
         assert_eq!(plan.len(), 1);
@@ -1429,12 +1426,12 @@ executor = "mi-agente --interactive {prompt}"
                 .contains("Not logged in")
         );
         assert!(parse_plan("no es json", &legacy_catalog(&[]), "Claude Code").is_err());
-        let text = "Listo:\n```json\n{\"subtasks\":[{\"title\":\"T\",\"prompt\":\"p\",\"executor\":\"claude-haiku-5-5\"}]}\n```";
+        let text = "Listo:\n```json\n{\"subtasks\":[{\"title\":\"T\",\"prompt\":\"p\",\"executor\":\"claude-haiku\"}]}\n```";
         assert_eq!(
             parse_text_plan(text, &legacy_catalog(&[]), "Gemini").unwrap()[0].title,
             "T"
         );
-        let agy = r#"{"status":"SUCCESS","response":"","structured_output":{"subtasks":[{"title":"T","prompt":"p","executor":"claude-haiku-5-5"}]}}"#;
+        let agy = r#"{"status":"SUCCESS","response":"","structured_output":{"subtasks":[{"title":"T","prompt":"p","executor":"claude-haiku"}]}}"#;
         assert_eq!(
             parse_plan(agy, &legacy_catalog(&[]), "Antigravity").unwrap()[0].title,
             "T"
@@ -1469,13 +1466,10 @@ executor = "mi-agente --interactive {prompt}"
     fn the_catalog_has_claude_and_the_configured_ones() {
         let ids = |c: &[Executor]| c.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
         let base = legacy_catalog(&[]);
-        assert_eq!(
-            ids(&base),
-            ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
-        );
-        assert_eq!(base[1].command, "claude --model claude-sonnet-5-5 {prompt}");
+        assert_eq!(ids(&base), ["claude-opus", "claude-sonnet", "claude-haiku"]);
+        assert_eq!(base[1].command, "claude --model sonnet {prompt}");
         // Uno nuevo se agrega; uno con el id de uno de Claude lo reemplaza.
-        let own = executor("claude-haiku-5-5", "otro", "mi-haiku {prompt}");
+        let own = executor("claude-haiku", "otro", "mi-haiku {prompt}");
         let plus = legacy_catalog(&[executor("opencode", "barato", "opencode"), own.clone()]);
         assert_eq!(plus.len(), 4);
         assert_eq!(plus[2], own);
@@ -1789,17 +1783,12 @@ executor = "mi-agente --interactive {prompt}"
     #[test]
     fn the_prompt_goes_in_one_quoted_line() {
         let prompt = "Arregla \"el\" test\nde l'app";
-        let command = agent_command(
-            &SHELLS[0],
-            "claude-sonnet-5-5",
-            &legacy_catalog(&[]),
-            prompt,
-        );
+        let command = agent_command(&SHELLS[0], "claude-sonnet", &legacy_catalog(&[]), prompt);
         // PowerShell (Windows) y zsh (Mac) usan comillas simples, cada una con su escape.
         let expected = if cfg!(windows) {
-            "claude --model claude-sonnet-5-5 'Arregla ''el'' test de l''app'"
+            "claude --model sonnet 'Arregla ''el'' test de l''app'"
         } else {
-            r"claude --model claude-sonnet-5-5 'Arregla '\''el'\'' test de l'\''app'"
+            r"claude --model sonnet 'Arregla '\''el'\'' test de l'\''app'"
         };
         assert_eq!(command, expected);
     }
