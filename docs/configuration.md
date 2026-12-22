@@ -81,8 +81,8 @@ grid = "Automático"     # what draws the terminal grid: Automático (auto), GPU
 auto_executors = true   # orchestrator: offer installed known CLIs as executors
 disabled_executors = [] # orchestrator: ids of detected executors to leave out
 favorite_models = []    # orchestrator: OpenCode executor ids to offer; empty = generic opencode
-simple_executor = "claude-haiku-5-5"  # preselected executor for simple subtasks; empty = planner chooses
-complex_executor = "claude-opus-5-5"  # preselected executor for complex subtasks; empty = planner chooses
+simple_executor = "claude-haiku"  # preselected executor for simple subtasks; empty = planner chooses
+complex_executor = "claude-opus"  # preselected executor for complex subtasks; empty = planner chooses
 
 [font]
 family = "Cascadia Mono"  # an installed font, or the path to a .ttf / .otf file; platform default: Cascadia Mono on Windows, SF Mono or Menlo on macOS, first common monospace on Linux
@@ -205,7 +205,7 @@ latest line of activity.
 
 Planning requires at least one supported CLI installed and signed in: Claude Code, Gemini CLI,
 Codex, Qwen Code, Antigravity CLI or OpenCode. Claude Code offers four planner models
-(`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2`), Codex offers the
+(the latest Opus, Sonnet, Haiku and Fable), Codex offers the
 configured model and one per model in its cache, and OpenCode offers its configured model plus one
 per favorite model. See [`agent-providers.md`](agent-providers.md) for the exact commands and
 detection rules.
@@ -248,13 +248,14 @@ Two optional files at the repository root add commands to the subtask flow:
   chosen as planners. With an empty list, or if `opencode models` fails or lists nothing, the
   generic executor remains. Settings → Agents writes it.
 - `simple_executor` and `complex_executor` are the executors the orchestrator preselects for simple
-  and complex subtasks (defaults: `claude-haiku-5-5` and `claude-opus-5-5`). An empty value lets the
+  and complex subtasks (defaults: `claude-haiku` and `claude-opus`). An empty value lets the
   planner choose.
 
 ### Executors: `[[executor]]`
 
-The three Claude models (`claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`) are always
-available as executors. Add other agents like this:
+The three Claude models (`claude-opus`, `claude-sonnet` and `claude-haiku`) are always available as
+executors, each in its latest version. To pin an older one, add an executor whose command is
+`claude --model claude-opus-5-5 {prompt}`. Add other agents like this:
 
 ```toml
 # OpenCode with DeepSeek (list your models with `opencode models`)

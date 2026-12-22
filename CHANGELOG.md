@@ -17,6 +17,10 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ### Changed
 
+- **New Claude models are used without updating Orion.** The orchestrator asks Claude Code for the
+  latest Opus, Sonnet, Haiku and Fable instead of a fixed version, and shows which version that is.
+  Saved choices are converted; to pin an older version, add an `[[executor]]`. The usage panel also
+  knows the prices of Opus 5.6 and Sonnet 5.6.
 - **The orchestrator tab was redesigned.** The task is written in a centered box whose «+»
   attaches an image, a project file or folder, a document or a link; the team and the planner are
   chosen from its bar, in menus grouped by provider with each one's logo, and the last plans of the

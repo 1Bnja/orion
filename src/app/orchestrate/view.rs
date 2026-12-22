@@ -115,7 +115,8 @@ const EXAMPLES: [(&str, &str); 4] = [
     ),
 ];
 
-/// "claude-opus-5-5" → "Opus 5.5"; un agente del catálogo, su nombre ("claude-code" → "Claude
+/// "claude-opus" → "Opus 5.6", la versión de hoy (o "Opus" si no se sabe); "claude-opus-5-5" →
+/// "Opus 5.5"; un agente del catálogo, su nombre ("claude-code" → "Claude
 /// Code", que si no quedaba en "Code"); los demás, su id.
 pub(in crate::app) fn display_name(id: &str) -> String {
     let mut agents = crate::agents::PROVIDERS.iter();
@@ -133,6 +134,9 @@ pub(in crate::app) fn display_name(id: &str) -> String {
             .find(|m| crate::cli_models::opencode_executor_id(m) == id)
     {
         return model.name;
+    }
+    if let Some(name) = crate::cli_models::claude_version_name(id) {
+        return name;
     }
     let Some(rest) = id.strip_prefix("claude-") else {
         return id.to_string();
@@ -2796,6 +2800,7 @@ mod tests {
 
     #[test]
     fn model_names_read_like_names() {
+        assert_eq!(display_name("claude-opus"), "Opus");
         assert_eq!(display_name("claude-opus-5-5"), "Opus 5.5");
         assert_eq!(display_name("claude-fable-5-2"), "Fable 5.2");
         assert_eq!(display_name("deepseek-pro"), "deepseek-pro");

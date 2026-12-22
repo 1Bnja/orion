@@ -469,6 +469,26 @@ struct Prefs {
     history: Vec<Past>,
 }
 
+impl Prefs {
+    /// Pasa los modelos de Claude guardados con versión a los de ahora, por familia. El plan no se
+    /// toca: sus subtareas siguen con el modelo con que se planearon (ver `agent_command`).
+    fn update_ids(&mut self, settings: &crate::config::Settings) {
+        if let Some(new) = self
+            .planner
+            .as_deref()
+            .and_then(crate::config::unversioned_claude)
+        {
+            self.planner = Some(new.into());
+        }
+        self.excluded = (self.excluded.drain())
+            .map(|mut id| {
+                settings.update_executor_id(&mut id);
+                id
+            })
+            .collect();
+    }
+}
+
 /// Lo que se guarda de cada proyecto en orchestrate.json (una lista), al lado de config.toml.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Stored {
@@ -652,7 +672,7 @@ impl Orchestrators {
 
     /// Las preferencias de cada repo y los planes que quedaron sin terminar la última vez, cada
     /// uno en pausa.
-    pub(super) fn restore() -> Self {
+    pub(super) fn restore(settings: &crate::config::Settings) -> Self {
         let Some(path) = stored_path() else {
             return Self::default();
         };
@@ -660,7 +680,8 @@ impl Orchestrators {
             return Self::default();
         };
         match split_stored(&text) {
-            Some((stored, unread)) => {
+            Some((mut stored, unread)) => {
+                (stored.iter_mut()).for_each(|s| s.prefs.update_ids(settings));
                 let mut all = Self::from_stored(stored);
                 if !unread.is_empty() {
                     all.unread_note = Some(tf(
@@ -2639,6 +2660,22 @@ mod tests {
         assert_eq!(unread, vec![newer]);
         // Lo que ni es JSON (se cortó al escribirse) no se confunde con una lista vacía.
         assert!(split_stored("[{\"dir\": \"a\", \"pla").is_none());
+    }
+
+    #[test]
+    fn saved_claude_models_move_to_their_family() {
+        let mut prefs = Prefs {
+            planner: Some("claude-fable-5-2".into()),
+            excluded: HashSet::from(["claude-haiku-5-5".into(), "codex".into()]),
+            history: Vec::new(),
+        };
+        prefs.update_ids(&crate::config::Settings::default());
+        assert_eq!(prefs.planner.as_deref(), Some("claude-fable"));
+        let off = HashSet::from(["claude-haiku".to_string(), "codex".to_string()]);
+        assert_eq!(prefs.excluded, off);
+        // El planificador convertido existe: no cae al primero de la lista.
+        let all = crate::orchestrator::all_planners();
+        assert!(all.iter().any(|p| Some(&p.id) == prefs.planner.as_ref()));
     }
 
     #[test]
