@@ -498,6 +498,8 @@ pub(crate) struct Orion {
     toast: Option<(String, Instant)>,
     /// La limpieza de worktrees en curso: avisa su resumen al terminar.
     cleaning: Option<Receiver<String>>,
+    /// Actualización manual del caché del grafo de archivos en curso: avisa su resumen al terminar.
+    graph_cache_job: Option<Receiver<String>>,
     /// Avisos de los hilos que terminan de cerrar pestañas (ver `close_tab`). Un solo canal para
     /// todos: varios cierres seguidos no se pisan.
     closing: (mpsc::Sender<String>, Receiver<String>),
@@ -655,6 +657,10 @@ enum Action {
     Graph(usize),
     /// Abrir (o enfocar, si ya está) la pestaña Mapa de archivos de esa pestaña.
     FileGraph(usize),
+    /// Reanalizar el grafo de dependencias de la carpeta/repo de esa pestaña y guardar el caché.
+    RefreshGraphCache(usize),
+    /// Eliminar los cachés de grafos de carpetas que ya no existen.
+    PruneGraphCaches,
     /// Lo mismo, del repo entero (su espacio en la barra lateral): `FileGraph` de una pestaña
     /// de agente abriría el de su worktree.
     RepoFileGraph(PathBuf),
@@ -903,6 +909,7 @@ impl Orion {
             sidebar_hidden: false,
             toast: None,
             cleaning: None,
+            graph_cache_job: None,
             closing: mpsc::channel(),
             output_turn: 0,
             worktree_jobs: Vec::new(),
@@ -1545,22 +1552,26 @@ impl Orion {
         };
     }
 
+    /// Resuelve la carpeta objetivo de una pestaña para el mapa de archivos y su caché.
+    fn tab_folder(&self, i: usize) -> Option<PathBuf> {
+        let tab = self.tabs.get(i)?;
+        tab.worktree
+            .clone()
+            .or_else(|| tab.repo.clone())
+            .or_else(|| tab.focused().and_then(|s| s.cwd.clone()))
+            .or_else(|| match &tab.content {
+                Content::FileGraph(fg) => Some(fg.root().to_path_buf()),
+                _ => None,
+            })
+    }
+
     /// Abre (o enfoca, si ya está) la pestaña con el mapa de archivos de la pestaña `i`.
     fn open_file_graph(&mut self, i: usize) {
         let Some(tab) = self.tabs.get(i) else {
             return;
         };
         let repo = tab.repo.clone();
-        let target = tab
-            .worktree
-            .clone()
-            .or_else(|| repo.clone())
-            .or_else(|| tab.focused().and_then(|s| s.cwd.clone()))
-            .or_else(|| match &tab.content {
-                Content::FileGraph(fg) => Some(fg.root().to_path_buf()),
-                _ => None,
-            });
-        let Some(target) = target else {
+        let Some(target) = self.tab_folder(i) else {
             self.show_toast(t("No sé en qué carpeta estás"));
             return;
         };
@@ -1581,6 +1592,55 @@ impl Orion {
                 self.tabs.len() - 1
             }
         };
+    }
+
+    /// Actualiza desde cero el caché de dependencias de la carpeta/repo de la pestaña `i`.
+    fn refresh_graph_cache(&mut self, ctx: &egui::Context, i: usize) {
+        if self.graph_cache_job.is_some() {
+            return;
+        }
+        let Some(target) = self.tab_folder(i) else {
+            self.show_toast(t("No sé en qué carpeta estás"));
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let msg = match crate::file_graph::load_fresh(&target) {
+                Ok(loaded) => tf(
+                    "Caché actualizado: {n} archivos · {m} vínculos",
+                    &[
+                        ("n", &loaded.graph.nodes.len().to_string()),
+                        ("m", &loaded.graph.edges.len().to_string()),
+                    ],
+                ),
+                Err(e) => tf(
+                    "No pude actualizar el caché de dependencias: {error}",
+                    &[("error", &e)],
+                ),
+            };
+            let _ = tx.send(msg);
+            ctx.request_repaint();
+        });
+        self.graph_cache_job = Some(rx);
+        self.show_toast(t("Actualizando caché de dependencias…"));
+    }
+
+    /// Elimina del caché centralizado los grafos de carpetas que ya no existen en disco.
+    fn prune_graph_caches(&mut self) {
+        let msg = match crate::file_graph::prune_missing() {
+            Ok(0) => t("No había cachés de grafos obsoletos").to_string(),
+            Ok(1) => t("Se eliminó 1 caché de grafo obsoleto").to_string(),
+            Ok(n) => tf(
+                "Se eliminaron {n} cachés de grafos obsoletos",
+                &[("n", &n.to_string())],
+            ),
+            Err(e) => tf(
+                "No pude limpiar los cachés de grafos: {error}",
+                &[("error", &e)],
+            ),
+        };
+        self.show_toast(msg);
     }
 
     /// Abre "Ver cambios" para la pestaña `i` (que tiene worktree).
@@ -1905,6 +1965,7 @@ impl Orion {
                     | Action::InstallUpdate(_)
                     | Action::RestartForUpdate
                     | Action::CleanWorktrees
+                    | Action::PruneGraphCaches
             )
         {
             return;
@@ -1936,6 +1997,8 @@ impl Orion {
             Action::Review(i) => self.open_review(i),
             Action::Graph(i) => self.open_graph(i),
             Action::FileGraph(i) => self.open_file_graph(i),
+            Action::RefreshGraphCache(i) => self.refresh_graph_cache(ctx, i),
+            Action::PruneGraphCaches => self.prune_graph_caches(),
             Action::RepoFileGraph(repo) => self.open_file_graph_at(repo.clone(), Some(repo)),
             Action::UpdateMap(i) => self.update_map(i),
             Action::Merge(i) => self.merge_tab(i),
@@ -2850,6 +2913,16 @@ impl eframe::App for Orion {
                 Err(TryRecvError::Disconnected) => self.cleaning = None,
             }
         }
+        if let Some(rx) = &self.graph_cache_job {
+            match rx.try_recv() {
+                Ok(text) => {
+                    self.graph_cache_job = None;
+                    self.show_toast(text);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.graph_cache_job = None,
+            }
+        }
         // Una terminal suelta que hizo cd a un repo pasa a agruparse bajo él (y al revés).
         // git responde desde un hilo: arrancarlo en el de la ventana se nota en cada `cd`.
         // Una pestaña que espera su worktree ya es de un agente aunque todavía no lo diga: su
@@ -2895,6 +2968,8 @@ impl eframe::App for Orion {
         // Pestañas Grafo y Mapa de archivos: recoger lo que terminó, recargar la que vuelve a estar activa y vigilar el repo.
         let mut terminals = Vec::new();
         let mut open_plan = None;
+        let mut fg_toasts = Vec::new();
+        let mut fg_orchestrate: Option<(Option<PathBuf>, PathBuf, String)> = None;
         let plans = self.plan_branches();
         let in_use = self.worktrees_in_use();
         for (i, tab) in self.tabs.iter_mut().enumerate() {
@@ -2910,6 +2985,12 @@ impl eframe::App for Orion {
                 }
                 Content::FileGraph(fg) => {
                     fg.poll(ctx, i == self.active);
+                    if let Some(msg) = fg.take_toast() {
+                        fg_toasts.push(msg);
+                    }
+                    if let Some(context) = fg.take_orchestrate() {
+                        fg_orchestrate = Some((tab.repo.clone(), fg.root().to_path_buf(), context));
+                    }
                 }
                 Content::Terminal(_) | Content::Orchestrate(_) => {}
             }
@@ -2920,6 +3001,12 @@ impl eframe::App for Orion {
         }
         if let Some(branch) = open_plan {
             self.open_plan_of(&branch);
+        }
+        for msg in fg_toasts {
+            self.show_toast(msg);
+        }
+        if let Some((repo, root, context)) = fg_orchestrate {
+            self.open_orchestrate_with_context(ctx, repo, root, context);
         }
         self.watch_config(ctx);
         self.collect_alerts(ctx);

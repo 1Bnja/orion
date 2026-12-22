@@ -15,6 +15,7 @@ mod app;
 mod assistant;
 mod backdrop;
 mod blocks;
+mod cli;
 mod cli_models;
 mod colors;
 mod config;
@@ -41,6 +42,10 @@ mod usage;
 mod worktree;
 
 fn main() -> Result<(), pty::Error> {
+    if std::env::args_os().nth(1).is_some() {
+        std::process::exit(cli::run_from_env());
+    }
+
     // Tamaño inicial; se corrige en el primer frame, cuando ya sabemos cuánto mide la ventana.
     let grid = (80, 24);
 

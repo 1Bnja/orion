@@ -675,6 +675,15 @@ impl Orion {
                 Action::FileGraph(a),
             ));
         }
+        if has_folder {
+            list.push(Command::run(
+                Projects,
+                Icon::Refresh,
+                t("Actualizar caché de dependencias"),
+                t("Reanaliza los archivos de la carpeta y guarda el grafo en caché"),
+                Action::RefreshGraphCache(a),
+            ));
+        }
         // Proyectos guardados que no están abiertos.
         for (i, saved) in self.saved.iter().enumerate() {
             if !self.repo_busy(&saved.dir) {
@@ -696,6 +705,13 @@ impl Orion {
             t("Limpiar worktrees de Orion"),
             t("Borra los que ninguna pestaña usa y no tienen cambios"),
             Action::CleanWorktrees,
+        ));
+        list.push(Command::run(
+            Projects,
+            Icon::Trash,
+            t("Limpiar cachés de grafos"),
+            t("Borra los cachés de carpetas que ya no existen"),
+            Action::PruneGraphCaches,
         ));
 
         list.extend([

@@ -7,6 +7,17 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+mod cache;
+mod layout;
+mod query;
+
+#[allow(unused_imports)]
+pub(crate) use cache::*;
+#[allow(unused_imports)]
+pub(crate) use layout::*;
+#[allow(unused_imports)]
+pub(crate) use query::*;
+
 /// Tope de archivos a incluir en el grafo; si el proyecto tiene más, el sobrante queda en
 /// `FileGraph::truncated`.
 pub(crate) const MAX_FILES: usize = 1200;
@@ -130,7 +141,7 @@ pub(crate) fn build_from_sources(root: PathBuf, sources: &[(&str, &str)]) -> Fil
 
 /// Descubre archivos válidos dentro de `root`: usa `git ls-files` si estamos en un repo Git, o
 /// recorre el árbol con `std::fs::read_dir` omitiendo carpetas de artefactos/dependencias.
-fn collect_files(root: &Path) -> Result<(Vec<String>, usize), String> {
+pub(super) fn collect_files(root: &Path) -> Result<(Vec<String>, usize), String> {
     let mut files = match git_ls_files(root) {
         Some(list) => list,
         None => walk_dir(root)?,
@@ -262,7 +273,7 @@ fn build_graph(root: PathBuf, items: Vec<(String, Option<String>)>, truncated: u
     }
 }
 
-fn make_node(path: &str) -> FileNode {
+pub(super) fn make_node(path: &str) -> FileNode {
     let (folder, name) = match path.rsplit_once('/') {
         Some((f, n)) => (f.to_string(), n.to_string()),
         None => (String::new(), path.to_string()),
@@ -279,7 +290,7 @@ fn make_node(path: &str) -> FileNode {
 }
 
 /// Índice rápido para resolver rutas y nombres/stems únicos (estilo Obsidian).
-struct FileIndex {
+pub(super) struct FileIndex {
     by_path: HashMap<String, usize>,
     /// Nombre de archivo en minúsculas -> `Some(idx)` si es único, `None` si hay colisión.
     by_name: HashMap<String, Option<usize>>,
@@ -338,7 +349,7 @@ fn insert_unique(map: &mut HashMap<String, Option<usize>>, key: String, idx: usi
         .or_insert(Some(idx));
 }
 
-fn normalize_raw_path(raw: &str) -> String {
+pub(super) fn normalize_raw_path(raw: &str) -> String {
     let replaced = raw.replace('\\', "/");
     let mut parts = Vec::new();
     for seg in replaced.split('/') {
@@ -391,12 +402,12 @@ fn has_supported_ext(path: &str) -> bool {
     ext_lower(name).is_some_and(|e| EXTENSIONS.contains(&e.as_str()))
 }
 
-fn file_stem(name: &str) -> &str {
+pub(super) fn file_stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(s, _)| s)
 }
 
 /// Despacha la extracción de vínculos según la extensión del archivo.
-fn extract_links(
+pub(super) fn extract_links(
     _from: usize,
     node: &FileNode,
     content: &str,
