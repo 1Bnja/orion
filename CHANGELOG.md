@@ -8,6 +8,9 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+**If you are on 1.4.0 or older, download this version by hand once** from
+[orioncat.app](https://orioncat.app): Orion can no longer update itself from GitHub.
+
 ### Added
 
 - **Images in the orchestrator task:** paste an image into the task (`Ctrl+V`). It is saved as a
@@ -17,6 +20,7 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ### Changed
 
+- **Downloads and updates come from `downloads.orioncat.app`** instead of GitHub Releases.
 - **New Claude models are used without updating Orion.** The orchestrator asks Claude Code for the
   latest Opus, Sonnet, Haiku and Fable instead of a fixed version, and shows which version that is.
   Saved choices are converted; to pin an older version, add an `[[executor]]`. The usage panel also
