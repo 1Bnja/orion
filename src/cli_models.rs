@@ -188,7 +188,7 @@ pub(crate) fn codex_executor(model: &CliModel) -> Executor {
 /// error), vacío, y el fallo también se cachea.
 /// `opencode models` tarda cerca de 2 s y la ventana lo pregunta en cada frame: como `locate`,
 /// solo la primera vez espera; después contesta con lo último y, pasados 30 s, renueva en un hilo.
-/// ponytail: esa primera vez frena la ventana; precargarla al abrir Orion si molesta.
+/// Esa primera vez la hace `orchestrator::preload` al abrir Orion.
 pub(crate) fn opencode_models() -> Vec<CliModel> {
     static CACHE: Mutex<Option<(Instant, Vec<CliModel>)>> = Mutex::new(None);
     let lock = || CACHE.lock().unwrap_or_else(|e| e.into_inner());

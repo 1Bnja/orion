@@ -606,7 +606,7 @@ pub(crate) fn map_files(subtasks: &mut [Subtask], root: &Path, graph: Option<&Fi
 }
 
 /// Todo lo que espera cada subtarea, directa o transitivamente.
-fn waits(plan: &[Subtask]) -> Vec<Vec<usize>> {
+pub(crate) fn waits(plan: &[Subtask]) -> Vec<Vec<usize>> {
     // `after` solo apunta hacia atrás: una pasada alcanza.
     let mut waits: Vec<Vec<usize>> = Vec::with_capacity(plan.len());
     for s in plan {
@@ -652,32 +652,43 @@ pub(crate) fn forbid_parallel(plan: &mut [Subtask]) {
     }
 }
 
-/// Los pares de subtareas que correrían en paralelo (ninguna espera a la otra, ni a través de
-/// terceras) y pueden chocar: `(a, b, por qué)`, con `a < b`.
+/// Lo que pueden pisar subtareas que correrían en paralelo (ninguna espera a la otra, ni a través
+/// de terceras): cada archivo que tocan dos o más, con cuáles lo tocan, y, si un par no comparte
+/// archivos, el primer import entre lo de una y lo de la otra («a.md → b.md»). Encadenarlas lo
+/// resuelve.
 /// ponytail: recorre todas las aristas por cada par en cada frame; con 6 subtareas alcanza.
-pub(crate) fn clashes(plan: &[Subtask], graph: Option<&FileGraph>) -> Vec<(usize, usize, String)> {
+pub(crate) fn clashes(plan: &[Subtask], graph: Option<&FileGraph>) -> Vec<(String, Vec<usize>)> {
     let waits = waits(plan);
-    let mut found = Vec::new();
+    let mut found: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut add =
+        |label: String, a: usize, b: usize| match found.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, who)) => who.extend([a, b]),
+            None => found.push((label, vec![a, b])),
+        };
     for (b, second) in plan.iter().enumerate() {
         for (a, first) in plan.iter().enumerate().take(b) {
             if waits[b].contains(&a) {
                 continue;
             }
             let (x, y) = (&first.files, &second.files);
-            let shared = x.iter().find(|f| y.contains(f));
-            let why = shared.map(|f| format!("tocan {f}")).or_else(|| {
-                let g = graph?;
+            let shared: Vec<&String> = x.iter().filter(|f| y.contains(f)).collect();
+            shared.iter().for_each(|f| add((*f).clone(), a, b));
+            let crossed = graph.filter(|_| shared.is_empty()).and_then(|g| {
                 g.edges.iter().find_map(|e| {
                     let (from, to) = (&g.nodes[e.from].path, &g.nodes[e.to].path);
                     let crossed = (x.contains(from) && y.contains(to))
                         || (y.contains(from) && x.contains(to));
-                    crossed.then(|| format!("pueden chocar: {from} usa {to}"))
+                    crossed.then(|| format!("{from} → {to}"))
                 })
             });
-            if let Some(why) = why {
-                found.push((a, b, why));
+            if let Some(label) = crossed {
+                add(label, a, b);
             }
         }
+    }
+    for (_, who) in &mut found {
+        who.sort_unstable();
+        who.dedup();
     }
     found
 }
@@ -1798,14 +1809,28 @@ executor = "mi-agente --interactive {prompt}"
         assert_eq!(
             clashes(&plan, Some(&graph)),
             [
-                (0, 2, "pueden chocar: a.md usa b.md".to_string()),
-                (1, 2, "tocan c.md".to_string()),
+                ("a.md → b.md".to_string(), vec![0, 2]),
+                ("c.md".to_string(), vec![1, 2]),
             ]
         );
         // Encadenar los resuelve, también cuando la espera es a través de otra.
         toggle_dependency(&mut plan, 0, 1).unwrap();
         toggle_dependency(&mut plan, 1, 2).unwrap();
         assert!(clashes(&plan, Some(&graph)).is_empty());
+    }
+
+    #[test]
+    fn a_file_touched_by_several_parallel_subtasks_is_one_row() {
+        let plan = vec![
+            with_files(&["cli.py"], &[]),
+            with_files(&["cli.py"], &[]),
+            with_files(&["cli.py", "x.py"], &[0]),
+        ];
+        // #2 espera a #0, pero corre junto a #1: los tres están en la fila.
+        assert_eq!(
+            clashes(&plan, None),
+            [("cli.py".to_string(), vec![0, 1, 2])]
+        );
     }
 
     #[test]

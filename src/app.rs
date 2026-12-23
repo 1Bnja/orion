@@ -885,6 +885,7 @@ impl Orion {
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         // Real OS windows for child viewports (settings), not popups trapped in the terminal.
         cc.egui_ctx.set_embed_viewports(false);
+        crate::orchestrator::preload(&settings);
         let mut orion = Self {
             // Start on the empty home; the first terminal opens from a shortcut or the sidebar.
             tabs: Vec::new(),

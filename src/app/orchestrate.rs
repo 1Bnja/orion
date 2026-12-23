@@ -28,7 +28,7 @@ use crate::orchestrator::{
     Attachment, Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, TASK_PROMPT, add_subtask,
     agent_command, dependency_notes, forbid_parallel, gate, has_commits, launch_blocker, map_files,
     prepare_worktree, project_check, project_instructions, project_run, remove_subtask, run_check,
-    suggest_executors, task_text, toggle_dependency, with_attachments, write_task,
+    suggest_executors, task_text, toggle_dependency, waits, with_attachments, write_task,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -1176,6 +1176,24 @@ impl Orchestrate {
                 }
                 self.linking = None;
             }
+            Intent::Chain(order) => {
+                // Cada enlace reordena el plan: se sigue a cada una por su posición nueva.
+                let mut at: Vec<usize> = (0..plan.len()).collect();
+                for pair in order.windows(2) {
+                    let (Some(&a), Some(&b)) = (at.get(pair[0]), at.get(pair[1])) else {
+                        continue;
+                    };
+                    let waits = waits(plan);
+                    if waits[b].contains(&a) || waits[a].contains(&b) {
+                        continue;
+                    }
+                    if let Some(moved) = toggle_dependency(plan, a, b) {
+                        at.iter_mut().for_each(|p| *p = moved[*p]);
+                        self.expanded = self.expanded.map(|i| moved[i]);
+                    }
+                }
+                self.linking = None;
+            }
             Intent::Auto(round, on) => set_auto(plan.iter_mut(), round, on),
             _ => {}
         }
@@ -1409,7 +1427,8 @@ impl Orion {
                 | Intent::Edit(..)
                 | Intent::Add
                 | Intent::Remove(_)
-                | Intent::Link(..)) => o.edit(edit),
+                | Intent::Link(..)
+                | Intent::Chain(_)) => o.edit(edit),
                 Intent::Finish(i) => self.finish_subtask(ctx, k, i),
                 Intent::Retry(i) => {
                     // Reintentar una bloqueada también vuelve a mirar las que terminaron y la bloquearon:
