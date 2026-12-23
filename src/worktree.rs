@@ -164,6 +164,13 @@ fn run_setup(root: &Path, worktree: &Path) {
 
 /// Los worktrees que Orion creó en `repo` (los de ramas `orion/…`): su carpeta y su rama.
 pub(crate) fn orion_worktrees(repo: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = branch_worktrees(repo);
+    found.retain(|(_, branch)| branch.starts_with("orion/"));
+    found
+}
+
+/// Todos los worktrees de `repo` que están en una rama (también el principal): su carpeta y ella.
+pub(crate) fn branch_worktrees(repo: &Path) -> Vec<(PathBuf, String)> {
     let Ok(text) = git(repo, &["worktree", "list", "--porcelain"]) else {
         return Vec::new();
     };
@@ -176,7 +183,6 @@ pub(crate) fn orion_worktrees(repo: &Path) -> Vec<(PathBuf, String)> {
             branch = Some(b.to_string());
         } else if line.is_empty()
             && let (Some(p), Some(b)) = (path.take(), branch.take())
-            && b.starts_with("orion/")
         {
             found.push((p, b));
         }

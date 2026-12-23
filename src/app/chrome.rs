@@ -253,12 +253,17 @@ pub(super) fn selectable_row(
 ) -> (Rect, egui::Response) {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    row_background(ui, rect, selected, response.hovered());
+    (rect, response)
+}
+
+/// El fondo de una fila elegida o bajo el puntero.
+pub(super) fn row_background(ui: &egui::Ui, rect: Rect, selected: bool, hovered: bool) {
     if selected {
         ui.painter().rect_filled(rect, RADIUS, theme().selection);
-    } else if response.hovered() {
+    } else if hovered {
         ui.painter().rect_filled(rect, RADIUS, theme().hover());
     }
-    (rect, response)
 }
 
 /// A button with an icon on the left and a label. It dims when disabled.

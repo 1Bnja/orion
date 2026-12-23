@@ -494,8 +494,12 @@ impl Panels {
                                     }
                                     _ => Some(Target::Worktree(PathBuf::from(&item.name))),
                                 };
-                                if local && response.double_clicked() {
-                                    actions.checkout(ui.ctx(), &item.name);
+                                if response.double_clicked() {
+                                    if branches {
+                                        actions.checkout(ui.ctx(), &item.name);
+                                    } else if title == "Tags" {
+                                        actions.ask_checkout(&item.target);
+                                    }
                                 }
                                 response.context_menu(|ui| {
                                     if branches {
