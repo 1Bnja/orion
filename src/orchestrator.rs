@@ -1848,8 +1848,9 @@ executor = "mi-agente --interactive {prompt}"
         let start = std::time::Instant::now();
         cancel(&planner);
         assert!(planner.lock().unwrap().is_none());
+        // Holgado porque `taskkill` tarda en el CI de Windows; sin cortarlo serían 30 s.
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(5),
+            start.elapsed() < std::time::Duration::from_secs(20),
             "no se cortó"
         );
         cancel(&planner); // sin nada corriendo, no hace nada
