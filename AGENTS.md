@@ -95,7 +95,7 @@ Read it before you change the file: it is the real documentation.
 - **Git**: [`git.rs`](src/git.rs) (the one place that runs git, so it never waits on a credential or
   an editor), [`git_graph.rs`](src/git_graph.rs) (reads the graph),
   [`git_ops.rs`](src/git_ops.rs) (operations), and the tab in `src/app/graph*.rs`.
-- **The rest**: [`update.rs`](src/update.rs) (self-update from GitHub Releases),
+- **The rest**: [`update.rs`](src/update.rs) (self-update from downloads.orioncat.app),
   [`i18n.rs`](src/i18n.rs) (languages), [`process.rs`](src/process.rs) (launches programs without a
   console window), [`paths.rs`](src/paths.rs) (compares paths written in different ways),
   [`scripts/`](scripts) (packaging for each platform, and the icon and logo generators),
@@ -230,7 +230,7 @@ rest of the file is written by people.
 - `shell_integration.bash` — Integración de Orion con bash: las mismas marcas OSC 133 que shell_integration.zsh
 - `shell_integration.ps1` — Integración de Orion con PowerShell
 - `shell_integration.zsh` — Orion shell integration for zsh
-- `update.rs` — Actualizador: busca una versión más nueva en GitHub Releases y la instala sin salir de Orion
+- `update.rs` — Actualizador: busca una versión más nueva en downloads.orioncat.app y la instala sin salir de Orion
 - `usage.rs` — Consumo: cuántos tokens gastó cada agente y cuánto cuestan, leyendo lo que cada herramienta deja en disco, sin pedirle nada a ninguna API.…
 - `worktree.rs` — Git y worktrees: dónde trabaja cada agente (`.orion/worktrees/<tarea>-N`, rama `orion/…`) y cómo se fusiona, integra o borra su trabajo.…
 

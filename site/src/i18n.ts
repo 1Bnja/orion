@@ -22,9 +22,8 @@ export const t = {
     lead: "Orion drives the coding agents you already use: Claude Code, Codex, Gemini CLI and more. Describe a task once and Orion plans it, then runs the agents in parallel, each on its own branch.",
     download: "Download Orion",
     downloadFor: "Download for",
-    viewCode: "View the code",
     // La línea bajo los botones; con la versión publicada, si se pudo leer al compilar.
-    meta: (v: string) => `${v ? `Orion ${v} for` : "For"} Windows, macOS and Linux. MIT licensed.`,
+    meta: (v: string) => `${v ? `Orion ${v} for` : "For"} Windows, macOS and Linux.`,
     // El orquestador del inicio. Los textos son los de la app (src/i18n/agents.rs), para que la
     // demo diga lo mismo que Orion.
     orc: {
@@ -121,14 +120,14 @@ export const t = {
     gitP: "Watch each agent's branch leave main, do its work and come back. The Git graph is part of Orion, with nothing else to install.",
     // El cierre: lo que entrega un cliente de git de escritorio de pago, sin nombrar a ninguno.
     gitEndH: "A visual Git client, built in.",
-    gitEndP: "Branches, merges, stashes and pull requests in the same window as your agents. Free and open source, with no paid license and no account.",
+    gitEndP: "Branches, merges, stashes and pull requests in the same window as your agents. Free, with no paid license and no account.",
     gitAlt: "A Git graph: a feature branch leaves main, three agents work on their own branches, each one merges back, and the pull request returns to main.",
     downloadH: "Download",
     latest: "The latest version.",
-    free: "Free and open source, with no accounts and no telemetry.",
+    free: "Free, with no accounts and no telemetry.",
     // Lo que dice el README de cada descarga (Instalación), corto.
     platforms: { windows: "x64, portable", macos: "Apple Silicon and Intel, macOS 11 or later", linux: "x86_64, X11 and Wayland" },
-    checksums: "Every file comes with its SHA-256 checksum. Installation steps and older versions are on",
+    checksums: "Every file comes with its SHA-256 checksum.",
     supportP: "If Orion saves you time, you can support its development.",
     supportCta: "Support on Ko-fi",
     footer: "Orion is named after a cat.",
@@ -148,8 +147,7 @@ export const t = {
     lead: "Orion coordina los agentes de código que ya usas: Claude Code, Codex, Gemini CLI y más. Describes la tarea una vez y Orion la planifica y ejecuta los agentes en paralelo, cada uno en su rama.",
     download: "Descargar Orion",
     downloadFor: "Descargar para",
-    viewCode: "Ver el código",
-    meta: (v: string) => `${v ? `Orion ${v} para` : "Para"} Windows, macOS y Linux. Licencia MIT.`,
+    meta: (v: string) => `${v ? `Orion ${v} para` : "Para"} Windows, macOS y Linux.`,
     orc: {
       title: "Orquestador",
       repo: "api",
@@ -242,13 +240,13 @@ export const t = {
     gitH: "Todas las ramas, en un grafo.",
     gitP: "Mira cómo la rama de cada agente sale de main, hace su trabajo y vuelve. El grafo de Git es parte de Orion, sin instalar nada más.",
     gitEndH: "Un cliente visual de Git, incluido.",
-    gitEndP: "Ramas, fusiones, stashes y pull requests en la misma ventana que tus agentes. Gratis y de código abierto, sin licencias de pago ni cuentas.",
+    gitEndP: "Ramas, fusiones, stashes y pull requests en la misma ventana que tus agentes. Gratis, sin licencias de pago ni cuentas.",
     gitAlt: "Un grafo de Git: una rama de trabajo sale de main, tres agentes trabajan cada uno en su rama, cada una se fusiona y la pull request vuelve a main.",
     downloadH: "Descargar",
     latest: "La última versión.",
-    free: "Gratis y de código abierto, sin cuentas y sin telemetría.",
+    free: "Gratis, sin cuentas y sin telemetría.",
     platforms: { windows: "x64, portátil", macos: "Apple Silicon e Intel, desde macOS 11", linux: "x86_64, X11 y Wayland" },
-    checksums: "Cada archivo trae su suma de verificación SHA-256. Las instrucciones de instalación y las versiones anteriores están en",
+    checksums: "Cada archivo trae su suma de verificación SHA-256.",
     supportP: "Si Orion te ahorra tiempo, puedes apoyar su desarrollo.",
     supportCta: "Apoyar en Ko-fi",
     footer: "Orion se llama así por un gato.",

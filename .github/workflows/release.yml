@@ -135,3 +135,23 @@ jobs:
             --repo "${{ github.repository }}" \
             --title "Orion ${{ github.ref_name }}" \
             "${notes[@]}"
+
+      # El repo es privado: la web y el actualizador bajan de R2 (downloads.orioncat.app).
+      # latest.txt va al final, para no anunciar una versión que todavía no está entera.
+      - name: Subir los archivos a Cloudflare R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT_URL: https://${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          AWS_DEFAULT_REGION: auto
+          # R2 no acepta los checksums que el AWS CLI nuevo agrega por defecto.
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          TAG: ${{ github.ref_name }}
+        run: |
+          for file in dist/*.zip dist/*.tar.gz dist/*.sha256; do
+            aws s3 cp "$file" s3://orion-releases/
+          done
+          echo "${TAG#v}" > latest.txt
+          aws s3 cp latest.txt s3://orion-releases/latest.txt \
+            --content-type "text/plain; charset=utf-8" --cache-control "no-cache"

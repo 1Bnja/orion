@@ -1,4 +1,4 @@
-//! Actualizador: busca una versión más nueva en GitHub Releases y la instala sin salir de Orion.
+//! Actualizador: busca una versión más nueva en downloads.orioncat.app y la instala sin salir de Orion.
 //!
 //! Usa programas que ya vienen con el sistema, sin librerías de red:
 //! - `curl` para preguntar cuál es la última versión y bajar el archivo,
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-const REPO: &str = "1Bnja/orion";
+const DOWNLOADS: &str = "https://downloads.orioncat.app";
 /// La versión de este .exe (sale de Cargo.toml al compilar).
 pub(crate) const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -103,12 +103,6 @@ impl Updater {
     }
 }
 
-/// Adónde tirar lo que no nos interesa guardar.
-#[cfg(windows)]
-const NULL: &str = "NUL";
-#[cfg(not(windows))]
-const NULL: &str = "/dev/null";
-
 /// El archivo de la release para esta plataforma, sin la extensión.
 fn asset_name(version: &str) -> String {
     if cfg!(windows) {
@@ -137,24 +131,20 @@ fn run(cmd: &mut Command, what: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// La última versión publicada. GitHub redirige /releases/latest a /releases/tag/vX.Y.Z:
-/// leemos ese destino sin bajar la página (ni usar la API, que limita las consultas).
+/// La última versión publicada: `latest.txt` trae solo el número (lo sube el workflow de Release).
 fn latest_version() -> Result<String, String> {
-    let url = format!("https://github.com/{REPO}/releases/latest");
-    let redirect = run(
-        quiet(CURL).args(["-sS", "-o", NULL, "-w", "%{redirect_url}", &url]),
-        t("no pude consultar GitHub"),
+    let url = format!("{DOWNLOADS}/latest.txt");
+    let text = run(
+        quiet(CURL).args(["-sSfL", &url]),
+        t("no pude consultar las actualizaciones"),
     )?;
-    version_from_url(&redirect).ok_or_else(|| t("GitHub no dijo cuál es la última versión").into())
+    version_from_text(&text)
+        .ok_or_else(|| t("el servidor no dijo cuál es la última versión").into())
 }
 
-/// ".../releases/tag/v0.2.0" → "0.2.0".
-fn version_from_url(url: &str) -> Option<String> {
-    let tag = url
-        .rsplit("/tag/")
-        .next()
-        .filter(|_| url.contains("/tag/"))?;
-    let version = tag.trim().strip_prefix('v')?;
+/// "0.2.0\n" → "0.2.0".
+fn version_from_text(text: &str) -> Option<String> {
+    let version = text.trim();
     parse(version).map(|_| version.to_string())
 }
 
@@ -197,7 +187,7 @@ fn app_bundle(exe: &Path) -> Option<PathBuf> {
 /// Devuelve dónde quedó lo nuevo (orion.exe u Orion.app).
 fn download(version: &str) -> Result<PathBuf, String> {
     let name = asset_name(version);
-    let base = format!("https://github.com/{REPO}/releases/download/v{version}/{name}.{EXT}");
+    let base = format!("{DOWNLOADS}/{name}.{EXT}");
     let dir = std::env::temp_dir().join(format!("orion-update-{version}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -398,12 +388,8 @@ mod tests {
 
     #[test]
     fn versions() {
-        let url = "https://github.com/1Bnja/orion/releases/tag/v0.2.0";
-        assert_eq!(version_from_url(url).as_deref(), Some("0.2.0"));
-        assert_eq!(
-            version_from_url("https://github.com/1Bnja/orion/releases"),
-            None
-        );
+        assert_eq!(version_from_text("0.2.0\n").as_deref(), Some("0.2.0"));
+        assert_eq!(version_from_text("<html>404</html>"), None);
         assert!(is_newer("0.2.0", "0.1.1"));
         assert!(is_newer("0.10.0", "0.9.9")); // números, no texto
         assert!(is_newer("1.0.0", "0.11.0")); // la v1: 1 > 0, aunque 11 > 0 en el medio
@@ -428,7 +414,7 @@ mod tests {
         assert_eq!(app_bundle(Path::new("orion")), None);
     }
 
-    /// Contra GitHub de verdad (necesita internet): `cargo test real_release -- --ignored`.
+    /// Contra el servidor de verdad (necesita internet): `cargo test real_release -- --ignored`.
     #[test]
     #[ignore]
     fn real_release_downloads_and_verifies() {
