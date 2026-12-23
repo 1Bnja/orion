@@ -1,7 +1,7 @@
 //! Operaciones de git para la pestaña "Grafo". Devuelven `Ok` con lo que imprimió git
 //! o `Err` con su mensaje de error.
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::git::command;
@@ -342,11 +342,79 @@ pub(crate) fn commit(repo: &Path, message: &str, amend: bool) -> Result<String, 
     run(repo, &args)
 }
 
-pub(crate) fn checkout(repo: &Path, rev: &str) -> Result<String, String> {
-    check(&[rev])?;
+/// Por qué no se pudo cambiar de rama.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Blocked {
+    /// La rama está abierta en el worktree de esa carpeta: git no la abre dos veces.
+    Worktree(PathBuf),
+    /// Pisaría cambios sin commitear en estos archivos. No se tocó nada.
+    Changes(Vec<String>),
+    Other(String),
+}
+
+fn has_ref(repo: &Path, name: &str) -> bool {
+    read(repo, &["show-ref", "--verify", "-q", name]).is_ok()
+}
+
+/// Se cambia a `name`: una rama local, una remota (`origin/x`: a la local `x`, que se crea si no
+/// existe) o un commit, que deja HEAD suelto.
+pub(crate) fn switch(repo: &Path, name: &str) -> Result<String, Blocked> {
+    check(&[name]).map_err(Blocked::Other)?;
+    let local = |b: &str| has_ref(repo, &format!("refs/heads/{b}"));
+    let remote = !local(name) && has_ref(repo, &format!("refs/remotes/{name}"));
+    let branch = match name.split_once('/') {
+        Some((_, branch)) if remote => branch,
+        _ => name,
+    };
     // Sin `--end-of-options`: git 2.43 (el de Ubuntu 24.04) lo rompe en checkout y reset
     // («only one reference expected»). `check` ya rechaza lo que empiece con `-`.
-    run(repo, &["checkout", rev, "--"])
+    let args: &[&str] = if remote && !local(branch) {
+        &["checkout", "--track", name, "--"]
+    } else {
+        &["checkout", branch, "--"]
+    };
+    let mut cmd = command(repo, args);
+    // El motivo se reconoce por el mensaje, que git traduce según el idioma del sistema.
+    cmd.env("LC_ALL", "C");
+    let error = match output(cmd, "git") {
+        Ok((out, err)) => return Ok(join(&out, &err)),
+        Err(e) => e,
+    };
+    let here = crate::paths::key(repo);
+    let elsewhere = (crate::worktree::branch_worktrees(repo).into_iter())
+        .find(|(path, b)| b == branch && crate::paths::key(path) != here && path.is_dir());
+    if let Some((path, _)) = elsewhere {
+        return Err(Blocked::Worktree(path));
+    }
+    if error.contains("would be overwritten by checkout") {
+        // Los archivos van uno por línea, con un tabulador delante.
+        let files = error.lines().filter_map(|l| l.strip_prefix('\t'));
+        return Err(Blocked::Changes(files.map(Into::into).collect()));
+    }
+    Err(Blocked::Other(error))
+}
+
+/// Guarda todos los cambios en un stash y se cambia a `name`. Si igual no se puede, los devuelve
+/// a su lugar.
+pub(crate) fn stash_and_switch(repo: &Path, name: &str) -> Result<String, String> {
+    let top = || read(repo, &["rev-parse", "--verify", "-q", "refs/stash"]).ok();
+    let before = top();
+    let message = tf("Antes de cambiar a {name}", &[("name", name)]);
+    let saved = stash_push(repo, Some(&message))?;
+    let stash = top().filter(|now| before.as_ref() != Some(now));
+    let error = match switch(repo, name) {
+        Ok(text) => return Ok(join(&saved, &text)),
+        Err(Blocked::Other(e)) => e,
+        Err(Blocked::Changes(files)) => files.join("\n"),
+        Err(Blocked::Worktree(path)) => path.display().to_string(),
+    };
+    if let Some(hash) = stash {
+        // `--index`: lo que estaba preparado vuelve preparado.
+        stash_check(repo, 0, hash.trim())
+            .and_then(|()| run(repo, &["stash", "pop", "--index", "stash@{0}"]))
+            .map_err(|e| join(&error, &e))?;
+    }
+    Err(error)
 }
 
 pub(crate) fn create_branch(
@@ -903,7 +971,7 @@ mod tests {
         create_branch(&repo, "nueva", "main", true).unwrap();
         assert_eq!(git(&repo, &["branch", "--show-current"]), "nueva");
         add_commit(&repo, "n.txt", "n\n", "n");
-        checkout(&repo, "main").unwrap();
+        switch(&repo, "main").unwrap();
 
         rename_branch(&repo, "nueva", "otra").unwrap();
         // Sin fusionar: solo se borra a la fuerza.
@@ -913,7 +981,7 @@ mod tests {
         assert_eq!(git(&repo, &["branch", "--format=%(refname:short)"]), "main");
 
         for bad in ["", "-f", "--help"] {
-            assert!(checkout(&repo, bad).is_err());
+            assert!(switch(&repo, bad).is_err());
             assert!(create_branch(&repo, bad, "main", false).is_err());
             assert!(delete_branch(&repo, bad, true).is_err());
         }
@@ -1048,7 +1116,7 @@ mod tests {
         create_branch(&repo, "lateral", "main", true).unwrap();
         add_commit(&repo, "lado.txt", "lado\n", "lado");
         let id = head(&repo);
-        checkout(&repo, "main").unwrap();
+        switch(&repo, "main").unwrap();
 
         cherry_pick(&repo, &id).unwrap();
         assert_eq!(text(&repo, "lado.txt"), "lado\n");
@@ -1062,7 +1130,7 @@ mod tests {
         let (temp, repo) = temp_repo(name);
         create_branch(&repo, "lateral", "main", true).unwrap();
         add_commit(&repo, "raiz.txt", "ellos\n", "ellos");
-        checkout(&repo, "main").unwrap();
+        switch(&repo, "main").unwrap();
         add_commit(&repo, "raiz.txt", "propio\n", "propio");
         (temp, repo)
     }
@@ -1136,7 +1204,7 @@ mod tests {
         create_branch(&repo, "lateral", "main", true).unwrap();
         git(&repo, &["rm", "-q", "raiz.txt"]);
         commit(&repo, "borra", false).unwrap();
-        checkout(&repo, "main").unwrap();
+        switch(&repo, "main").unwrap();
         add_commit(&repo, "raiz.txt", "propio\n", "propio");
 
         assert!(merge(&repo, "lateral").is_err());
@@ -1235,5 +1303,26 @@ mod tests {
         let (_temp, repo) = temp_repo("pr-origin");
         let err = create_pr(&repo, "Título", "Cuerpo", "main").unwrap_err();
         assert!(err.contains("GitHub"), "{err}");
+    }
+
+    #[test]
+    fn switching_never_loses_uncommitted_work() {
+        let (_temp, repo) = temp_repo("switch-cambios");
+        git(&repo, &["checkout", "-qb", "otra"]);
+        add_commit(&repo, "c.txt", "otra\n", "otra");
+        switch(&repo, "main").unwrap();
+        // `c.txt` no está rastreado en main: pasar a «otra» lo pisaría.
+        write(&repo, "c.txt", "mío\n");
+        assert_eq!(
+            switch(&repo, "otra"),
+            Err(Blocked::Changes(vec!["c.txt".into()]))
+        );
+        // Si después de guardar tampoco se puede, vuelve a su lugar.
+        assert!(stash_and_switch(&repo, "no-existe").is_err());
+        assert_eq!(text(&repo, "c.txt"), "mío\n");
+        assert!(git(&repo, &["stash", "list"]).is_empty());
+        stash_and_switch(&repo, "otra").unwrap();
+        assert_eq!(text(&repo, "c.txt"), "otra\n");
+        assert_eq!(git(&repo, &["stash", "list"]).lines().count(), 1);
     }
 }

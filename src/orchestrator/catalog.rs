@@ -3,15 +3,19 @@
 
 use super::*;
 
-/// Los ejecutores de Claude, siempre disponibles: id, para qué sirve (va en las instrucciones).
-pub(super) const CLAUDE: [(&str, &str); 3] = [
+/// Los ejecutores de Claude, siempre disponibles: id, alias de `--model`, para qué sirve (va en las
+/// instrucciones). El alias es la familia, sin versión: Claude Code lo resuelve al último modelo,
+/// así que uno nuevo se usa sin actualizar Orion. Una versión fija va en un `[[executor]]`.
+pub(super) const CLAUDE: [(&str, &str, &str); 3] = [
     (
-        "claude-opus-5-5",
+        "claude-opus",
+        "opus",
         "Diseño, arquitectura y problemas difíciles",
     ),
-    ("claude-sonnet-5-5", "Funciones, arreglos y tests"),
+    ("claude-sonnet", "sonnet", "Funciones, arreglos y tests"),
     (
-        "claude-haiku-5-5",
+        "claude-haiku",
+        "haiku",
         "Cambios simples: renombrar, formatear y documentar",
     ),
 ];
@@ -67,28 +71,31 @@ pub(super) fn build_planners(
     codex: &[crate::cli_models::CliModel],
     opencode: &[crate::cli_models::CliModel],
 ) -> Vec<PlannerCli> {
-    let claude = |id: &str, name: &str, about: &str| {
-        PlannerCli::new(id, name, "Claude Code", "claude", about, Some(id))
+    let claude = |alias: &str, name: &str, about: &str| {
+        let id = format!("claude-{alias}");
+        let version = crate::cli_models::claude_version_name(&id);
+        let name = version.as_deref().unwrap_or(name);
+        PlannerCli::new(&id, name, "Claude Code", "claude", about, Some(alias))
     };
     let mut all = vec![
         claude(
-            "claude-opus-5-5",
-            "Opus 5.5",
+            "opus",
+            "Opus",
             "Recomendado. El mejor reparto en tareas grandes o con partes que dependen entre sí.",
         ),
         claude(
-            "claude-sonnet-5-5",
-            "Sonnet 5.5",
+            "sonnet",
+            "Sonnet",
             "Más rápido y consume menos. Ideal para tareas acotadas.",
         ),
         claude(
-            "claude-haiku-5-5",
-            "Haiku 5.5",
+            "haiku",
+            "Haiku",
             "El más económico. Úsalo cuando el reparto es evidente.",
         ),
         claude(
-            "claude-fable-5-2",
-            "Fable 5.2",
+            "fable",
+            "Fable",
             "El más potente, para tareas muy complejas. Puede no estar incluido en tu plan.",
         ),
         PlannerCli::new(
@@ -238,12 +245,12 @@ pub(super) fn catalog_from(
 ) -> Vec<(Executor, ExecutorSource)> {
     let mut all: Vec<_> = CLAUDE
         .iter()
-        .map(|(id, use_for)| {
+        .map(|(id, alias, use_for)| {
             (
                 Executor {
                     id: id.to_string(),
                     use_for: use_for.to_string(),
-                    command: format!("claude --model {id} {{prompt}}"),
+                    command: format!("claude --model {alias} {{prompt}}"),
                 },
                 ExecutorSource::Claude,
             )
@@ -341,6 +348,19 @@ pub(crate) fn problem(e: &Executor) -> Option<String> {
         }
         None => Some(format!("no encuentro `{program}`")),
     }
+}
+
+/// Busca en un hilo, al abrir Orion, lo que la pestaña del orquestador necesita: los modelos de
+/// OpenCode (cerca de 2 s) y dónde está cada CLI. Queda en sus cachés, y así el primer clic no
+/// frena la ventana.
+pub(crate) fn preload(settings: &Settings) {
+    let settings = settings.clone();
+    std::thread::spawn(move || {
+        for executor in catalog(&settings) {
+            problem(&executor);
+        }
+        planners(&[]);
+    });
 }
 
 /// Los ejecutores del catálogo que no se ofrecen, y por qué ("junie: no encuentro `junie`").

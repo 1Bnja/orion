@@ -10,6 +10,86 @@ suggested order and what can be done in parallel.
 which today is being edited by «Cierre instantáneo de pestañas» («Instant tab close»): it is best
 to do it after that branch lands in `main`.
 
+**Review note (2026-12-15, at `7eeca96`)**: this report is the snapshot at `6dec151`; the proposals
+below are kept as written. Several of them have since landed (`src/git.rs`, `src/process.rs`,
+`src/paths.rs`, `src/worktree.rs`, `src/orchestrator/{catalog,launch}.rs`,
+`src/app/file_graph/sim.rs`, `src/app/restore.rs`, `src/app/render/` with the GPU grid, and
+`src/shell_integration.bash`). The section «Current module tree» describes `src/` today; line
+numbers and file paths in the original sections still refer to `6dec151`.
+
+## Current module tree of `src/` (reviewed 2026-12-15)
+
+No module was removed since `6dec151`; several files/modules were added or split out. The current tree:
+
+- **root**
+  - `main.rs` — module list, panic hook to `crash.log`, window setup and renderer fallback.
+  - `agents.rs` — agent profiles and `PROVIDERS` catalog; re-exports the worktree module.
+  - `app.rs` — `Orion`, `Tab`/`Content`, actions, shortcuts, frame `logic`/`ui` (still the large
+    file; the proposed `tab`/`view`/`launch` cuts are not done).
+  - `assistant.rs` — assistant logic (suggests a fix through Ollama or an OpenAI-compatible API).
+  - `backdrop.rs` — Mica/acrylic/vibrancy behind the window.
+  - `blocks.rs` — command blocks from OSC 133 marks.
+  - `cli_models.rs` — models offered by each agent CLI.
+  - `colors.rs` — themes, ANSI palette, truecolor, minimum contrast.
+  - `config.rs` — `config.toml`, `window.json`, `data_file`, `write_atomic`, settings parsing.
+  - `file_graph.rs` — file and link graph engine (no egui); used by the map and orchestrator.
+  - `fonts.rs` — font discovery and loading.
+  - `git.rs` — **new** (split from `update::quiet`/`agents::git` logic): single git runner
+    (`command`, `git`) with `GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true` and null stdin.
+  - `git_graph.rs` — data for the Graph tab (branches, commits, lanes).
+  - `git_ops.rs` — git operations for the Graph tab and `deletable` for branch deletion.
+  - `grid.rs` — terminal grid geometry.
+  - `i18n.rs` — translation lookup (`t`, `tf`), language selection and key tests.
+  - `i18n/{agents,git,settings,ui}.rs` — translation tables per area.
+  - `icon.rs` — app icon drawn in code.
+  - `input.rs` — keyboard/mouse input to shell bytes.
+  - `links.rs` — URL and `file:line` links (`link_at`, `split_location`).
+  - `local_models.rs` — Ollama models and templates.
+  - `logo.rs` — agent logos from `assets/agents`.
+  - `orchestrator.rs` — planning, plan editing and submission; declares `catalog` and `launch`.
+  - `orchestrator/catalog.rs` — **new** (split from `orchestrator.rs`): planners, executors
+    catalog, installed/available detection.
+  - `orchestrator/launch.rs` — **new** (split from `orchestrator.rs`): worktree preparation,
+    `task_text`/`write_task`, `run_check*`, `kill_tree`, `has_commits`, `program`,
+    `agent_command`.
+  - `paths.rs` — **new**: `key` path comparison (separators, trailing slash, case on Windows/macOS
+    only).
+  - `process.rs` — **new**: `quiet` (no console window on Windows) and `CURL`.
+  - `project_map.rs` — generates and updates the project map in `AGENTS.md`.
+  - `pty.rs` — PTY/ConPTY shell launch, shell kinds (`SHELLS`), OSC handling.
+  - `renderer.rs` — graphics backend selection (wgpu/OpenGL) and grid renderer selection.
+  - `shell_integration.bash` — **new**: bash integration (OSC 133, same marks as zsh).
+  - `shell_integration.ps1`, `shell_integration.zsh` — PowerShell and zsh integration.
+  - `update.rs` — self-update from GitHub Releases (Windows, macOS and Linux).
+  - `usage.rs` — token/cost usage from Claude Code and Codex session files, daily limits.
+  - `worktree.rs` — **new** (split from `agents.rs`): worktrees and branches (`create_worktree`,
+    `remove_worktree`, `merge_branch`, `integrate`, `merged_branches`, `discard_worktree`, …).
+- **`app/`**
+  - `agentbar.rs`, `assist.rs`, `chrome.rs`, `home.rs`, `macmenu.rs`, `menu.rs`, `overlay.rs`,
+    `palette.rs`, `panes.rs`, `project.rs`, `review.rs`, `session.rs`, `settings.rs`,
+    `settings_agents.rs`, `settings_assistant.rs`, `settings_usage.rs`, `sidebar.rs`,
+    `titlebar.rs`, `usage_panel.rs` — as described in the original report.
+  - `file_graph.rs` — interactive file map view.
+  - `file_graph/sim.rs` — **new** (split from `app/file_graph.rs`): force-directed physics with
+    Barnes–Hut; no drawing.
+  - `frame_stats.rs` — **new**: `ORION_FRAME_STATS=1` frame/CPU diagnostics in the real app.
+  - `graph.rs`, `graph_actions.rs`, `graph_panels.rs` — Graph tab (still flat prefixes, not
+    `graph/`).
+  - `orchestrate.rs` — orchestrator tab state/actions (still no `orchestrate/{run,store}.rs`).
+  - `orchestrate/cleanup.rs`, `orchestrate/graph.rs`, `orchestrate/view.rs` — as described.
+  - `orchestrate/review.rs` — **new**: «Revisar cambios» view for one subtask (commits, files,
+    diff, approve/discard/request changes).
+  - `render.rs` — terminal drawing; declares the render submodules.
+  - `render/grid_build.rs` — **new**: snapshot of the grid (`GridFrame`) built from `Term`.
+  - `render/grid_frame.rs` — **new**: the `GridFrame` contract shared by egui and GPU renderers.
+  - `render/frame_cost.rs` — **new**: CPU frame cost harness without a window.
+  - `render/golden.rs` — **new**: golden triangle snapshots for the egui path.
+  - `render/gpu.rs` + `render/gpu/{atlas,compare,cost,glyphs,headless,pane,pipeline,row}.rs` and
+    `render/gpu/grid.wgsl` — **new**: GPU grid renderer, glyph atlas, pipeline, measurement and
+    comparison tests.
+  - `restore.rs` — **new**: saves/restores tabs in `session.json` (`Saver`, `restore_session`,
+    `reopen`, resume/fresh card for agents).
+
 ## Prioritized summary
 
 | # | Proposal | Value | Risk | Size | Parallel? |

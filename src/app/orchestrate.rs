@@ -1,4 +1,4 @@
-//! La ventana del orquestador: escribes la tarea, Claude Code la planifica en un hilo aparte,
+//! El orquestador, en su pestaña: escribes la tarea, Claude Code la planifica en un hilo aparte,
 //! revisas y editas las subtareas, sus modelos y sus dependencias, y con un clic se abre una pestaña
 //! de agente por cada una.
 //! Las que dependen de otras (`after`) esperan: arrancan, desde las ramas de aquellas, cuando sus
@@ -7,9 +7,10 @@
 //! `diff --stat`, y puedes aprobar, pedir cambios o descartar. Al aprobarlas todas, «Integrar»
 //! fusiona sus ramas en una `feat/…` nueva, por rondas. «Revisar cambios» abre el diff entero de
 //! una subtarea (`review`), y una ronda con «Aprobar sola» se aprueba sin esperarte.
-//! Hay un orquestador por proyecto (repo raíz), cada uno con su tarea, su planificación y su plan;
-//! todos avanzan en cada frame aunque la ventana muestre uno solo, y arriba de ella una pestaña
-//! por proyecto deja cambiar de uno a otro.
+//! Hay un orquestador por proyecto (repo raíz), cada uno con su tarea, su planificación y su plan,
+//! y una pestaña por proyecto (`Content::Orchestrate`, como el Grafo) que lo muestra. El estado
+//! vive en `Orchestrators`, no en la pestaña: todos avanzan en cada frame aunque su pestaña no se
+//! vea o esté cerrada, y reabrirla muestra el plan igual.
 //! Cada repo recuerda entre sesiones su planificador y sus ejecutores apagados, con o sin plan.
 
 mod cleanup;
@@ -18,16 +19,16 @@ mod review;
 mod view;
 pub(super) use view::{display_name, group_name, member_group};
 
-use super::overlay;
-use super::{AgentStatus, AgentWatch, Orion, Tab, folder_name, same_path_key};
+use super::session::save_pasted_image;
+use super::{AgentStatus, AgentWatch, Content, Orion, Tab, folder_name, same_path_key};
 use crate::agents::BranchSummary;
 use crate::file_graph::FileGraph;
 use crate::i18n::{t, tf};
 use crate::orchestrator::{
-    Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, TASK_PROMPT, add_subtask, agent_command,
-    dependency_notes, forbid_parallel, gate, has_commits, launch_blocker, map_files,
+    Attachment, Dep, Gate, MAX_SUBTASKS, Planner, Prepared, Subtask, TASK_PROMPT, add_subtask,
+    agent_command, dependency_notes, forbid_parallel, gate, has_commits, launch_blocker, map_files,
     prepare_worktree, project_check, project_instructions, project_run, remove_subtask, run_check,
-    suggest_executors, task_text, toggle_dependency, write_task,
+    suggest_executors, task_text, toggle_dependency, waits, with_attachments, write_task,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -218,7 +219,7 @@ impl Run {
         }
     }
 
-    /// Lo que muestra la ventana, y si es un problema.
+    /// Lo que muestra la pestaña, y si es un problema.
     fn label(&self, title: &str) -> (String, bool) {
         match self {
             Run::Waiting => (t("esperando").into(), false),
@@ -242,9 +243,79 @@ impl Run {
     }
 }
 
+/// El lado mayor de la miniatura de una imagen pegada, en píxeles.
+const THUMB: usize = 240;
+
+/// La miniatura de una imagen pegada. Se arma al pegar, desde la imagen que ya está en memoria
+/// (no se vuelve a leer el PNG), y la textura recién se sube la primera vez que se mira: pegar y
+/// no pasar el mouse no gasta memoria de video.
+pub(super) enum Thumb {
+    Pixels(egui::ColorImage),
+    Texture(egui::TextureHandle),
+}
+
+impl Thumb {
+    /// Su textura, que se crea la primera vez.
+    pub(super) fn texture(&mut self, ctx: &egui::Context) -> &egui::TextureHandle {
+        if let Self::Pixels(pixels) = self {
+            let pixels = std::mem::take(pixels);
+            *self = Self::Texture(ctx.load_texture("miniatura", pixels, Default::default()));
+        }
+        match self {
+            Self::Texture(texture) => texture,
+            Self::Pixels(_) => unreachable!("se acaba de subir"),
+        }
+    }
+}
+
+/// Una copia de `image` con su lado mayor en `max` píxeles como mucho, promediando un puñado de
+/// muestras por píxel: alcanza para una miniatura y no recorre los millones de píxeles de una
+/// captura (cuesta lo mismo pegue lo que se pegue).
+fn thumbnail(image: &egui::ColorImage, max: usize) -> egui::ColorImage {
+    const SAMPLES: usize = 3;
+    let [w, h] = image.size;
+    if w == 0 || h == 0 {
+        return egui::ColorImage::default();
+    }
+    let scale = (max as f32 / w.max(h) as f32).min(1.0);
+    let (tw, th) = (
+        ((w as f32 * scale).round() as usize).max(1),
+        ((h as f32 * scale).round() as usize).max(1),
+    );
+    let mut pixels = Vec::with_capacity(tw * th);
+    for y in 0..th {
+        for x in 0..tw {
+            let mut sum = [0u32; 4];
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let px = ((x * SAMPLES + sx) * w / (tw * SAMPLES)).min(w - 1);
+                    let py = ((y * SAMPLES + sy) * h / (th * SAMPLES)).min(h - 1);
+                    let c = image.pixels[py * w + px];
+                    for (acc, v) in sum.iter_mut().zip(c.to_array()) {
+                        *acc += u32::from(v);
+                    }
+                }
+            }
+            let n = (SAMPLES * SAMPLES) as u32;
+            let [r, g, b, a] = sum.map(|v| (v / n) as u8);
+            // Promediar premultiplicados da otro premultiplicado.
+            pixels.push(egui::Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    egui::ColorImage::new([tw, th], pixels)
+}
+
 /// El orquestador de un proyecto.
 pub(super) struct Orchestrate {
     task: String,
+    /// Lo adjuntado a la tarea (imágenes pegadas o elegidas, archivos, carpetas, documentos y
+    /// enlaces), en el orden en que llegó.
+    attachments: Vec<Attachment>,
+    /// Las que se están guardando en un hilo: cada una llega por su canal con la ruta de su PNG,
+    /// y trae ya su miniatura.
+    pasting: Vec<(Receiver<PathBuf>, egui::ColorImage)>,
+    /// La miniatura de cada imagen adjunta, para verla al pasar el mouse por su nombre.
+    thumbs: HashMap<PathBuf, Thumb>,
     /// El repo raíz donde se planifica y se crean los worktrees: identifica al orquestador.
     dir: PathBuf,
     /// Lo escribe el hilo que planifica. Cancelar pone uno nuevo: el hilo viejo escribe en el suyo y nadie lo mira.
@@ -255,14 +326,14 @@ pub(super) struct Orchestrate {
     plan: Vec<(Subtask, Run)>,
     /// Índice en `orchestrator::all_planners()`: quién arma el plan.
     planner_model: usize,
-    /// Copia de los favoritos de Configuración, al día en cada frame, para la ventana.
+    /// Copia de los favoritos de Configuración, al día en cada frame, para la pestaña.
     favorites: Vec<String>,
     /// El id del planificador que elegiste (None = ninguno todavía). Es lo que se guarda: si su
     /// CLI falta por un tiempo, `planner_model` pasa a otro sin olvidar tu elección.
     chosen: Option<String>,
     /// Los ejecutores que apagaste del equipo.
     excluded: HashSet<String>,
-    /// La subtarea abierta para editar.
+    /// La subtarea elegida: la que muestra el panel de la derecha (en el plan, para editarla).
     expanded: Option<usize>,
     /// Cuántos editores se abrieron: así cada uno estrena su historial de deshacer.
     editor: u32,
@@ -293,17 +364,57 @@ pub(super) struct Orchestrate {
     /// Los resúmenes que se están armando en un hilo, por rama.
     summarizing: HashMap<String, Receiver<BranchSummary>>,
     /// «Integrar» en curso: su aviso llega por acá.
-    integrating: Option<Receiver<String>>,
+    integrating: Option<Receiver<(String, Option<String>)>>,
     /// Las comprobaciones en curso, por rama: cada hilo manda su resultado por su canal.
     checks: HashMap<String, Receiver<Result<(), String>>>,
-    /// La revisión grande abierta: la ventana la muestra en vez del plan.
+    /// La revisión grande abierta: la pestaña la muestra en vez del plan.
     inspecting: Option<review::Inspect>,
+    /// El nombre del plan lanzado: la primera línea de su tarea. Va a su fila de «Planes de este
+    /// proyecto» cuando se termina de seguir.
+    title: String,
+    /// La rama `feat/…` donde se integró el plan, si se integró.
+    integrated: Option<String>,
+    /// Los planes que se dejaron de seguir, el último primero (se guardan con las preferencias).
+    history: Vec<Past>,
+    /// La rama actual y su último commit, para «Las ramas salen de…»: se leen en un hilo cada
+    /// tanto (`refresh_head`), no en cada frame.
+    head: Option<Head>,
+    reading_head: Option<Receiver<Option<Head>>>,
+    /// Cuándo se pidió la última lectura de `head`.
+    head_at: Option<Instant>,
 }
+
+/// La rama actual del repo y su último commit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Head {
+    pub(super) branch: String,
+    pub(super) hash: String,
+    pub(super) subject: String,
+}
+
+/// Un plan que se dejó de seguir, para la lista de la pestaña.
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct Past {
+    pub(super) title: String,
+    pub(super) total: usize,
+    pub(super) done: usize,
+    /// La rama donde se integró, si se integró.
+    #[serde(default)]
+    pub(super) branch: Option<String>,
+}
+
+/// Cuántos planes pasados se recuerdan por proyecto.
+const HISTORY: usize = 5;
+/// Cada cuánto se vuelve a leer la rama actual y su último commit.
+const HEAD_EVERY: Duration = Duration::from_secs(10);
 
 impl Default for Orchestrate {
     fn default() -> Self {
         Self {
             task: String::new(),
+            attachments: Vec::new(),
+            pasting: Vec::new(),
+            thumbs: HashMap::new(),
             dir: PathBuf::new(),
             step: Arc::new(Mutex::new(Step::Writing)),
             planner: Planner::default(),
@@ -330,6 +441,12 @@ impl Default for Orchestrate {
             integrating: None,
             checks: HashMap::new(),
             inspecting: None,
+            title: String::new(),
+            integrated: None,
+            history: Vec::new(),
+            head: None,
+            reading_head: None,
+            head_at: None,
         }
     }
 }
@@ -347,6 +464,29 @@ struct Prefs {
     /// Los ids de los ejecutores apagados.
     #[serde(default)]
     excluded: HashSet<String>,
+    /// Los últimos planes que se dejaron de seguir, el último primero.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    history: Vec<Past>,
+}
+
+impl Prefs {
+    /// Pasa los modelos de Claude guardados con versión a los de ahora, por familia. El plan no se
+    /// toca: sus subtareas siguen con el modelo con que se planearon (ver `agent_command`).
+    fn update_ids(&mut self, settings: &crate::config::Settings) {
+        if let Some(new) = self
+            .planner
+            .as_deref()
+            .and_then(crate::config::unversioned_claude)
+        {
+            self.planner = Some(new.into());
+        }
+        self.excluded = (self.excluded.drain())
+            .map(|mut id| {
+                settings.update_executor_id(&mut id);
+                id
+            })
+            .collect();
+    }
 }
 
 /// Lo que se guarda de cada proyecto en orchestrate.json (una lista), al lado de config.toml.
@@ -356,6 +496,9 @@ struct Stored {
     /// Vacío = sin plan en curso: el proyecto está solo por sus preferencias.
     #[serde(default)]
     plan: Vec<(Subtask, Run)>,
+    /// El nombre del plan en curso (`Orchestrate::title`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    title: String,
     #[serde(flatten)]
     prefs: Prefs,
 }
@@ -409,7 +552,7 @@ fn stored_path() -> Option<PathBuf> {
 /// cada una, en el orden del plan. Devuelve lo que hay que avisar.
 /// ponytail: el plan no guarda un nombre; se usa el título de su primera subtarea.
 /// Corre en un hilo: son varias fusiones y con ramas grandes tardan.
-fn integrate_plan(o: &Orchestrate, ctx: &egui::Context) -> Receiver<String> {
+fn integrate_plan(o: &Orchestrate, ctx: &egui::Context) -> Receiver<(String, Option<String>)> {
     let subtasks: Vec<&Subtask> = o.plan.iter().map(|(s, _)| s).collect();
     let rounds = view::rounds(&subtasks);
     let mut order: Vec<usize> = (0..o.plan.len()).collect();
@@ -424,14 +567,17 @@ fn integrate_plan(o: &Orchestrate, ctx: &egui::Context) -> Receiver<String> {
     let (tx, rx) = mpsc::channel();
     let (dir, ctx) = (o.dir.clone(), ctx.clone());
     std::thread::spawn(move || {
-        let text = match crate::agents::integrate(&dir, &name, &branches) {
-            Ok(branch) => tf(
-                "{n} integradas en {branch}, que quedó activa. Falta correr la comprobación, hacer push y abrir el PR; después, «Limpiar».",
-                &[("n", &branches.len().to_string()), ("branch", &branch)],
+        let sent = match crate::agents::integrate(&dir, &name, &branches) {
+            Ok(branch) => (
+                tf(
+                    "{n} integradas en {branch}, que quedó activa. Falta correr la comprobación, hacer push y abrir el PR; después, «Limpiar».",
+                    &[("n", &branches.len().to_string()), ("branch", &branch)],
+                ),
+                Some(branch),
             ),
-            Err(e) => tf("No pude integrar: {e}", &[("e", &e)]),
+            Err(e) => (tf("No pude integrar: {e}", &[("e", &e)]), None),
         };
-        let _ = tx.send(text);
+        let _ = tx.send(sent);
         ctx.request_repaint();
     });
     rx
@@ -454,14 +600,24 @@ fn interrupted(mut plan: Vec<(Subtask, Run)>) -> Vec<(Subtask, Run)> {
     plan
 }
 
-/// Los orquestadores, uno por repo raíz en el orden en que se abrieron, y cuál se ve.
+/// Cómo va el plan lanzado de un proyecto, para su fila en la barra lateral.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Progress {
+    /// Las subtareas que terminaron bien (`Run::succeeded`).
+    pub(super) done: usize,
+    pub(super) total: usize,
+    /// Las que tienen a su agente trabajando o su comprobación corriendo.
+    pub(super) working: usize,
+    /// Es un plan recuperado que espera «Reanudar».
+    pub(super) paused: bool,
+}
+
+/// Los orquestadores, uno por repo raíz en el orden en que se abrieron. Cada uno se ve en su
+/// pestaña (`Content::Orchestrate`, que lo busca por `dir`); el estado vive acá, no en la
+/// pestaña: cerrarla no pierde el plan.
 #[derive(Default)]
 pub(super) struct Orchestrators {
-    /// Si la ventana está abierta.
-    pub(super) open: bool,
     list: Vec<Orchestrate>,
-    /// El que muestra la ventana; con ella cerrada, el último que se vio.
-    shown: usize,
     /// Las preferencias por repo: sobreviven a que su orquestador se olvide o se cierre.
     prefs: Vec<(PathBuf, Prefs)>,
     /// Cambiaron y falta guardarlas.
@@ -489,17 +645,34 @@ impl Orchestrators {
         })
     }
 
-    /// Abre la ventana del orquestador mostrando el proyecto `k`.
-    pub(super) fn open_plan(&mut self, k: usize) {
-        if k < self.list.len() {
-            self.shown = k;
+    /// El repo del proyecto `k`.
+    pub(super) fn dir(&self, k: usize) -> Option<&Path> {
+        self.list.get(k).map(|o| o.dir.as_path())
+    }
+
+    /// Cómo va el plan lanzado en `dir`; None si no hay orquestador ahí o no lanzó nada.
+    pub(super) fn progress(&self, dir: &Path) -> Option<Progress> {
+        let o = &self.list[self.index_of(dir)?];
+        if o.plan.is_empty() {
+            return None;
         }
-        self.open = true;
+        let count = |f: fn(&Run) -> bool| o.plan.iter().filter(|(_, run)| f(run)).count();
+        Some(Progress {
+            done: count(Run::succeeded),
+            total: o.plan.len(),
+            working: count(|run| matches!(run, Run::Working { .. } | Run::Checking { .. })),
+            paused: o.paused,
+        })
+    }
+
+    /// Cómo va el orquestador de `dir` antes de lanzar un plan («planificando», «por revisar»…).
+    pub(super) fn status(&self, dir: &Path) -> Option<&'static str> {
+        self.list[self.index_of(dir)?].status()
     }
 
     /// Las preferencias de cada repo y los planes que quedaron sin terminar la última vez, cada
     /// uno en pausa.
-    pub(super) fn restore() -> Self {
+    pub(super) fn restore(settings: &crate::config::Settings) -> Self {
         let Some(path) = stored_path() else {
             return Self::default();
         };
@@ -507,7 +680,8 @@ impl Orchestrators {
             return Self::default();
         };
         match split_stored(&text) {
-            Some((stored, unread)) => {
+            Some((mut stored, unread)) => {
+                (stored.iter_mut()).for_each(|s| s.prefs.update_ids(settings));
                 let mut all = Self::from_stored(stored);
                 if !unread.is_empty() {
                     all.unread_note = Some(tf(
@@ -554,6 +728,7 @@ impl Orchestrators {
                 let o = Orchestrate {
                     saved: plan.clone(),
                     plan,
+                    title: stored.title,
                     paused: true,
                     ..all.new_for(stored.dir)
                 };
@@ -573,7 +748,7 @@ impl Orchestrators {
     /// Un orquestador nuevo de `dir`, con lo que elegiste ahí la última vez.
     fn new_for(&self, dir: PathBuf) -> Orchestrate {
         let prefs = self.prefs_of(&dir).cloned().unwrap_or_default();
-        // El guardado cuenta aunque sea un modelo de OpenCode: la ventana lo cambia si ya no es favorito.
+        // El guardado cuenta aunque sea un modelo de OpenCode: la pestaña lo cambia si ya no es favorito.
         let saved: Vec<String> = prefs.planner.clone().into_iter().collect();
         let available = crate::orchestrator::planners(&saved);
         Orchestrate {
@@ -581,6 +756,7 @@ impl Orchestrators {
             planner_model: planner_index(prefs.planner.as_deref(), &available),
             chosen: prefs.planner,
             excluded: prefs.excluded,
+            history: prefs.history,
             ..Orchestrate::default()
         }
     }
@@ -591,6 +767,7 @@ impl Orchestrators {
         let new = Prefs {
             planner: o.chosen.clone(),
             excluded: o.excluded.clone(),
+            history: o.history.clone(),
         };
         if self.prefs_of(&o.dir).cloned().unwrap_or_default() == new {
             return;
@@ -614,81 +791,63 @@ impl Orchestrators {
         self.list.iter().flat_map(Orchestrate::worktrees).collect()
     }
 
-    fn shown(&self) -> Option<&Orchestrate> {
-        self.list.get(self.shown)
+    fn index_of(&self, dir: &Path) -> Option<usize> {
+        let key = same_path_key(dir);
+        self.list.iter().position(|o| same_path_key(&o.dir) == key)
     }
 
-    fn shown_mut(&mut self) -> Option<&mut Orchestrate> {
-        self.list.get_mut(self.shown)
+    /// El orquestador de `dir`, creándolo si no había.
+    fn ensure(&mut self, dir: &Path) -> usize {
+        self.index_of(dir).unwrap_or_else(|| {
+            let new = self.new_for(dir.to_path_buf());
+            self.list.push(new);
+            self.list.len() - 1
+        })
     }
 
-    /// Abre la ventana en el orquestador de `dir`, creándolo si no había.
-    fn show(&mut self, dir: PathBuf) {
-        let key = same_path_key(&dir);
-        let k = match self.list.iter().position(|o| same_path_key(&o.dir) == key) {
-            Some(k) => k,
-            None => {
-                let new = self.new_for(dir);
-                self.list.push(new);
-                self.list.len() - 1
-            }
-        };
-        self.switch(k);
-        self.open = true;
-        // Un error de la vez anterior no se queda: se vuelve a escribir la tarea.
-        if let Some(o) = self.shown_mut()
-            && matches!(o.step(), Step::Failed(_))
-        {
+    /// Se abre (o se enfoca) la pestaña de `dir`: crea su orquestador si no había. Un error de la
+    /// vez anterior no se queda: se vuelve a escribir la tarea.
+    fn open(&mut self, dir: &Path) {
+        let k = self.ensure(dir);
+        let o = &mut self.list[k];
+        if matches!(o.step(), Step::Failed(_)) {
             o.set(Step::Writing);
         }
     }
 
-    /// Pasa a ver el proyecto `k`. Los que quedaron sin nada (ni tarea ni plan) y no se ven se
-    /// olvidan: no merecen pestaña.
-    fn switch(&mut self, k: usize) {
-        let Some(dir) = self.list.get(k).map(|o| same_path_key(&o.dir)) else {
-            return;
-        };
-        // Una confirmación que quedó de antes (se cambió de proyecto o se salió) ya no vale.
-        for o in &mut self.list {
-            o.cleanup = None;
+    /// Abre el orquestador de `dir` y pre-carga `context` en la tarea si está listo para escribir.
+    /// Devuelve `false` si ya había un plan activo (para no sobrescribir nada).
+    fn show_with_context(&mut self, dir: &Path, context: &str) -> bool {
+        self.open(dir);
+        let k = self.ensure(dir);
+        let o = &mut self.list[k];
+        if !matches!(o.step(), Step::Writing) || !o.plan.is_empty() {
+            return false;
         }
-        self.list
-            .retain(|o| same_path_key(&o.dir) == dir || !o.idle());
-        self.shown = (self.list.iter())
-            .position(|o| same_path_key(&o.dir) == dir)
-            .unwrap_or(0);
+        let ctx = context.trim();
+        if ctx.is_empty() {
+            return true;
+        }
+        if o.task.trim().is_empty() {
+            o.task = format!("{ctx}\n\n");
+        } else {
+            let existing = o.task.trim_end();
+            o.task = format!("{existing}\n\n{ctx}\n");
+        }
+        true
     }
 
-    /// Cierra la pestaña del proyecto `k` si no tiene un plan en curso (una planificación a
-    /// medias se corta). Sin proyectos, se cierra la ventana.
-    fn close(&mut self, k: usize) {
-        if self.list.get(k).is_none_or(|o| !o.plan.is_empty()) {
-            return;
-        }
-        let o = self.list.remove(k);
-        crate::orchestrator::cancel(&o.planner);
-        if self.shown > k {
-            self.shown -= 1;
-        }
-        self.shown = self.shown.min(self.list.len().saturating_sub(1));
-        if self.list.is_empty() {
-            self.open = false;
+    /// Se cerró la pestaña de `dir`. Lo que se estaba mirando (una confirmación, la revisión
+    /// grande) no se queda; el plan, la tarea escrita y una planificación en curso sí: reabrirla
+    /// los muestra igual. Uno sin nada que perder se olvida.
+    pub(super) fn closed(&mut self, dir: &Path) {
+        let Some(k) = self.index_of(dir) else { return };
+        let o = &mut self.list[k];
+        (o.cleanup, o.inspecting, o.linking) = (None, None, None);
+        if o.idle() {
+            self.list.remove(k);
         }
     }
-
-    /// Las pestañas de arriba de la ventana.
-    fn tabs(&self) -> Vec<view::ProjectTab> {
-        (self.list.iter())
-            .map(|o| view::ProjectTab {
-                name: folder_name(&o.dir),
-                path: o.dir.display().to_string(),
-                status: o.status(),
-                closable: o.plan.is_empty(),
-            })
-            .collect()
-    }
-
     /// Guarda planes y preferencias si algo cambió. Si no se puede escribir, solo se pierden al
     /// cerrar Orion.
     fn persist(&mut self) {
@@ -730,6 +889,7 @@ impl Orchestrators {
             .map(|o| Stored {
                 dir: o.dir.clone(),
                 plan: o.plan.clone(),
+                title: o.title.clone(),
                 prefs: self.prefs_of(&o.dir).cloned().unwrap_or_default(),
             })
             .collect();
@@ -739,6 +899,7 @@ impl Orchestrators {
                 stored.push(Stored {
                     dir: dir.clone(),
                     plan: Vec::new(),
+                    title: String::new(),
                     prefs: prefs.clone(),
                 });
             }
@@ -758,19 +919,17 @@ impl Orchestrate {
 
     /// Sin tarea escrita, sin planificación y sin plan: nada que perder si se olvida.
     fn idle(&self) -> bool {
-        self.plan.is_empty() && self.task.trim().is_empty() && matches!(self.step(), Step::Writing)
+        self.plan.is_empty()
+            && self.task.trim().is_empty()
+            && self.attachments.is_empty()
+            && matches!(self.step(), Step::Writing)
     }
 
-    /// Cómo va, para su pestaña.
+    /// Cómo va antes de lanzar un plan, para su fila en la barra lateral (con un plan lanzado,
+    /// lo dice `Orchestrators::progress`).
     fn status(&self) -> Option<&'static str> {
         if !self.plan.is_empty() {
-            return Some(if self.plan.iter().all(|(_, run)| run.succeeded()) {
-                t("listo")
-            } else if self.paused {
-                t("en pausa")
-            } else {
-                t("en curso")
-            });
+            return None;
         }
         match self.step() {
             Step::Planning => Some(t("planificando")),
@@ -784,10 +943,22 @@ impl Orchestrate {
         self.step.lock().unwrap().clone()
     }
 
-    /// Deja de seguir el plan y vuelve a la tarea, en el mismo repo. No toca la ventana: sigue
+    /// Deja de seguir el plan y vuelve a la tarea, en el mismo repo. No toca la pestaña: sigue
     /// abierta, lista para otra tarea. El archivo se pone al día al final del frame (`advance_plan`).
     fn forget(&mut self) {
+        if !self.plan.is_empty() {
+            let past = Past {
+                title: self.plan_title(),
+                total: self.plan.len(),
+                done: self.plan.iter().filter(|(_, run)| run.succeeded()).count(),
+                branch: self.integrated.take(),
+            };
+            self.history.insert(0, past);
+            self.history.truncate(HISTORY);
+        }
         (self.plan, self.paused) = (Vec::new(), false);
+        self.title.clear();
+        self.forget_attachments();
         self.starting = None;
         self.cleanup = None;
         (self.expanded, self.linking) = (None, None);
@@ -796,6 +967,118 @@ impl Orchestrate {
 
     fn set(&mut self, step: Step) {
         self.step = Arc::new(Mutex::new(step));
+    }
+
+    /// Suma a la tarea las imágenes que ya se guardaron, en el orden en que llegaron.
+    fn poll_pastes(&mut self) {
+        let mut saved = Vec::new();
+        self.pasting.retain_mut(|(rx, thumb)| match rx.try_recv() {
+            Ok(path) => {
+                saved.push((path, std::mem::take(thumb)));
+                false
+            }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => false,
+        });
+        for (path, thumb) in saved {
+            self.thumbs.insert(path.clone(), Thumb::Pixels(thumb));
+            self.attachments.push(Attachment::Image(path));
+        }
+    }
+
+    /// Suelta lo adjuntado a la tarea, con las miniaturas (y sus texturas).
+    fn forget_attachments(&mut self) {
+        (self.attachments, self.pasting) = (Vec::new(), Vec::new());
+        self.thumbs.clear();
+    }
+
+    /// «+» → elegir qué adjuntar en el selector del sistema (bloquea la ventana mientras está
+    /// abierto, como el de «Nuevo proyecto»). Las imágenes PNG traen su miniatura.
+    fn browse(&mut self, kind: view::Browse) {
+        let dialog = rfd::FileDialog::new().set_directory(&self.dir);
+        let picked: Vec<Attachment> = match kind {
+            view::Browse::Image => (dialog
+                .add_filter(t("Imágenes"), &["png", "jpg", "jpeg", "webp", "gif"]))
+            .pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .map(Attachment::Image)
+            .collect(),
+            view::Browse::File => (dialog.pick_files().unwrap_or_default().into_iter())
+                .map(|path| Attachment::in_project(&self.dir, path, false))
+                .collect(),
+            view::Browse::Folder => (dialog.pick_folder().into_iter())
+                .map(|path| Attachment::in_project(&self.dir, path, true))
+                .collect(),
+            view::Browse::Document => {
+                let kinds = ["md", "txt", "pdf", "rst", "adoc", "html"];
+                (dialog.add_filter(t("Documentos"), &kinds).pick_files())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Attachment::Document)
+                    .collect()
+            }
+        };
+        for attachment in picked {
+            if let Attachment::Image(path) = &attachment
+                && let Ok(image) = image::open(path)
+            {
+                let rgba = image.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let full = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                self.thumbs
+                    .insert(path.clone(), Thumb::Pixels(thumbnail(&full, THUMB)));
+            }
+            if !self.attachments.contains(&attachment) {
+                self.attachments.push(attachment);
+            }
+        }
+    }
+
+    /// El nombre del plan: el de su tarea o, si es de antes de que se guardara, el título de su
+    /// primera subtarea.
+    fn plan_title(&self) -> String {
+        match self.title.is_empty() {
+            false => self.title.clone(),
+            true => self
+                .plan
+                .first()
+                .map_or_else(String::new, |(s, _)| s.title.clone()),
+        }
+    }
+
+    /// Vuelve a leer, en un hilo, la rama actual y su último commit si pasó `HEAD_EVERY`; recoge
+    /// lo leído si ya llegó.
+    pub(super) fn refresh_head(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.reading_head {
+            match rx.try_recv() {
+                Ok(head) => self.head = head,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {}
+            }
+            self.reading_head = None;
+        }
+        if self.head_at.is_some_and(|at| at.elapsed() < HEAD_EVERY) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (dir, ctx) = (self.dir.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let branch = crate::agents::current_branch(&dir).ok();
+            let last = crate::git::git(&dir, &["log", "-1", "--format=%h%x09%s"]).ok();
+            let head = branch.zip(last).map(|(branch, last)| {
+                let (hash, subject) = last.split_once('\t').unwrap_or((&last, ""));
+                Head {
+                    branch,
+                    hash: hash.into(),
+                    subject: subject.into(),
+                }
+            });
+            if tx.send(head).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        (self.reading_head, self.head_at) = (Some(rx), Some(Instant::now()));
     }
 
     /// Si la subtarea `i` quedó por revisar y el proyecto tiene `.orion/check`, pasa a
@@ -893,6 +1176,24 @@ impl Orchestrate {
                 }
                 self.linking = None;
             }
+            Intent::Chain(order) => {
+                // Cada enlace reordena el plan: se sigue a cada una por su posición nueva.
+                let mut at: Vec<usize> = (0..plan.len()).collect();
+                for pair in order.windows(2) {
+                    let (Some(&a), Some(&b)) = (at.get(pair[0]), at.get(pair[1])) else {
+                        continue;
+                    };
+                    let waits = waits(plan);
+                    if waits[b].contains(&a) || waits[a].contains(&b) {
+                        continue;
+                    }
+                    if let Some(moved) = toggle_dependency(plan, a, b) {
+                        at.iter_mut().for_each(|p| *p = moved[*p]);
+                        self.expanded = self.expanded.map(|i| moved[i]);
+                    }
+                }
+                self.linking = None;
+            }
             Intent::Auto(round, on) => set_auto(plan.iter_mut(), round, on),
             _ => {}
         }
@@ -912,10 +1213,17 @@ fn set_auto<'a>(plan: impl Iterator<Item = &'a mut Subtask>, round: usize, on: b
     }
 }
 
-/// "después de 1 y 2", con los números que muestra la ventana (desde 1).
-fn after_text(after: &[usize]) -> String {
-    let n: Vec<String> = after.iter().map(|j| (j + 1).to_string()).collect();
-    tf("después de {lista}", &[("lista", &n.join(", "))])
+/// La primera línea con texto de la tarea, para nombrar el plan: corta, que va en una fila.
+fn first_line(task: &str) -> String {
+    let line = task
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    match line.char_indices().nth(80) {
+        Some((at, _)) => format!("{}…", line[..at].trim_end()),
+        None => line.to_string(),
+    }
 }
 
 impl Orion {
@@ -948,12 +1256,27 @@ impl Orion {
             .find(|o| has(o))
             .map(|o| o.dir.clone())
         {
-            self.orchestrate.show(dir);
+            self.open_orchestrate_tab(dir);
         }
     }
 
-    /// Abre la ventana en el orquestador del repo de la pestaña actual (lo crea si no hay). Si la
-    /// pestaña no está en un repo pero ya hay orquestadores, vuelve al último que se vio.
+    /// Enfoca la pestaña del orquestador de `dir`, o abre una (una por repo, como el Grafo).
+    pub(super) fn open_orchestrate_tab(&mut self, dir: PathBuf) {
+        self.orchestrate.open(&dir);
+        let key = same_path_key(&dir);
+        let mine =
+            |t: &Tab| matches!(&t.content, Content::Orchestrate(d) if same_path_key(d) == key);
+        self.active = match self.tabs.iter().position(mine) {
+            Some(open) => open,
+            None => {
+                self.tabs.push(Tab::orchestrate(dir));
+                self.tabs.len() - 1
+            }
+        };
+    }
+
+    /// Abre la pestaña del orquestador del repo de la pestaña actual (lo crea si no hay). Si la
+    /// pestaña no está en un repo pero ya hay orquestadores, vuelve al último que se abrió.
     pub(super) fn open_orchestrate(&mut self) {
         // El repo raíz que Orion ya le conoce (también el de un worktree o un Grafo); si no, el
         // de la carpeta de su shell.
@@ -968,42 +1291,46 @@ impl Orion {
                 Some(cwd) => crate::agents::repo_root(&cwd),
             },
         };
-        let o = &mut self.orchestrate;
-        match root {
-            Ok(dir) => o.show(dir),
-            Err(_) if !o.list.is_empty() => {
-                let last = o.shown.min(o.list.len() - 1);
-                o.switch(last);
-                o.open = true;
+        let last = self.orchestrate.list.last().map(|o| o.dir.clone());
+        match (root, last) {
+            (Ok(dir), _) | (Err(_), Some(dir)) => self.open_orchestrate_tab(dir),
+            (Err(e), None) => self.show_toast(tf("Orquestar: {e}", &[("e", &e)])),
+        }
+    }
+
+    /// Abre el orquestador del repo asociado a `repo`/`root` con el contexto de un nodo del mapa.
+    pub(super) fn open_orchestrate_with_context(
+        &mut self,
+        ctx: &egui::Context,
+        repo: Option<PathBuf>,
+        root: PathBuf,
+        context: String,
+    ) {
+        let dir = match repo {
+            Some(r) => Ok(r),
+            None => crate::agents::repo_root(&root),
+        };
+        match dir {
+            Ok(dir) => {
+                let loaded = self.orchestrate.show_with_context(&dir, &context);
+                self.open_orchestrate_tab(dir);
+                if !loaded {
+                    ctx.copy_text(context);
+                    self.show_toast(t(
+                        "El orquestador ya tiene un plan activo; se copió el contexto al portapapeles",
+                    ));
+                }
             }
             Err(e) => self.show_toast(tf("Orquestar: {e}", &[("e", &e)])),
         }
     }
 
-    /// El botón del sidebar: el orquestador del repo de la pestaña `i`.
-    pub(super) fn orchestrate_in(&mut self, i: usize) {
-        if let Some(repo) = self.tabs.get(i).and_then(|t| t.repo.clone()) {
-            self.orchestrate.show(repo);
-        }
-    }
-
-    /// Dibuja la ventana si está abierta, con el orquestador que se ve. Devuelve, cuando aprietas
-    /// "Lanzar", cuál es (su índice) y su plan.
-    pub(super) fn orchestrate_window(
-        &mut self,
-        ctx: &egui::Context,
-    ) -> Option<(usize, Vec<Subtask>)> {
-        if self.orchestrate.list.is_empty() {
-            self.orchestrate.open = false;
-        }
-        let open = self.orchestrate.open;
-        if !overlay::visible(ctx, "orquestador", open) {
-            return None;
-        }
-        for o in &mut self.orchestrate.list {
-            o.favorites.clone_from(&self.settings.favorite_models);
-        }
-        let tabs = self.orchestrate.tabs();
+    /// Dibuja en `ui` (el panel de la pestaña) el orquestador de `dir` y aplica lo que se pidió.
+    /// La pestaña va sola en la vista; `keys` dice si el teclado es suyo (no hay una ventana de
+    /// Orion encima).
+    pub(super) fn orchestrate_tab(&mut self, ui: &mut egui::Ui, dir: &Path, keys: bool) {
+        let ctx = ui.ctx().clone();
+        let k = self.orchestrate.ensure(dir);
         let catalog = crate::orchestrator::catalog(&self.settings);
         // Solo lo que se puede usar: un agente sin instalar no tiene nada que hacer en el equipo
         // (se instala desde Configuración → Agentes, que sí los lista).
@@ -1015,60 +1342,55 @@ impl Orion {
             report: &self.usage.report,
             prices: &self.settings.prices,
         };
-        // Con un menú abierto, Escape es para él.
-        let escape = open
-            && !egui::Popup::is_any_open(ctx)
+        // Con un menú abierto o una ventana de Orion encima, Escape es para ellos.
+        let escape = keys
+            && !egui::Popup::is_any_open(&ctx)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        // Saliendo con el último proyecto recién cerrado no queda nada que dibujar.
-        let k = self.orchestrate.shown;
-        let o = self.orchestrate.list.get_mut(k)?;
+        let o = &mut self.orchestrate.list[k];
+        o.favorites.clone_from(&self.settings.favorite_models);
+        o.refresh_head(&ctx);
         let step = o.step();
         let mut intents = Vec::new();
-        let width = if o.inspecting.is_some() {
-            review::WIDTH
-        } else {
-            view::WIDTH
-        };
-        let shown = overlay::show(ctx, "orquestador", open, width, view::TOP, |ui| {
-            view::project_tabs(ui, &tabs, k, &mut intents);
-            view::panel(ui, o, &step, &team, &spend, &mut intents);
-        })?;
-        // Saliendo: se ve, pero ya no hace nada.
-        if !open {
-            return None;
-        }
+        view::tab(ui, o, &step, &team, &spend, &mut intents);
         // El planificador y el equipo se eligen al dibujar.
         self.orchestrate.remember(k);
-        // Con la confirmación a la vista, Escape solo la cancela.
+        // Escape ya no cierra la pestaña: solo cancela la confirmación de limpiar, sale de la
+        // revisión grande o suelta el primer círculo elegido del grafo.
         let o = &mut self.orchestrate.list[k];
         if escape && o.cleanup.is_some() {
             intents.push(Intent::CancelClean);
         } else if escape && o.inspecting.is_some() {
             intents.push(Intent::CloseInspect);
-        } else if (escape && o.linking.take().is_none()) || shown.clicked_outside {
-            intents.push(Intent::Close);
+        } else if escape {
+            o.linking = None;
         }
+        if let Some((k, subtasks)) = self.apply_intents(&ctx, k, intents) {
+            self.launch_plan(&ctx, k, subtasks);
+        }
+    }
 
+    /// Aplica lo que pidió la vista del orquestador `k`. Devuelve, cuando aprietas "Lanzar", cuál
+    /// es (su índice) y su plan.
+    fn apply_intents(
+        &mut self,
+        ctx: &egui::Context,
+        k: usize,
+        intents: Vec<Intent>,
+    ) -> Option<(usize, Vec<Subtask>)> {
         // Lo pedido se aplica después de dibujar: otro frame para que se vea ya.
         if !intents.is_empty() {
             ctx.request_repaint();
         }
         let mut launch = None;
+        let dir = self.orchestrate.dir(k)?.to_path_buf();
         for intent in intents {
-            // Cambiar o cerrar un proyecto en este frame deja el resto de lo pedido sin efecto.
-            if self.orchestrate.shown != k || self.orchestrate.list.len() <= k {
+            // Cerrar la pestaña en este frame deja el resto de lo pedido sin efecto.
+            if self.orchestrate.dir(k).is_none_or(|d| d != dir) {
                 break;
             }
             let o = &mut self.orchestrate.list[k];
             match intent {
-                Intent::Close => {
-                    self.orchestrate.open = false;
-                    o.cleanup = None;
-                    o.inspecting = None;
-                }
-                Intent::Switch(j) => self.orchestrate.switch(j),
-                Intent::CloseProject(j) => self.orchestrate.close(j),
-                Intent::Plan => self.start_planning(ctx),
+                Intent::Plan => self.start_planning(ctx, k),
                 Intent::Back => {
                     // Volver durante la planificación es cancelarla: se corta el proceso, no solo la vista.
                     crate::orchestrator::cancel(&o.planner);
@@ -1085,16 +1407,17 @@ impl Orion {
                 }
                 Intent::Integrate => {} // ya hay una integración en curso
                 Intent::Clean if o.cleaning.is_some() => {} // ya hay una limpieza en curso
-                Intent::Clean => self.ask_clean_plan(),
+                Intent::Clean => self.ask_clean_plan(k),
                 Intent::CancelClean => o.cleanup = None,
-                Intent::ConfirmClean => self.clean_plan(ctx),
+                Intent::ConfirmClean => self.clean_plan(ctx, k),
                 Intent::Launch => {
                     // Se lee de nuevo: lo elegido en este mismo frame también cuenta.
                     if let Step::Ready(subtasks, ..) = o.step()
                         && launch_blocker(&subtasks).is_none()
                     {
-                        self.orchestrate.open = false;
+                        o.title = first_line(&o.task);
                         o.task = String::new();
+                        o.forget_attachments();
                         (o.expanded, o.linking) = (None, None);
                         o.set(Step::Writing);
                         launch = Some((k, subtasks));
@@ -1104,7 +1427,8 @@ impl Orion {
                 | Intent::Edit(..)
                 | Intent::Add
                 | Intent::Remove(_)
-                | Intent::Link(..)) => o.edit(edit),
+                | Intent::Link(..)
+                | Intent::Chain(_)) => o.edit(edit),
                 Intent::Finish(i) => self.finish_subtask(ctx, k, i),
                 Intent::Retry(i) => {
                     // Reintentar una bloqueada también vuelve a mirar las que terminaron y la bloquearon:
@@ -1142,6 +1466,22 @@ impl Orion {
                     }
                 }
                 Intent::CloseInspect => o.inspecting = None,
+                Intent::Paste(image) => {
+                    let thumb = thumbnail(&image, THUMB);
+                    o.pasting.push((save_pasted_image(ctx, image), thumb));
+                }
+                Intent::Unattach(i) if i < o.attachments.len() => {
+                    if let Attachment::Image(path) = o.attachments.remove(i) {
+                        o.thumbs.remove(&path);
+                    }
+                }
+                Intent::Unattach(_) => {}
+                Intent::Browse(kind) => o.browse(kind),
+                Intent::Attach(attachment) if !o.attachments.contains(&attachment) => {
+                    o.attachments.push(attachment);
+                }
+                Intent::Attach(_) => {}
+                Intent::OpenGraph => self.open_repo_graph(dir.clone()),
                 // Antes de lanzar va al plan que se revisa; en marcha, al plan lanzado.
                 Intent::Auto(round, on) if o.plan.is_empty() => o.edit(Intent::Auto(round, on)),
                 Intent::Auto(round, on) => set_auto(o.plan.iter_mut().map(|(s, _)| s), round, on),
@@ -1150,7 +1490,7 @@ impl Orion {
                 Intent::Reveal(pane) => {
                     let found = self.tabs.iter().position(|t| t.agent_run == Some(pane));
                     if let Some(tab) = found {
-                        (self.active, self.orchestrate.open) = (tab, false);
+                        self.active = tab;
                     }
                 }
                 Intent::Try(i) => {
@@ -1177,7 +1517,6 @@ impl Orion {
                             })
                             .collect();
                         let parent = try_parent(&candidates, pane, &repo, &worktree, &branch);
-                        self.orchestrate.open = false;
                         let child =
                             parent.and_then(|p| self.tabs.iter().position(|t| t.parent == Some(p)));
                         let new_idx = if let Some(tab) = child {
@@ -1202,10 +1541,7 @@ impl Orion {
                         }
                     }
                 }
-                Intent::EditConfig => {
-                    self.orchestrate.open = false;
-                    self.open_agents_settings(ctx);
-                }
+                Intent::EditConfig => self.open_agents_settings(ctx),
             }
         }
         launch
@@ -1228,10 +1564,9 @@ impl Orion {
         }
     }
 
-    /// Pide el plan del proyecto que se ve en un hilo aparte, con el planificador y el equipo
+    /// Pide el plan del proyecto `k` en un hilo aparte, con el planificador y el equipo
     /// elegidos. Cada proyecto tiene su `step` y su `planner`: varios pueden planificar a la vez.
-    fn start_planning(&mut self, ctx: &egui::Context) {
-        let k = self.orchestrate.shown;
+    fn start_planning(&mut self, ctx: &egui::Context, k: usize) {
         let Some(o) = self.orchestrate.list.get_mut(k) else {
             return;
         };
@@ -1249,21 +1584,28 @@ impl Orion {
             self.settings.complex_executor.clone(),
         );
         let (task, dir, step, planner, ctx) = (
-            o.task.clone(),
+            with_attachments(&o.task, &o.attachments),
             o.dir.clone(),
             o.step.clone(),
             o.planner.clone(),
             ctx.clone(),
         );
         std::thread::spawn(move || {
-            let result = match crate::orchestrator::plan(&task, &dir, model, &planner, &catalog) {
+            // Una sola carga (con caché incremental) por plan, fuera del hilo de la ventana:
+            // alimenta el digest del planificador, `map_files` y la detección de choques.
+            let graph = crate::file_graph::load_cached(&dir)
+                .ok()
+                .map(|loaded| Arc::new(loaded.graph));
+            let result = match crate::orchestrator::plan(
+                &task,
+                &dir,
+                model,
+                &planner,
+                &catalog,
+                graph.as_deref(),
+            ) {
                 Ok((mut subtasks, offered)) => {
                     suggest_executors(&mut subtasks, &offered, &simple, &complex);
-                    // Una sola carga por plan, acá que ya estamos fuera del hilo de la ventana.
-                    let graph = (subtasks.iter().any(|s| !s.files.is_empty()))
-                        .then(|| crate::file_graph::load(&dir).ok())
-                        .flatten()
-                        .map(Arc::new);
                     map_files(&mut subtasks, &dir, graph.as_deref());
                     // Por qué el menú ofrece lo que ofrece: cuántos vienen de config.toml y cuáles faltan.
                     let missing = crate::orchestrator::unavailable(&catalog);
@@ -1314,10 +1656,12 @@ impl Orion {
         for k in 0..self.orchestrate.list.len() {
             let mut mine = self.advance_one(ctx, k);
             let o = &mut self.orchestrate.list[k];
+            o.poll_pastes();
             if let Some(rx) = &o.integrating {
                 match rx.try_recv() {
-                    Ok(text) => {
+                    Ok((text, branch)) => {
                         o.integrating = None;
+                        o.integrated = branch.or(o.integrated.take());
                         mine.push(text);
                     }
                     Err(TryRecvError::Empty) => {}
@@ -1325,6 +1669,8 @@ impl Orion {
                 }
             }
             mine.extend(o.poll_cleanup());
+            // Un plan que se dejó de seguir pasa a su historial, que se guarda con lo elegido.
+            self.orchestrate.remember(k);
             if many && !mine.is_empty() {
                 // Con varios proyectos, el aviso dice de cuál es.
                 let name = folder_name(&self.orchestrate.list[k].dir);
@@ -1867,6 +2213,7 @@ mod tests {
         let stored = Stored {
             dir: PathBuf::from("repo"),
             prefs: Prefs::default(),
+            title: String::new(),
             plan: vec![
                 (subtask("a", vec![]), working),
                 (subtask("b", vec![]), done(Some(0), true)),
@@ -2076,20 +2423,17 @@ mod tests {
     }
 
     #[test]
-    fn forget_keeps_the_orchestrator_open_to_write_another_task() {
+    fn forget_keeps_the_orchestrator_to_write_another_task() {
         let mut os = Orchestrators {
-            open: true,
             list: vec![Orchestrate {
                 paused: true,
                 ..with_plan("repo")
             }],
-            shown: 0,
             ..Orchestrators::default()
         };
         os.list[0].forget();
-        // La ventana sigue abierta y lista para otra tarea; no se cierra ni se queda en el plan.
-        assert!(os.open, "la ventana sigue abierta");
-        let o = os.shown().unwrap();
+        // Sigue en la lista (su pestaña lo muestra) y listo para otra tarea.
+        let o = &os.list[0];
         assert!(
             matches!(o.step(), Step::Writing),
             "vuelve a escribir una tarea"
@@ -2099,53 +2443,169 @@ mod tests {
     }
 
     #[test]
-    fn each_repo_gets_its_own_orchestrator() {
-        let mut os = Orchestrators::default();
-        os.show(PathBuf::from("C:/repos/a"));
-        assert!(os.open);
-        os.list[0].plan = with_plan("C:/repos/a").plan;
-        // Otro repo: uno nuevo, a la vista; el de antes sigue con su plan.
-        os.show(PathBuf::from("C:/repos/b"));
-        assert_eq!(os.list.len(), 2);
-        assert_eq!(os.shown().unwrap().dir, PathBuf::from("C:/repos/b"));
-        assert_eq!(os.list[0].plan.len(), 1);
-        // El mismo repo escrito de otra forma (mayúsculas, barras) vuelve al suyo, no crea otro.
-        os.show(PathBuf::from(r"C:\Repos\A"));
-        assert_eq!(os.shown, 0);
-        // b quedó sin tarea ni plan y ya no se ve: se olvida, no merece pestaña.
-        assert_eq!(os.list.len(), 1);
-        // Con una tarea escrita, sí se queda.
-        os.show(PathBuf::from("C:/repos/b"));
-        os.list[1].task = "algo".into();
-        os.switch(0);
-        assert_eq!(os.list.len(), 2);
-        assert_eq!(os.tabs()[1].name, "b");
+    fn a_plan_left_behind_goes_to_the_history_and_is_saved_with_the_prefs() {
+        let mut os = Orchestrators {
+            list: vec![Orchestrate {
+                title: "Grilla en la GPU".into(),
+                integrated: Some("feat/grilla".into()),
+                ..with_plan("repo")
+            }],
+            ..Orchestrators::default()
+        };
+        os.list[0].forget();
+        let past = Past {
+            title: "Grilla en la GPU".into(),
+            total: 1,
+            done: 0,
+            branch: Some("feat/grilla".into()),
+        };
+        assert_eq!(os.list[0].history, std::slice::from_ref(&past));
+        // El siguiente plan no hereda la rama integrada del anterior.
+        assert_eq!(os.list[0].integrated, None);
+        // Se guarda con lo elegido y vuelve en un orquestador nuevo del mismo repo.
+        os.remember(0);
+        let back = Orchestrators::from_stored(os.stored());
+        assert_eq!(back.new_for(PathBuf::from("repo")).history, [past]);
+        // Sin título (un plan guardado por un Orion de antes), se nombra por su primera subtarea.
+        let mut old = with_plan("repo");
+        old.forget();
+        assert_eq!(old.history[0].title, "a");
+        // Solo se recuerdan los últimos.
+        for _ in 0..HISTORY + 2 {
+            old.plan = vec![(subtask("b"), Run::Waiting)];
+            old.forget();
+        }
+        assert_eq!(old.history.len(), HISTORY);
     }
 
     #[test]
-    fn only_a_project_without_a_running_plan_can_be_closed() {
+    fn a_plan_is_named_by_the_first_line_of_its_task() {
+        assert_eq!(
+            first_line("\n  Arregla el scroll  \nCon tests"),
+            "Arregla el scroll"
+        );
+        let long = "x".repeat(100);
+        assert_eq!(first_line(&long).chars().count(), 81);
+        assert!(first_line(&long).ends_with('…'));
+    }
+
+    #[test]
+    fn each_repo_gets_its_own_orchestrator() {
+        let mut os = Orchestrators::default();
+        os.open(Path::new("C:/repos/a"));
+        os.list[0].plan = with_plan("C:/repos/a").plan;
+        // Otro repo: uno nuevo; el de antes sigue con su plan.
+        os.open(Path::new("C:/repos/b"));
+        assert_eq!(os.list.len(), 2);
+        assert_eq!(os.list[1].dir, PathBuf::from("C:/repos/b"));
+        assert_eq!(os.list[0].plan.len(), 1);
+        // El mismo repo escrito de otra forma (mayúsculas, barras) vuelve al suyo, no crea otro.
+        os.open(Path::new(r"C:\Repos\A"));
+        assert_eq!(os.list.len(), 2);
+        assert_eq!(os.index_of(Path::new(r"C:\Repos\A")), Some(0));
+    }
+
+    #[test]
+    fn show_with_context_prefills_appends_and_respects_active_plan() {
+        let mut os = Orchestrators::default();
+        let repo = PathBuf::from("C:/repos/orion");
+
+        // En tarea vacía: pre-carga el contexto.
+        assert!(os.show_with_context(&repo, "Foco: src/a.rs"));
+        let k = os.index_of(&repo).unwrap();
+        assert_eq!(os.list[k].task, "Foco: src/a.rs\n\n");
+
+        // Con texto existente: agrega al final sin pisarlo.
+        os.list[k].task = "Cambiar timeout".into();
+        assert!(os.show_with_context(&repo, "Foco: src/b.rs"));
+        assert_eq!(os.list[k].task, "Cambiar timeout\n\nFoco: src/b.rs\n");
+
+        // Con plan activo: no sobrescribe y devuelve false.
+        os.list[k].plan = with_plan("C:/repos/orion").plan;
+        let before = os.list[k].task.clone();
+        assert!(!os.show_with_context(&repo, "Foco: src/c.rs"));
+        assert_eq!(os.list[k].task, before);
+    }
+    #[test]
+    fn closing_the_tab_keeps_what_there_is_to_lose() {
         let mut os = Orchestrators {
-            open: true,
             list: vec![with_plan("a"), Orchestrate::default(), with_plan("c")],
-            shown: 2,
             ..Orchestrators::default()
         };
-        let closable: Vec<bool> = os.tabs().iter().map(|t| t.closable).collect();
-        assert_eq!(closable, [false, true, false]);
-        os.close(0);
-        assert_eq!(os.list.len(), 3, "con un plan en curso no se cierra");
-        os.close(1);
-        // El que se veía sigue a la vista, aunque cambie su índice.
-        assert_eq!((os.list.len(), os.shown), (2, 1));
-        assert_eq!(os.shown().unwrap().dir, PathBuf::from("c"));
-        // Sin proyectos se cierra la ventana.
-        let mut os = Orchestrators {
-            open: true,
-            list: vec![Orchestrate::default()],
-            ..Orchestrators::default()
+        os.list[1].dir = PathBuf::from("b");
+        os.list[0].linking = Some(0);
+        // Con un plan en curso sigue en la lista: reabrir la pestaña lo muestra igual. Lo que se
+        // estaba haciendo en ella (aquí, unir dos círculos del grafo), no.
+        os.closed(Path::new("a"));
+        assert_eq!(os.list.len(), 3);
+        assert_eq!(os.list[0].plan.len(), 1);
+        assert!(os.list[0].linking.is_none());
+        // Sin tarea ni plan no hay nada que perder: se olvida.
+        os.closed(Path::new("b"));
+        let dirs: Vec<&PathBuf> = os.list.iter().map(|o| &o.dir).collect();
+        assert_eq!(dirs, [&PathBuf::from("a"), &PathBuf::from("c")]);
+        // Con una tarea escrita, se queda.
+        os.open(Path::new("d"));
+        os.list[2].task = "algo".into();
+        os.closed(Path::new("d"));
+        assert_eq!(os.list.len(), 3);
+    }
+
+    #[test]
+    fn a_pasted_image_shrinks_to_a_small_thumbnail_keeping_its_shape() {
+        let red = egui::Color32::from_rgb(200, 0, 0);
+        let capture = egui::ColorImage::new([1920, 1080], vec![red; 1920 * 1080]);
+        let thumb = thumbnail(&capture, 240);
+        assert_eq!(thumb.size, [240, 135]);
+        assert!(thumb.pixels.iter().all(|&c| c == red));
+        // Una chica queda como está, y una vacía no rompe nada.
+        let small = egui::ColorImage::new([10, 4], vec![red; 40]);
+        assert_eq!(thumbnail(&small, 240).size, [10, 4]);
+        assert_eq!(thumbnail(&egui::ColorImage::default(), 240).size, [0, 0]);
+    }
+
+    #[test]
+    fn progress_counts_the_finished_and_the_working() {
+        let mut os = Orchestrators::default();
+        assert_eq!(os.progress(Path::new("a")), None, "sin orquestador");
+        os.open(Path::new("a"));
+        assert_eq!(os.progress(Path::new("a")), None, "sin plan lanzado");
+        let working = Run::Working {
+            pane: 1,
+            branch: "b1".into(),
+            base: "x".into(),
         };
-        os.close(0);
-        assert!(!os.open && os.list.is_empty());
+        let checking = Run::Checking {
+            pane: None,
+            branch: "b2".into(),
+            base: "x".into(),
+        };
+        os.list[0].plan = vec![
+            (subtask("1"), done(None, true)),
+            (subtask("2"), working),
+            (subtask("3"), checking),
+            // Terminó sin commits: no cuenta como terminada (bloquea a las que dependen de ella).
+            (subtask("4"), done(Some(0), false)),
+            (subtask("5"), Run::Waiting),
+        ];
+        let progress = Progress {
+            done: 1,
+            total: 5,
+            working: 2,
+            paused: false,
+        };
+        assert_eq!(os.progress(Path::new("A")), Some(progress));
+        for (_, run) in &mut os.list[0].plan {
+            *run = done(Some(0), true);
+        }
+        os.list[0].paused = true;
+        let progress = Progress {
+            done: 5,
+            total: 5,
+            working: 0,
+            paused: true,
+        };
+        assert_eq!(os.progress(Path::new("a")), Some(progress));
     }
 
     #[test]
@@ -2164,6 +2624,7 @@ mod tests {
         let finished = vec![Stored {
             dir: PathBuf::from("a"),
             prefs: Prefs::default(),
+            title: String::new(),
             plan: vec![(subtask("a"), done(Some(0), true))],
         }];
         assert!(Orchestrators::from_stored(finished).list.is_empty());
@@ -2218,6 +2679,22 @@ mod tests {
         assert_eq!(unread, vec![newer]);
         // Lo que ni es JSON (se cortó al escribirse) no se confunde con una lista vacía.
         assert!(split_stored("[{\"dir\": \"a\", \"pla").is_none());
+    }
+
+    #[test]
+    fn saved_claude_models_move_to_their_family() {
+        let mut prefs = Prefs {
+            planner: Some("claude-fable-5-2".into()),
+            excluded: HashSet::from(["claude-haiku-5-5".into(), "codex".into()]),
+            history: Vec::new(),
+        };
+        prefs.update_ids(&crate::config::Settings::default());
+        assert_eq!(prefs.planner.as_deref(), Some("claude-fable"));
+        let off = HashSet::from(["claude-haiku".to_string(), "codex".to_string()]);
+        assert_eq!(prefs.excluded, off);
+        // El planificador convertido existe: no cae al primero de la lista.
+        let all = crate::orchestrator::all_planners();
+        assert!(all.iter().any(|p| Some(&p.id) == prefs.planner.as_ref()));
     }
 
     #[test]

@@ -38,7 +38,7 @@ Read it before you change the file: it is the real documentation.
   OSC 133 marks the shell sends), [`input.rs`](src/input.rs) (keyboard and mouse to bytes),
   [`links.rs`](src/links.rs) (Ctrl+click on URLs and `file:line` paths), and the shell integration
   scripts that emit those marks: [`shell_integration.ps1`](src/shell_integration.ps1),
-  [`.zsh`](src/shell_integration.zsh) and [`.bash`](src/shell_integration.bash).
+  [`shell_integration.zsh`](src/shell_integration.zsh) and [`shell_integration.bash`](src/shell_integration.bash).
 - **How it looks**: [`colors.rs`](src/colors.rs) (themes, the ANSI palette, truecolor, minimum
   contrast), [`fonts.rs`](src/fonts.rs), [`renderer.rs`](src/renderer.rs) (wgpu over DirectX 12 on
   Windows and Metal on macOS, OpenGL as fallback), [`backdrop.rs`](src/backdrop.rs) (Mica, acrylic,
@@ -51,24 +51,27 @@ Read it before you change the file: it is the real documentation.
   - Window chrome: `titlebar` (Orion draws its own title bar), `sidebar` (tabs grouped by repository,
     with right-click rename and colour), `chrome` (icons and text shared by the title bar and the
     sidebar), `overlay` (the base of every floating window), `palette` (the command palette),
-    `macmenu` (the macOS menu bar only), `home` (the empty start screen), `project` (New project).
+    `macmenu` (the macOS menu bar only), `home` (the empty start screen), `project` (New project),
+    `restore` (reopens tabs on startup, also after a crash).
   - Settings: `settings` (sections on the left, the chosen one on the right), with `settings_agents`,
     `settings_assistant` and `settings_usage`, and `menu` (theme, font and size pickers).
   - Terminal panes: `session` (one tab: its shell, grid, blocks and keyboard), `panes` (splits, as a
     tree), `render` (draws a terminal: `render/grid_build` takes the snapshot of the grid,
     `render/grid_frame` is the contract both renderers read, and the grid is drawn by
-    `paint_grid_egui` or on the GPU by `render/gpu`, with wgpu; `render/frame_cost` and
-    `render/gpu/cost` measure them), `frame_stats` (`ORION_FRAME_STATS=1`), `agentbar` (the band
-    above each agent pane), `assist` (the assistant's hint and card inside a tab).
+    `paint_grid_egui` or on the GPU by `render/gpu`, with wgpu; `render/frame_cost`,
+    `render/golden` (egui regression hashes) and `render/gpu/cost` measure them), `frame_stats`
+    (`ORION_FRAME_STATS=1`), `agentbar` (the band above each agent pane), `assist` (the assistant's
+    hint and card inside a tab).
   - Views: `review` ("View changes" of a worktree tab: merge it or discard it), `usage_panel`
     (today's usage).
   - Git graph: `graph` (rows and lanes), `graph_actions` (action bar, WIP commit panel, context
     menus, PR form), `graph_panels` (refs on the left, commit detail on the right).
   - File map: `file_graph` (the interactive view) and `file_graph/sim` (its physics, Barnes–Hut for
     big projects).
-  - Orchestrator window: `orchestrate` (state and actions; one orchestrator per project), with
-    `orchestrate/view` (only draws: the requests come back as an `Intent`, applied by
-    `orchestrate_window`), `orchestrate/review` ("Review changes" for one subtask),
+  - Orchestrator tab: `orchestrate` (state and actions; one orchestrator per project, each shown in
+    its own tab, `Content::Orchestrate`), with `orchestrate/view` (only draws: the requests come
+    back as an `Intent`, applied by `orchestrate_tab`), `orchestrate/review` ("Review changes" for
+    one subtask),
     `orchestrate/graph` (the geometry of the dependency lines) and `orchestrate/cleanup` ("Clean up"
     a finished plan).
 - **Agents**: [`agents.rs`](src/agents.rs) (agent profiles and the `PROVIDERS` catalog of CLIs),
@@ -81,7 +84,8 @@ Read it before you change the file: it is the real documentation.
   [`cli_models.rs`](src/cli_models.rs) (the models each CLI offers),
   [`local_models.rs`](src/local_models.rs) (Ollama models and templates),
   [`file_graph.rs`](src/file_graph.rs) (reads the files and their links for the orchestrator and the
-  map; no egui here), and [`project_map.rs`](src/project_map.rs) (this file: find it, generate it,
+  map, with its incremental cache in `file_graph/cache.rs` and pure queries in `file_graph/query.rs`;
+  no egui here), and [`project_map.rs`](src/project_map.rs) (this file: find it, generate it,
   write the pointers).
 - **Usage**: [`usage.rs`](src/usage.rs) (tokens and cost, read from the session files that Claude
   Code and Codex leave on disk; daily limits).
@@ -91,7 +95,7 @@ Read it before you change the file: it is the real documentation.
 - **Git**: [`git.rs`](src/git.rs) (the one place that runs git, so it never waits on a credential or
   an editor), [`git_graph.rs`](src/git_graph.rs) (reads the graph),
   [`git_ops.rs`](src/git_ops.rs) (operations), and the tab in `src/app/graph*.rs`.
-- **The rest**: [`update.rs`](src/update.rs) (self-update from GitHub Releases),
+- **The rest**: [`update.rs`](src/update.rs) (self-update from downloads.orioncat.app),
   [`i18n.rs`](src/i18n.rs) (languages), [`process.rs`](src/process.rs) (launches programs without a
   console window), [`paths.rs`](src/paths.rs) (compares paths written in different ways),
   [`scripts/`](scripts) (packaging for each platform, and the icon and logo generators),
@@ -112,6 +116,21 @@ Orion reads these files from the project it is running in:
 - `.worktreeinclude`: git-ignored files to copy into new worktrees, such as `.env`.
 
 Worktrees live in `.orion/worktrees/<task>-N`, on branches named `orion/<task>-N`.
+
+### Dependency graph cache and CLI
+
+Orion caches each repository's dependency graph centrally under `config::data_file("graphs")`
+(`graphs/<id>.json` and `graphs/index.json` in Orion's data folder, never inside the repository).
+Reloads reuse unchanged files by `(size, mtime)` and incrementally re-parse modified ones.
+
+From the terminal, agents and users can inspect the cached graph with the `orion graph` subcommand:
+
+- `orion graph query <file>`: incoming and outgoing dependencies of a file without scanning the
+  whole repo.
+- `orion graph summary`: totals, top hubs and folder-to-folder dependencies.
+- `orion graph path <from> <to>`: shortest directed dependency path between two files.
+- `orion graph refresh`: rebuild or incrementally update the cached graph for the current repo.
+- `orion graph list` / `orion graph clear`: list or clear cached graphs.
 
 ## Project map
 
@@ -137,6 +156,7 @@ rest of the file is written by people.
 
 - `ci.yml` — CI: en cada PR a develop, revisa que Orion compile, esté formateado, sin advertencias y con los tests en verde
 - `claude.yml`
+- `main-source.yml` — Los PR hacia main solo pueden salir de develop (check obligatorio en el ruleset de main)
 - `pages.yml` — Pages: compila la landing (site/, Astro) y la publica en https://orioncat.app (dominio en Settings → Pages; el DNS está en Cloudflare)
 - `release.yml` — Release: al subir un tag v* (ej. v0.1.0), compila Orion para Windows, macOS y Linux, arma los archivos y los publica juntos en una sola…
 
@@ -152,6 +172,7 @@ rest of the file is written by people.
 
 - `agent-providers.md` — Agents and executors
 - `configuration.md` — Configuration reference
+- `ctrl-c-y-sesion-informe.md` — Report: Ctrl+C closing Orion, and restoring tabs after a crash
 - `estructura-informe.md` — Structure report
 - `qa-informe.md` — QA report: bugs, gaps and improvements
 
@@ -209,7 +230,7 @@ rest of the file is written by people.
 - `shell_integration.bash` — Integración de Orion con bash: las mismas marcas OSC 133 que shell_integration.zsh
 - `shell_integration.ps1` — Integración de Orion con PowerShell
 - `shell_integration.zsh` — Orion shell integration for zsh
-- `update.rs` — Actualizador: busca una versión más nueva en GitHub Releases y la instala sin salir de Orion
+- `update.rs` — Actualizador: busca una versión más nueva en downloads.orioncat.app y la instala sin salir de Orion
 - `usage.rs` — Consumo: cuántos tokens gastó cada agente y cuánto cuestan, leyendo lo que cada herramienta deja en disco, sin pedirle nada a ninguna API.…
 - `worktree.rs` — Git y worktrees: dónde trabaja cada agente (`.orion/worktrees/<tarea>-N`, rama `orion/…`) y cómo se fusiona, integra o borra su trabajo.…
 
@@ -219,18 +240,20 @@ rest of the file is written by people.
 - `assist.rs` — El asistente en una pestaña. Cuando un comando falla no se pregunta nada todavía: a la derecha del prompt aparece, tenue, «⌘I Preguntar al…
 - `chrome.rs` — Small pieces shared by Orion's own UI (the title bar and the sidebar): icons and text
 - `file_graph.rs` — Vista interactiva del grafo de archivos (estilo Obsidian): simulación física force-directed con Barnes-Hut para proyectos grandes, cámara…
+- `frame_stats.rs` — Diagnóstico de frames en la app real: con `ORION_FRAME_STATS=1`, cada 5 segundos Orion imprime cuántos frames dibujó y cuánta CPU le…
 - `graph.rs` — La vista "Grafo": las ramas y los commits del repo, uno por fila, en cuatro columnas (refs, grafo, mensaje y fecha) que nunca se pisan
 - `graph_actions.rs` — Las acciones de git de la pestaña Grafo: la barra de arriba, el panel de commit (WIP), los menús de clic derecho, la franja de conflictos y…
 - `graph_panels.rs` — Los paneles de la pestaña Grafo: a la izquierda las refs del repo (ramas, tags, stashes y worktrees) y a la derecha el detalle del commit…
 - `home.rs` — El inicio vacío: lo que se ve cuando no hay ninguna terminal abierta. Va al estilo de las pantallas de inicio de Linear, Zed o Claude: el…
 - `macmenu.rs` — macOS: las opciones de Orion van en la barra de menú del sistema (la de la manzana), no en la ventana. Los atajos del menú (Cmd+Shift+T,…
 - `menu.rs` — Ventana de configuración (Ctrl+, o Cmd+, en Mac, o clic derecho): el tema y elegir, agrandar y agregar fuentes
-- `orchestrate.rs` — La ventana del orquestador: escribes la tarea, Claude Code la planifica en un hilo aparte, revisas y editas las subtareas, sus modelos y…
-- `overlay.rs` — La base común de las ventanas flotantes (paleta, orquestador, nuevo proyecto, ver cambios y los diálogos del Grafo): el fondo atenuado, el…
+- `orchestrate.rs` — El orquestador, en su pestaña: escribes la tarea, Claude Code la planifica en un hilo aparte, revisas y editas las subtareas, sus modelos y…
+- `overlay.rs` — La base común de las ventanas flotantes (paleta, nuevo proyecto, ver cambios y los diálogos del Grafo): el fondo atenuado, el panel con su…
 - `palette.rs` — Paleta de comandos (Ctrl+Shift+P; Cmd+Shift+P en Mac): buscar cualquier acción de Orion por su nombre
 - `panes.rs` — Splits: la vista reparte su espacio entre varias pestañas, una por panel (cada hoja es el `id` de una pestaña; ver `Orion::view`)
 - `project.rs` — La ventana de "Nuevo proyecto": un repo y uno o varios agentes, cada uno en su pestaña
 - `render.rs` — Dibujar la terminal: celdas con sus colores y estilos, cursor, selección y mouse
+- `restore.rs` — Volver a abrir las pestañas al abrir Orion, también después de un cierre inesperado
 - `review.rs` — La ventana "Ver cambios" de una pestaña con worktree: qué hizo el agente en su rama, y desde ahí fusionarla o descartarla
 - `session.rs` — Una pestaña: su shell, su grilla, sus bloques y lo que pasa con el teclado adentro
 - `settings.rs` — Ventana de configuración: una barra de secciones a la izquierda y los ajustes de la elegida a la derecha
@@ -250,7 +273,26 @@ rest of the file is written by people.
 - `cleanup.rs` — «Limpiar» un plan terminado: cierra las pestañas de sus agentes, borra sus worktrees y las ramas ya integradas, y olvida el plan. Nunca…
 - `graph.rs` — La geometría del grafo de dependencias (al estilo `git log --graph`): qué líneas van en el margen izquierdo de las tarjetas y en qué…
 - `review.rs` — «Revisar cambios»: la vista grande de lo que hizo el agente de una subtarea, para validarlo antes de aprobarlo. A la izquierda sus commits…
-- `view.rs` — Cómo se ve el orquestador: un panel por pasos (describir, revisar el plan, en marcha) y, con más de un proyecto, una fila de pestañas…
+- `view.rs` — Cómo se ve el orquestador en su pestaña, que ocupa toda la ventana
+
+**src/app/render**
+
+- `frame_cost.rs` — Cuánto le cuesta a la CPU un frame de la terminal, medido sin ventana
+- `golden.rs` — La red de seguridad del dibujo con egui: los triángulos exactos de unas pantallas fijas
+- `gpu.rs` — La grilla de la terminal dibujada en la GPU: una instancia por cosa que se ve (fondo, bloque, glifo, línea) en un buffer persistente, un…
+- `grid_build.rs` — La foto de la grilla (`GridFrame`) a partir del `Term`: qué filas se ven, dónde va cada una y cómo se ve cada celda, con los colores ya…
+- `grid_frame.rs` — Lo que muestra la grilla de la terminal en un frame, ya resuelto: el contrato entre quien lee el `Term` y quien lo dibuja
+
+**src/app/render/gpu**
+
+- `atlas.rs` — Un atlas de glifos: una textura de la GPU con su copia en la CPU, repartida en estantes
+- `compare.rs` — La prueba de que la GPU dibuja lo mismo que egui: el mismo `GridFrame` por los dos caminos, a una textura fuera de pantalla con el mismo…
+- `cost.rs` — Cuánto cuesta un frame de la grilla en la GPU, con los mismos escenarios y pantallas que `render::frame_cost` (la línea base del camino de…
+- `glyphs.rs` — De dónde salen los glifos: un `epaint::Fonts` propio, con las mismas fuentes y opciones que el `egui::Context`, y lo que dibuja copiado a…
+- `headless.rs` — Lo que comparten los tests de la GPU: un dispositivo de wgpu sin ventana, un `egui::Context` con las fuentes de Orion, la grilla dibujada…
+- `pane.rs` — Lo que la GPU guarda de un panel (un split): las instancias de cada fila en un buffer persistente, y qué subir en cada frame
+- `pipeline.rs` — El pipeline de wgpu de la grilla: un solo shader (`grid.wgsl`) y un solo tipo de instancia para todo lo que tiene la grilla, así cada panel…
+- `row.rs` — Una fila de la grilla convertida en instancias: lo que la GPU dibuja, con la misma geometría que sale de teselar las formas de…
 
 **src/i18n**
 
@@ -262,7 +304,7 @@ rest of the file is written by people.
 **src/orchestrator**
 
 - `catalog.rs` — Qué hay para planificar y ejecutar: los planificadores de cada CLI y el catálogo de ejecutores, con lo que está instalado y lo que no
-- `launch.rs` — Poner en marcha una subtarea y comprobar lo que dejó: su worktree (con las ramas de sus dependencias), el comando que se escribe en la…
+- `launch.rs` — Poner en marcha una subtarea y comprobar lo que dejó: su worktree (con las ramas de sus dependencias), la tarea que le deja en…
 
 <!-- /orion:mapa -->
 

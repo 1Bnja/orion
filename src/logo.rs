@@ -18,6 +18,7 @@ pub(crate) enum Logo {
     Goose,
     Kimi,
     Ollama,
+    Antigravity,
     /// Cualquier otro agente: una ventana de terminal.
     Generic,
 }
@@ -41,6 +42,7 @@ impl Logo {
             Self::Goose => include_str!("../assets/agents/goose.svg"),
             Self::Kimi => include_str!("../assets/agents/kimi.svg"),
             Self::Ollama => include_str!("../assets/agents/ollama.svg"),
+            Self::Antigravity => include_str!("../assets/agents/antigravity.svg"),
             Self::Generic => include_str!("../assets/agents/generic.svg"),
         }
     }
@@ -108,7 +110,7 @@ fn winding(shapes: &[Vec<(f32, f32)>], x: f32, y: f32) -> i32 {
 mod tests {
     use super::*;
 
-    const ALL: [Logo; 12] = [
+    const ALL: [Logo; 13] = [
         Logo::Claude,
         Logo::Gemini,
         Logo::Codex,
@@ -120,6 +122,7 @@ mod tests {
         Logo::Goose,
         Logo::Kimi,
         Logo::Ollama,
+        Logo::Antigravity,
         Logo::Generic,
     ];
 
@@ -157,5 +160,7 @@ mod tests {
         assert_eq!(at(Logo::Copilot, 7, 9), 0); // un cristal de las antiparras
         assert_eq!(at(Logo::Copilot, 9, 14), 255); // un ojo: otro <path>, dentro del hueco
         assert_eq!(at(Logo::Kimi, 20, 3), 255); // el punto de la K
+        assert_eq!(at(Logo::Antigravity, 12, 18), 0); // bajo el arco de la A
+        assert_eq!(at(Logo::Antigravity, 12, 6), 255); // la punta del arco
     }
 }

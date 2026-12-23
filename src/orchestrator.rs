@@ -134,12 +134,14 @@ fn read_trimmed(path: &Path) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// Las instrucciones para el planificador, con la tarea al final. `schema` va en el texto para los
+/// Las instrucciones para el planificador, con la tarea al final. `graph_digest` aporta un resumen
+/// compacto del grafo de dependencias cuando está disponible, y `schema` va en el texto para los
 /// CLIs que no pueden hacerlo cumplir.
 fn instructions(
     task: &str,
     executors: &[Executor],
     map: Option<&str>,
+    graph_digest: Option<&str>,
     schema: Option<&str>,
 ) -> String {
     let answer = schema.map_or_else(String::new, |s| {
@@ -151,6 +153,18 @@ fn instructions(
     let models: Vec<String> = (executors.iter())
         .map(|e| format!("- {}: {}", e.id, e.use_for))
         .collect();
+    let map_note = map.map_or_else(String::new, |m| {
+        format!(
+            "El repo tiene {m} en la raíz, con su estructura y sus convenciones: léelo antes de \
+             dividir la tarea. No lo repitas en los prompts, que cada agente lo lee igual.\n"
+        )
+    });
+    let graph_note = graph_digest
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map_or_else(String::new, |d| {
+            format!("Resumen del grafo de dependencias del repo:\n{d}\n")
+        });
     format!(
         "Eres el planificador de Orion. Divide la tarea de abajo en subtareas que distintos agentes \
          hagan en paralelo, cada uno en su propia rama de git. Prefiere subtareas independientes. \
@@ -171,15 +185,89 @@ fn instructions(
          que de verdad tocará.\n\
          Cada prompt tiene que nombrar las funciones y los tipos que hay que cambiar: lo que \
          leíste no les llega a los agentes.\n\
-         {}Si conviene, la última subtarea puede ser una revisión del conjunto que dependa de las demás.\n\
+         {map_note}{graph_note}Si conviene, la última subtarea puede ser una revisión del conjunto que dependa de las demás.\n\
          Escribe títulos y prompts en el idioma de la tarea.\n{answer}\nTarea:\n{task}",
         models.join("\n"),
-        map.map_or_else(String::new, |m| {
-            format!(
-                "El repo tiene {m} en la raíz, con su estructura y sus convenciones: léelo antes de \
-                 dividir la tarea. No lo repitas en los prompts, que cada agente lo lee igual.\n"
-            )
-        })
+    )
+}
+
+/// Lo que se adjunta a la tarea con el «+» de su caja (o, una imagen, pegándola).
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Attachment {
+    /// Una captura o imagen: una ruta absoluta (las pegadas se guardan como PNG en temp).
+    Image(PathBuf),
+    /// Un archivo o una carpeta del proyecto, relativos a su raíz: así valen igual en cada
+    /// worktree. Si se eligió algo de fuera del repo, queda la ruta absoluta.
+    File(PathBuf),
+    Folder(PathBuf),
+    /// Un documento de fuera del repo (una especificación, notas): una ruta absoluta.
+    Document(PathBuf),
+    /// Un issue, un PR o una página de referencia.
+    Link(String),
+}
+
+impl Attachment {
+    /// Lo que se muestra y se le pasa al planificador.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::Image(p) | Self::File(p) | Self::Folder(p) | Self::Document(p) => {
+                p.display().to_string()
+            }
+            Self::Link(url) => url.clone(),
+        }
+    }
+
+    /// Un archivo o carpeta elegido en `dir` (el repo), relativo a él si está adentro.
+    pub(crate) fn in_project(dir: &Path, path: PathBuf, folder: bool) -> Self {
+        let path = path
+            .strip_prefix(dir)
+            .map(Path::to_path_buf)
+            .unwrap_or(path);
+        if folder {
+            Self::Folder(path)
+        } else {
+            Self::File(path)
+        }
+    }
+}
+
+/// La tarea tal como la recibe el planificador: el texto y, por tipo, lo adjuntado. Las imágenes y
+/// los documentos van con su ruta absoluta (los agentes corren en worktrees de otra carpeta); los
+/// archivos del proyecto, relativos a la raíz, que es la misma en cada worktree. Sin adjuntos, es
+/// el mismo texto.
+pub(crate) fn with_attachments(task: &str, attached: &[Attachment]) -> String {
+    let section = |title: &str, keep: fn(&Attachment) -> bool| {
+        let list: Vec<String> = (attached.iter())
+            .filter(|a| keep(a))
+            .map(|a| format!("- {}", a.text()))
+            .collect();
+        (!list.is_empty()).then(|| format!("{title}\n{}", list.join("\n")))
+    };
+    let sections: Vec<String> = [
+        section(
+            "Imágenes adjuntas (léelas con tu herramienta de leer archivos):",
+            |a| matches!(a, Attachment::Image(_)),
+        ),
+        section(
+            "Archivos y carpetas del proyecto a tener en cuenta (rutas desde la raíz del repo):",
+            |a| matches!(a, Attachment::File(_) | Attachment::Folder(_)),
+        ),
+        section("Documentos adjuntos (léelos antes de planificar):", |a| {
+            matches!(a, Attachment::Document(_))
+        }),
+        section("Enlaces de referencia:", |a| {
+            matches!(a, Attachment::Link(_))
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if sections.is_empty() {
+        return task.to_string();
+    }
+    format!(
+        "{task}\n\n{}\nSi una subtarea necesita algo de esto, pon su ruta o su enlace en su prompt.",
+        sections.join("\n\n")
     )
 }
 
@@ -204,16 +292,19 @@ pub(crate) fn plan(
     planner_cli: &PlannerCli,
     planner: &Planner,
     catalog: &[Executor],
+    graph: Option<&FileGraph>,
 ) -> Result<(Vec<Subtask>, Vec<String>), String> {
     let executors = installed(catalog);
     let (schema, name) = (schema(&executors), planner_cli.name.as_str());
     // Claude y Antigravity hacen cumplir el esquema y lo devuelven en `structured_output`.
     let enforced = matches!(planner_cli.binary, "claude" | "agy");
     let map = crate::project_map::find(dir);
+    let digest = graph.map(|g| crate::file_graph::planner_digest(g, 8));
     let prompt = instructions(
         task,
         &executors,
         map,
+        digest.as_deref(),
         (!enforced).then_some(schema.as_str()),
     );
     let mut cmd = program(planner_cli)?;
@@ -515,7 +606,7 @@ pub(crate) fn map_files(subtasks: &mut [Subtask], root: &Path, graph: Option<&Fi
 }
 
 /// Todo lo que espera cada subtarea, directa o transitivamente.
-fn waits(plan: &[Subtask]) -> Vec<Vec<usize>> {
+pub(crate) fn waits(plan: &[Subtask]) -> Vec<Vec<usize>> {
     // `after` solo apunta hacia atrás: una pasada alcanza.
     let mut waits: Vec<Vec<usize>> = Vec::with_capacity(plan.len());
     for s in plan {
@@ -561,32 +652,43 @@ pub(crate) fn forbid_parallel(plan: &mut [Subtask]) {
     }
 }
 
-/// Los pares de subtareas que correrían en paralelo (ninguna espera a la otra, ni a través de
-/// terceras) y pueden chocar: `(a, b, por qué)`, con `a < b`.
+/// Lo que pueden pisar subtareas que correrían en paralelo (ninguna espera a la otra, ni a través
+/// de terceras): cada archivo que tocan dos o más, con cuáles lo tocan, y, si un par no comparte
+/// archivos, el primer import entre lo de una y lo de la otra («a.md → b.md»). Encadenarlas lo
+/// resuelve.
 /// ponytail: recorre todas las aristas por cada par en cada frame; con 6 subtareas alcanza.
-pub(crate) fn clashes(plan: &[Subtask], graph: Option<&FileGraph>) -> Vec<(usize, usize, String)> {
+pub(crate) fn clashes(plan: &[Subtask], graph: Option<&FileGraph>) -> Vec<(String, Vec<usize>)> {
     let waits = waits(plan);
-    let mut found = Vec::new();
+    let mut found: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut add =
+        |label: String, a: usize, b: usize| match found.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, who)) => who.extend([a, b]),
+            None => found.push((label, vec![a, b])),
+        };
     for (b, second) in plan.iter().enumerate() {
         for (a, first) in plan.iter().enumerate().take(b) {
             if waits[b].contains(&a) {
                 continue;
             }
             let (x, y) = (&first.files, &second.files);
-            let shared = x.iter().find(|f| y.contains(f));
-            let why = shared.map(|f| format!("tocan {f}")).or_else(|| {
-                let g = graph?;
+            let shared: Vec<&String> = x.iter().filter(|f| y.contains(f)).collect();
+            shared.iter().for_each(|f| add((*f).clone(), a, b));
+            let crossed = graph.filter(|_| shared.is_empty()).and_then(|g| {
                 g.edges.iter().find_map(|e| {
                     let (from, to) = (&g.nodes[e.from].path, &g.nodes[e.to].path);
                     let crossed = (x.contains(from) && y.contains(to))
                         || (y.contains(from) && x.contains(to));
-                    crossed.then(|| format!("pueden chocar: {from} usa {to}"))
+                    crossed.then(|| format!("{from} → {to}"))
                 })
             });
-            if let Some(why) = why {
-                found.push((a, b, why));
+            if let Some(label) = crossed {
+                add(label, a, b);
             }
         }
+    }
+    for (_, who) in &mut found {
+        who.sort_unstable();
+        who.dedup();
     }
     found
 }
@@ -756,7 +858,7 @@ mod tests {
         assert_eq!(unique.len(), all.len());
         // Sin caché de Codex queda la lista de siempre, con Opus primero.
         let plain = build_planners(&[], &[]);
-        assert_eq!(plain[0].id, "claude-opus-5-5");
+        assert_eq!(plain[0].id, "claude-opus");
         assert_eq!(plain.iter().filter(|p| p.binary == "codex").count(), 1);
     }
 
@@ -773,7 +875,7 @@ mod tests {
         let all = ids(&Settings::default(), &models);
         // Claude: sus modelos, sin un «Claude Code» con el modelo por defecto.
         assert!(!all.iter().any(|id| id == "claude-code"));
-        assert!(CLAUDE.iter().all(|(id, _)| all.iter().any(|a| a == id)));
+        assert!(CLAUDE.iter().all(|(id, ..)| all.iter().any(|a| a == id)));
         // Codex: un ejecutor por modelo, y ya no el genérico.
         assert!(all.iter().any(|id| id == "codex-gpt-a"));
         assert!(all.iter().any(|id| id == "codex-gpt-b"));
@@ -846,10 +948,7 @@ mod tests {
             args("codex-gpt-a"),
             ["exec", "-m", "gpt-a", "--sandbox", "read-only", "-"]
         );
-        assert_eq!(
-            args("claude-haiku-5-5")[..3],
-            ["-p", "--model", "claude-haiku-5-5"]
-        );
+        assert_eq!(args("claude-haiku")[..3], ["-p", "--model", "haiku"]);
         assert_eq!(
             args("gemini"),
             ["--approval-mode", "plan", "-p", "Responde"]
@@ -1054,7 +1153,7 @@ executor = "mi-agente --interactive {prompt}"
         let items: Vec<String> = after
             .iter()
             .map(|a| {
-                format!(r#"{{"title":"T","prompt":"p","executor":"claude-haiku-5-5","after":{a}}}"#)
+                format!(r#"{{"title":"T","prompt":"p","executor":"claude-haiku","after":{a}}}"#)
             })
             .collect();
         format!(
@@ -1076,7 +1175,7 @@ executor = "mi-agente --interactive {prompt}"
         // Sin `after`, independiente.
         let out = format!(
             r#"{{"structured_output":{{"subtasks":[{}]}}}}"#,
-            subtask("claude-haiku-5-5")
+            subtask("claude-haiku")
         );
         assert!(
             parse_plan(&out, &legacy_catalog(&[]), "Claude Code").unwrap()[0]
@@ -1316,7 +1415,7 @@ executor = "mi-agente --interactive {prompt}"
     fn the_plan_comes_in_structured_output() {
         let out = format!(
             r#"{{"type":"result","is_error":false,"result":"…","structured_output":{{"subtasks":[{}]}}}}"#,
-            subtask("claude-haiku-5-5")
+            subtask("claude-haiku")
         );
         let plan = parse_plan(&out, &legacy_catalog(&[]), "Claude Code").unwrap();
         assert_eq!(plan.len(), 1);
@@ -1349,12 +1448,12 @@ executor = "mi-agente --interactive {prompt}"
                 .contains("Not logged in")
         );
         assert!(parse_plan("no es json", &legacy_catalog(&[]), "Claude Code").is_err());
-        let text = "Listo:\n```json\n{\"subtasks\":[{\"title\":\"T\",\"prompt\":\"p\",\"executor\":\"claude-haiku-5-5\"}]}\n```";
+        let text = "Listo:\n```json\n{\"subtasks\":[{\"title\":\"T\",\"prompt\":\"p\",\"executor\":\"claude-haiku\"}]}\n```";
         assert_eq!(
             parse_text_plan(text, &legacy_catalog(&[]), "Gemini").unwrap()[0].title,
             "T"
         );
-        let agy = r#"{"status":"SUCCESS","response":"","structured_output":{"subtasks":[{"title":"T","prompt":"p","executor":"claude-haiku-5-5"}]}}"#;
+        let agy = r#"{"status":"SUCCESS","response":"","structured_output":{"subtasks":[{"title":"T","prompt":"p","executor":"claude-haiku"}]}}"#;
         assert_eq!(
             parse_plan(agy, &legacy_catalog(&[]), "Antigravity").unwrap()[0].title,
             "T"
@@ -1374,7 +1473,7 @@ executor = "mi-agente --interactive {prompt}"
         let schema: serde_json::Value = serde_json::from_str(&schema(&all)).unwrap();
         let ids = &schema["properties"]["subtasks"]["items"]["properties"]["executor"]["enum"];
         assert_eq!(ids.as_array().unwrap().len(), 4);
-        assert!(instructions("x", &all, None, None).contains("- junie: mix"));
+        assert!(instructions("x", &all, None, None, None).contains("- junie: mix"));
     }
 
     fn executor(id: &str, use_for: &str, command: &str) -> Executor {
@@ -1389,13 +1488,10 @@ executor = "mi-agente --interactive {prompt}"
     fn the_catalog_has_claude_and_the_configured_ones() {
         let ids = |c: &[Executor]| c.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
         let base = legacy_catalog(&[]);
-        assert_eq!(
-            ids(&base),
-            ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
-        );
-        assert_eq!(base[1].command, "claude --model claude-sonnet-5-5 {prompt}");
+        assert_eq!(ids(&base), ["claude-opus", "claude-sonnet", "claude-haiku"]);
+        assert_eq!(base[1].command, "claude --model sonnet {prompt}");
         // Uno nuevo se agrega; uno con el id de uno de Claude lo reemplaza.
-        let own = executor("claude-haiku-5-5", "otro", "mi-haiku {prompt}");
+        let own = executor("claude-haiku", "otro", "mi-haiku {prompt}");
         let plus = legacy_catalog(&[executor("opencode", "barato", "opencode"), own.clone()]);
         assert_eq!(plus.len(), 4);
         assert_eq!(plus[2], own);
@@ -1415,6 +1511,27 @@ executor = "mi-agente --interactive {prompt}"
         );
         let with = legacy_catalog(&[executor("junie", "x", "junie")]);
         assert!(parse_plan(&out, &with, "Claude Code").is_ok());
+    }
+
+    #[test]
+    fn attachments_reach_the_planner_grouped_by_kind() {
+        assert_eq!(with_attachments("Arregla esto", &[]), "Arregla esto");
+        let shot = std::env::temp_dir().join("imagen-1.png");
+        let repo = std::env::temp_dir().join("repo");
+        let attached = [
+            Attachment::Image(shot.clone()),
+            Attachment::in_project(&repo, repo.join("src").join("config.rs"), false),
+            Attachment::Link("https://example.com/issue/1".into()),
+        ];
+        let text = with_attachments("Arregla esto", &attached);
+        assert!(text.starts_with("Arregla esto\n"), "{text}");
+        assert!(shot.is_absolute());
+        assert!(text.contains(&format!("- {}", shot.display())), "{text}");
+        // El archivo del proyecto va relativo a la raíz: vale igual en cada worktree.
+        let file = Path::new("src").join("config.rs");
+        assert!(text.contains(&format!("- {}\n", file.display())), "{text}");
+        assert!(text.contains("- https://example.com/issue/1"), "{text}");
+        assert!(!text.contains("Documentos adjuntos"), "{text}");
     }
 
     #[test]
@@ -1521,8 +1638,47 @@ executor = "mi-agente --interactive {prompt}"
     #[test]
     fn the_planner_is_told_about_the_map_only_when_there_is_one() {
         let all = legacy_catalog(&[]);
-        assert!(instructions("x", &all, Some("AGENTS.md"), None).contains("AGENTS.md"));
-        assert!(!instructions("x", &all, None, None).contains(".md"));
+        assert!(instructions("x", &all, Some("AGENTS.md"), None, None).contains("AGENTS.md"));
+        assert!(!instructions("x", &all, None, None, None).contains(".md"));
+    }
+
+    #[test]
+    fn the_planner_gets_the_graph_digest_only_when_present() {
+        let all = legacy_catalog(&[]);
+        let graph = crate::file_graph::build_from_sources(
+            PathBuf::new(),
+            &[("src/a.rs", "mod b;"), ("src/b.rs", "")],
+        );
+        let digest = crate::file_graph::planner_digest(&graph, 8);
+        let with = instructions("x", &all, None, Some(&digest), None);
+        assert!(with.contains("Resumen del grafo"), "{with}");
+        assert!(with.contains(&digest), "{with}");
+        let without = instructions("x", &all, None, None, None);
+        assert!(!without.contains("Resumen del grafo"), "{without}");
+        let empty = instructions("x", &all, None, Some("   \n"), None);
+        assert!(!empty.contains("Resumen del grafo"), "{empty}");
+    }
+
+    #[test]
+    fn task_file_mentions_orion_graph_query() {
+        let s = Subtask {
+            title: "Cambios".into(),
+            prompt: "Edita src/a.rs".into(),
+            start_here: "Empieza por: src/a.rs.".into(),
+            ..Subtask::default()
+        };
+        let with_files = task_text(&s, None, None, "", None, None);
+        assert!(with_files.contains("orion graph query"), "{with_files}");
+        let empty_files = Subtask {
+            title: "Cambios".into(),
+            prompt: "Edita src/a.rs".into(),
+            ..Subtask::default()
+        };
+        let without_files = task_text(&empty_files, None, None, "", None, None);
+        assert!(
+            without_files.contains("orion graph query"),
+            "{without_files}"
+        );
     }
 
     #[test]
@@ -1653,14 +1809,28 @@ executor = "mi-agente --interactive {prompt}"
         assert_eq!(
             clashes(&plan, Some(&graph)),
             [
-                (0, 2, "pueden chocar: a.md usa b.md".to_string()),
-                (1, 2, "tocan c.md".to_string()),
+                ("a.md → b.md".to_string(), vec![0, 2]),
+                ("c.md".to_string(), vec![1, 2]),
             ]
         );
         // Encadenar los resuelve, también cuando la espera es a través de otra.
         toggle_dependency(&mut plan, 0, 1).unwrap();
         toggle_dependency(&mut plan, 1, 2).unwrap();
         assert!(clashes(&plan, Some(&graph)).is_empty());
+    }
+
+    #[test]
+    fn a_file_touched_by_several_parallel_subtasks_is_one_row() {
+        let plan = vec![
+            with_files(&["cli.py"], &[]),
+            with_files(&["cli.py"], &[]),
+            with_files(&["cli.py", "x.py"], &[0]),
+        ];
+        // #2 espera a #0, pero corre junto a #1: los tres están en la fila.
+        assert_eq!(
+            clashes(&plan, None),
+            [("cli.py".to_string(), vec![0, 1, 2])]
+        );
     }
 
     #[test]
@@ -1678,8 +1848,9 @@ executor = "mi-agente --interactive {prompt}"
         let start = std::time::Instant::now();
         cancel(&planner);
         assert!(planner.lock().unwrap().is_none());
+        // Holgado porque `taskkill` tarda en el CI de Windows; sin cortarlo serían 30 s.
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(5),
+            start.elapsed() < std::time::Duration::from_secs(20),
             "no se cortó"
         );
         cancel(&planner); // sin nada corriendo, no hace nada
@@ -1688,17 +1859,12 @@ executor = "mi-agente --interactive {prompt}"
     #[test]
     fn the_prompt_goes_in_one_quoted_line() {
         let prompt = "Arregla \"el\" test\nde l'app";
-        let command = agent_command(
-            &SHELLS[0],
-            "claude-sonnet-5-5",
-            &legacy_catalog(&[]),
-            prompt,
-        );
+        let command = agent_command(&SHELLS[0], "claude-sonnet", &legacy_catalog(&[]), prompt);
         // PowerShell (Windows) y zsh (Mac) usan comillas simples, cada una con su escape.
         let expected = if cfg!(windows) {
-            "claude --model claude-sonnet-5-5 'Arregla ''el'' test de l''app'"
+            "claude --model sonnet 'Arregla ''el'' test de l''app'"
         } else {
-            r"claude --model claude-sonnet-5-5 'Arregla '\''el'\'' test de l'\''app'"
+            r"claude --model sonnet 'Arregla '\''el'\'' test de l'\''app'"
         };
         assert_eq!(command, expected);
     }
@@ -1736,6 +1902,7 @@ executor = "mi-agente --interactive {prompt}"
 #[ignore]
 fn real_plan() {
     let dir = std::env::current_dir().unwrap();
+    let graph = crate::file_graph::load_cached(&dir).ok().map(|l| l.graph);
     let (plan, offered) = plan(
         "Agrega un comentario de una línea arriba de fn main en src/main.rs",
         &dir,
@@ -1744,6 +1911,7 @@ fn real_plan() {
             .unwrap_or(&all_planners()[0]),
         &Planner::default(),
         &catalog(&Settings::default()),
+        graph.as_ref(),
     )
     .unwrap();
     assert!(!plan.is_empty());

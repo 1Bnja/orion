@@ -7,7 +7,10 @@ use super::chrome::{
     toggle,
 };
 use crate::colors::{mix, readable, surface, theme};
-use crate::file_graph::{FileGraph, FileNode, node_radius};
+use crate::file_graph::{
+    FileGraph, FileNode, LoadSource, LoadedGraph, PinnedPositions, node_context_snippet,
+    node_radius,
+};
 use crate::i18n::{t, tf};
 use crate::links::{self, Link};
 use eframe::egui::epaint::PathShape;
@@ -234,6 +237,13 @@ fn draw_arrow_head(painter: &Painter, tip: Pos2, dir: Vec2, size: f32, color: Co
     ));
 }
 
+/// Acciones que el inspector del nodo seleccionado delega a la pestaña / app.
+#[derive(Default)]
+struct InspectorOutcome {
+    toast: Option<String>,
+    orchestrate: Option<String>,
+}
+
 /// Marco del panel inspector derecho, coherente con `graph_panels.rs`.
 fn inspector_frame() -> egui::Frame {
     egui::Frame::new()
@@ -263,6 +273,35 @@ fn summary_text(graph: &FileGraph, with_truncated: bool) -> String {
     } else {
         base
     }
+}
+
+/// Tooltip del resumen a la derecha: origen de carga en caché y aviso de truncado si corresponde.
+fn summary_tooltip(graph: &FileGraph, source: Option<LoadSource>) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(source) = source {
+        let line = match source {
+            LoadSource::CacheHit => t("Cargado desde caché (sin cambios)").to_string(),
+            LoadSource::Incremental { reparsed, reused } => tf(
+                "Actualización incremental: {reparsed} reanalizados, {reused} reutilizados",
+                &[
+                    ("reparsed", &reparsed.to_string()),
+                    ("reused", &reused.to_string()),
+                ],
+            ),
+            LoadSource::FullBuild => t("Análisis completo (caché actualizado)").to_string(),
+        };
+        parts.push(line);
+    }
+    if graph.truncated > 0 {
+        parts.push(tf(
+            "Se mostraron los primeros {shown} archivos ({omitted} omitidos por el tope).",
+            &[
+                ("shown", &graph.nodes.len().to_string()),
+                ("omitted", &graph.truncated.to_string()),
+            ],
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
 /// Precalcula listas ordenadas de vecinos entrantes y salientes por nodo.
@@ -308,9 +347,15 @@ struct FileGraphView {
 }
 
 impl FileGraphView {
+    #[cfg(test)]
     fn new(graph: FileGraph) -> Self {
+        Self::new_with_pinned(graph, &PinnedPositions::new())
+    }
+
+    fn new_with_pinned(graph: FileGraph, pinned: &PinnedPositions) -> Self {
         let (incoming, outgoing) = build_adjacency(&graph);
-        let sim = Simulation::new(&graph);
+        let mut sim = Simulation::new(&graph);
+        sim.apply_pinned(&graph, pinned);
         Self {
             graph,
             incoming,
@@ -332,14 +377,17 @@ impl FileGraphView {
         }
     }
 
-    /// Reemplaza el grafo tras una recarga conservando preferencias y la selección por ruta.
+    /// Reemplaza el grafo tras una recarga conservando preferencias, selección y nodos fijados por
+    /// ruta.
     fn replace(&mut self, graph: FileGraph) {
         let prev_path = self
             .selected
             .and_then(|i| self.graph.nodes.get(i))
             .map(|n| n.path.clone());
+        let prev_pinned = self.sim.pinned_positions(&self.graph);
         let (incoming, outgoing) = build_adjacency(&graph);
-        let sim = Simulation::new(&graph);
+        let mut sim = Simulation::new(&graph);
+        sim.apply_pinned(&graph, &prev_pinned);
         self.selected = prev_path.and_then(|p| graph.nodes.iter().position(|n| n.path == p));
         if let Some(sel) = self.selected
             && !node_visible(&graph.nodes[sel], self.show_orphans)
@@ -356,6 +404,17 @@ impl FileGraphView {
         self.drag_moved = false;
         self.panning = false;
         self.needs_fit = true;
+        if self.sim.pinned_positions(&self.graph).len() != prev_pinned.len() {
+            self.persist_layout();
+        }
+    }
+
+    /// Guarda en disco las posiciones fijadas del proyecto actual.
+    /// ponytail: corre en el hilo de la ventana solo al fijar o soltar un nodo (JSON chico);
+    /// así queda escrito de inmediato aunque la persona cierre Orion enseguida.
+    fn persist_layout(&self) {
+        let pinned = self.sim.pinned_positions(&self.graph);
+        let _ = crate::file_graph::save_layout(&self.graph.root, &pinned);
     }
 
     /// Selecciona un nodo y centra la cámara sobre él.
@@ -372,7 +431,7 @@ impl FileGraphView {
 
     /// Barra superior: búsqueda, filtros, menú de fuerzas, ajustar, recargar y resumen.
     /// Devuelve `true` si se pulsó «Recargar».
-    fn toolbar(&mut self, ui: &mut egui::Ui, busy: bool) -> bool {
+    fn toolbar(&mut self, ui: &mut egui::Ui, busy: bool, source: Option<LoadSource>) -> bool {
         let mut reload = false;
         ui.horizontal(|ui| {
             let search_w = (ui.available_width() - 560.0).clamp(130.0, 260.0);
@@ -469,6 +528,7 @@ impl FileGraphView {
                     .clicked()
             {
                 self.sim.unpin_all();
+                self.persist_layout();
             }
 
             if icon_text_button(ui, Icon::Refresh, t("Recargar"), !busy).clicked() && !busy {
@@ -487,11 +547,8 @@ impl FileGraphView {
                     rt = rt.color(theme().secondary());
                 }
                 let resp = ui.label(rt);
-                if self.graph.truncated > 0 {
-                    resp.on_hover_text(tf(
-                        "Se mostraron los primeros {shown} archivos ({omitted} omitidos por el tope).",
-                        &[("shown", &self.graph.nodes.len().to_string()), ("omitted", &self.graph.truncated.to_string())],
-                    ));
+                if let Some(tip) = summary_tooltip(&self.graph, source) {
+                    resp.on_hover_text(tip);
                 }
             });
         });
@@ -499,19 +556,21 @@ impl FileGraphView {
     }
 
     /// Panel inspector derecho del archivo seleccionado.
-    fn inspector(&mut self, ui: &mut egui::Ui) {
+    fn inspector(&mut self, ui: &mut egui::Ui) -> InspectorOutcome {
         let Some(idx) = self.selected.filter(|&i| i < self.graph.nodes.len()) else {
-            return;
+            return InspectorOutcome::default();
         };
         let room = (ui.available_width() - CANVAS_MIN_W).min(INSPECTOR_MAX_W);
         if room < INSPECTOR_MIN_W {
-            return;
+            return InspectorOutcome::default();
         }
 
         let mut close = false;
         let mut jump_to: Option<usize> = None;
         let mut open_selected = false;
         let mut unpin_selected = false;
+        let mut copy_context = false;
+        let mut send_orchestrate = false;
         let is_pinned = self.sim.is_pinned(idx);
 
         let node = &self.graph.nodes[idx];
@@ -580,6 +639,20 @@ impl FileGraphView {
                     if icon_text_button(ui, Icon::ExternalLink, t("Abrir archivo"), true).clicked()
                     {
                         open_selected = true;
+                    }
+                    if icon_text_button(ui, Icon::Copy, t("Copiar contexto"), true)
+                        .on_hover_text(t("Copiar archivo y sus dependencias para un modelo"))
+                        .clicked()
+                    {
+                        copy_context = true;
+                    }
+                    if icon_text_button(ui, Icon::Palette, t("Enviar al orquestador"), true)
+                        .on_hover_text(t(
+                            "Abrir el orquestador con este nodo y sus dependencias como foco",
+                        ))
+                        .clicked()
+                    {
+                        send_orchestrate = true;
                     }
                     if is_pinned
                         && icon_text_button(ui, Icon::ArrowBackUp, t("Soltar nodo"), true)
@@ -662,17 +735,27 @@ impl FileGraphView {
         if self.inspector_w <= room {
             self.inspector_w = panel.response.rect.width();
         }
+        let mut outcome = InspectorOutcome::default();
         if open_selected {
             open_node(&self.graph.root, &path);
         }
+        if copy_context && let Some(snippet) = node_context_snippet(&self.graph, &path, 1) {
+            ui.ctx().copy_text(snippet);
+            outcome.toast = Some(t("Contexto del nodo copiado al portapapeles").to_string());
+        }
+        if send_orchestrate && let Some(snippet) = node_context_snippet(&self.graph, &path, 1) {
+            outcome.orchestrate = Some(snippet);
+        }
         if unpin_selected {
             self.sim.unpin(idx);
+            self.persist_layout();
         }
         if close {
             self.selected = None;
         } else if let Some(target) = jump_to {
             self.focus_node(target);
         }
+        outcome
     }
 
     fn neighbor_section(
@@ -831,6 +914,7 @@ impl FileGraphView {
             {
                 let world = self.sim.pos[idx];
                 self.sim.pin(idx, world);
+                self.persist_layout();
             }
             self.drag_origin = None;
             self.drag_moved = false;
@@ -899,6 +983,7 @@ impl FileGraphView {
                 && self.sim.is_pinned(idx)
             {
                 self.sim.unpin(idx);
+                self.persist_layout();
             }
         }
 
@@ -1202,12 +1287,15 @@ impl FileGraphView {
 pub(super) struct FileGraphTab {
     root: PathBuf,
     view: Option<FileGraphView>,
-    loading: Option<Receiver<Result<FileGraph, String>>>,
+    source: Option<LoadSource>,
+    loading: Option<Receiver<Result<(LoadedGraph, PinnedPositions), String>>>,
     error: Option<String>,
     /// True una vez lanzada la primera carga al mostrarse la pestaña.
     started: bool,
     /// Los atajos de la vista (como Escape) corren solo si no hay un overlay de Orion encima.
     pub(super) keys: bool,
+    pending_toast: Option<String>,
+    pending_orchestrate: Option<String>,
 }
 
 impl FileGraphTab {
@@ -1216,10 +1304,13 @@ impl FileGraphTab {
         Self {
             root,
             view: None,
+            source: None,
             loading: None,
             error: None,
             started: false,
             keys: true,
+            pending_toast: None,
+            pending_orchestrate: None,
         }
     }
 
@@ -1228,15 +1319,35 @@ impl FileGraphTab {
         &self.root
     }
 
-    /// Lanza `crate::file_graph::load` en un hilo aparte si no hay una carga en curso.
-    fn reload(&mut self, ctx: &egui::Context) {
+    /// Toma un aviso pendiente (por ejemplo, al copiar el contexto de un nodo).
+    pub(super) fn take_toast(&mut self) -> Option<String> {
+        self.pending_toast.take()
+    }
+
+    /// Toma una solicitud pendiente para abrir el orquestador con contexto de un nodo.
+    pub(super) fn take_orchestrate(&mut self) -> Option<String> {
+        self.pending_orchestrate.take()
+    }
+
+    /// Lanza la carga del grafo en un hilo aparte si no hay una carga en curso.
+    /// Con `fresh = false` aprovecha el caché centralizado; con `fresh = true` reanaliza todo.
+    fn reload(&mut self, ctx: &egui::Context, fresh: bool) {
         if self.loading.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         let (root, ctx) = (self.root.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(crate::file_graph::load(&root));
+            let loaded = if fresh {
+                crate::file_graph::load_fresh(&root)
+            } else {
+                crate::file_graph::load_cached(&root)
+            };
+            let payload = loaded.map(|g| {
+                let pinned = crate::file_graph::load_layout(&root);
+                (g, pinned)
+            });
+            let _ = tx.send(payload);
             ctx.request_repaint();
         });
         self.loading = Some(rx);
@@ -1246,7 +1357,7 @@ impl FileGraphTab {
     /// Cada frame: lanza la carga la primera vez que se muestra y recoge resultados pendientes.
     pub(super) fn poll(&mut self, ctx: &egui::Context, shown: bool) {
         if shown && !self.started && self.view.is_none() && self.loading.is_none() {
-            self.reload(ctx);
+            self.reload(ctx, false);
         }
 
         let result = self.loading.as_ref().and_then(|rx| match rx.try_recv() {
@@ -1258,11 +1369,14 @@ impl FileGraphTab {
         if let Some(result) = result {
             self.loading = None;
             match result {
-                Ok(graph) => {
+                Ok((loaded, pinned)) => {
                     self.error = None;
+                    self.source = Some(loaded.source);
                     match &mut self.view {
-                        Some(view) => view.replace(graph),
-                        None => self.view = Some(FileGraphView::new(graph)),
+                        Some(view) => view.replace(loaded.graph),
+                        None => {
+                            self.view = Some(FileGraphView::new_with_pinned(loaded.graph, &pinned))
+                        }
                     }
                 }
                 Err(e) => self.error = Some(e),
@@ -1303,7 +1417,7 @@ impl FileGraphTab {
         }
         if retry {
             let ctx = ui.ctx().clone();
-            self.reload(&ctx);
+            self.reload(&ctx, false);
         }
 
         let Some(view) = &mut self.view else {
@@ -1313,14 +1427,20 @@ impl FileGraphTab {
             return;
         };
 
-        let reload = view.toolbar(ui, busy);
+        let reload = view.toolbar(ui, busy, self.source);
         ui.separator();
-        view.inspector(ui);
+        let outcome = view.inspector(ui);
         view.canvas(ui, self.keys);
 
+        if let Some(msg) = outcome.toast {
+            self.pending_toast = Some(msg);
+        }
+        if let Some(context) = outcome.orchestrate {
+            self.pending_orchestrate = Some(context);
+        }
         if reload {
             let ctx = ui.ctx().clone();
-            self.reload(&ctx);
+            self.reload(&ctx, true);
         }
     }
 }
@@ -1609,6 +1729,47 @@ mod tests {
                 .join("src")
                 .join("app")
                 .join("file_graph.rs")
+        );
+    }
+
+    #[test]
+    fn summary_tooltip_formats_load_source_and_truncation() {
+        let mut graph = build_from_sources(
+            PathBuf::from("/proyecto"),
+            &[("src/main.rs", "mod a;"), ("src/a.rs", "")],
+        );
+
+        assert_eq!(summary_tooltip(&graph, None), None);
+        assert_eq!(
+            summary_tooltip(&graph, Some(LoadSource::CacheHit)),
+            Some("Cargado desde caché (sin cambios)".into())
+        );
+        assert_eq!(
+            summary_tooltip(
+                &graph,
+                Some(LoadSource::Incremental {
+                    reparsed: 3,
+                    reused: 17,
+                })
+            ),
+            Some("Actualización incremental: 3 reanalizados, 17 reutilizados".into())
+        );
+        assert_eq!(
+            summary_tooltip(&graph, Some(LoadSource::FullBuild)),
+            Some("Análisis completo (caché actualizado)".into())
+        );
+
+        graph.truncated = 5;
+        assert_eq!(
+            summary_tooltip(&graph, None),
+            Some("Se mostraron los primeros 2 archivos (5 omitidos por el tope).".into())
+        );
+        assert_eq!(
+            summary_tooltip(&graph, Some(LoadSource::CacheHit)),
+            Some(
+                "Cargado desde caché (sin cambios)\nSe mostraron los primeros 2 archivos (5 omitidos por el tope)."
+                    .into()
+            )
         );
     }
 
@@ -1908,5 +2069,71 @@ mod tests {
         view.replace(smaller);
         assert!(!view.sim.has_pinned());
         assert!(!view.sim.is_pinned(2));
+    }
+
+    #[test]
+    fn saved_pinned_positions_restore_on_open_and_survive_replace() {
+        let g1 = build_from_sources(
+            PathBuf::from("/repo"),
+            &[
+                ("src/main.rs", "mod a;"),
+                ("src/a.rs", ""),
+                ("src/obsolete.rs", ""),
+            ],
+        );
+        let mut saved = PinnedPositions::new();
+        saved.insert("src/main.rs".into(), [250.0, -125.0]);
+        saved.insert("src/obsolete.rs".into(), [-80.0, 90.0]);
+        saved.insert("src/deleted.rs".into(), [10.0, 20.0]);
+
+        let mut view = FileGraphView::new_with_pinned(g1, &saved);
+        let main_idx = view
+            .graph
+            .nodes
+            .iter()
+            .position(|n| n.path == "src/main.rs")
+            .unwrap();
+        let a_idx = view
+            .graph
+            .nodes
+            .iter()
+            .position(|n| n.path == "src/a.rs")
+            .unwrap();
+        let obs_idx = view
+            .graph
+            .nodes
+            .iter()
+            .position(|n| n.path == "src/obsolete.rs")
+            .unwrap();
+
+        assert!(view.sim.is_pinned(main_idx));
+        assert_eq!(view.sim.pos[main_idx], pos2(250.0, -125.0));
+        assert!(view.sim.is_pinned(obs_idx));
+        assert_eq!(view.sim.pos[obs_idx], pos2(-80.0, 90.0));
+        assert!(!view.sim.is_pinned(a_idx));
+
+        // Al recargar sin `src/obsolete.rs`, `src/main.rs` conserva su posición y el borrado cae.
+        let g2 = build_from_sources(
+            PathBuf::from("/repo"),
+            &[
+                ("README.md", ""),
+                ("src/main.rs", "mod a;"),
+                ("src/a.rs", ""),
+            ],
+        );
+        view.replace(g2);
+
+        let new_main = view
+            .graph
+            .nodes
+            .iter()
+            .position(|n| n.path == "src/main.rs")
+            .unwrap();
+        assert!(view.sim.is_pinned(new_main));
+        assert_eq!(view.sim.pos[new_main], pos2(250.0, -125.0));
+
+        let exported = view.sim.pinned_positions(&view.graph);
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported.get("src/main.rs"), Some(&[250.0, -125.0]));
     }
 }

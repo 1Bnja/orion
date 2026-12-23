@@ -3,6 +3,12 @@
 Research only: no application code was changed. File and function names refer to the tree at
 `3e165c0` (Release 1.2.0).
 
+**Review note (2026-12-15, at `7eeca96`)**: the findings and line numbers below are kept as written
+for `3e165c0`. References were checked against the current tree; the only identifier that no longer
+matches is `Orchestrator::persist`, corrected to `Orchestrators::persist` (`src/app/orchestrate.rs:755`).
+Part 2's recommendation was later implemented in `src/app/restore.rs` (with `session.json`, the
+crash-loop guard and a resume/fresh card for agents); the research conclusions are unchanged.
+
 ## Part 1: Ctrl+C sometimes closes Orion
 
 ### Update: the cause in the release build is a panic in `links.rs`
@@ -169,7 +175,7 @@ closing, and `crash.log` would show it (see "How to tell the causes apart").
 | `config.toml` | Settings | When you change them (`config::save_settings`) |
 | `window.json` | Size and maximized (not position) | Debounced in `logic` (`WINDOW_SAVE_DELAY`) and in `on_exit` (`src/app.rs:2538`) |
 | `projects.json` | Saved projects (repo, agent, worktree yes/no) | On create or forget (`app/project.rs::save_saved`) |
-| `orchestrate.json` | Each project's plan and preferences | On change (`Orchestrator::persist`, `app/orchestrate.rs:689`) |
+| `orchestrate.json` | Each project's plan and preferences | On change (`Orchestrators::persist`, `app/orchestrate.rs:755`) |
 | `graph.json` | Graph preferences | On change |
 
 **Tabs are not saved anywhere.** The comments in the `Tab` struct (`src/app.rs:125-129`) say

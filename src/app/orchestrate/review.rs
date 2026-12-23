@@ -20,8 +20,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-/// El ancho de la ventana mientras se revisa: el diff necesita lugar. `overlay::show` lo achica
-/// si la pantalla no da.
+/// El ancho tope de la pestaña mientras se revisa: el diff necesita lugar. `view::tab` lo achica
+/// si la pestaña no da.
 pub(super) const WIDTH: f32 = 1240.0;
 /// La columna de commits y archivos.
 const SIDE: f32 = 300.0;
@@ -200,7 +200,7 @@ impl Inspect {
     }
 }
 
-/// La ventana entera mientras se revisa la subtarea `inspect.i`.
+/// La pestaña entera mientras se revisa la subtarea `inspect.i`.
 pub(super) fn panel(ui: &mut Ui, o: &Orchestrate, inspect: &mut Inspect, out: &mut Vec<Intent>) {
     inspect.poll();
     let Some((s, run)) = o.plan.get(inspect.i) else {
@@ -220,9 +220,9 @@ pub(super) fn panel(ui: &mut Ui, o: &Orchestrate, inspect: &mut Inspect, out: &m
     overlay::divider(ui);
 
     // Posiciones fijas: la columna y el diff se reparten el alto que deja el pie, cada uno con
-    // su propio scroll. El alto del pie es el del frame anterior (como en `body_and_footer`).
+    // su propio scroll. El alto del pie es el del frame anterior (ver `view::room`).
     let id = egui::Id::unique("orquestador: revisar");
-    let room = overlay::body_room(ui, id, view::TOP);
+    let room = view::room(ui, id);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), room), Sense::hover());
     let side_rect = Rect::from_min_size(rect.min, vec2(SIDE, room));
     let main_rect = Rect::from_min_max(pos2(side_rect.max.x + 1.0, rect.min.y), rect.max);
@@ -247,9 +247,7 @@ pub(super) fn panel(ui: &mut Ui, o: &Orchestrate, inspect: &mut Inspect, out: &m
     let before = ui.cursor().min.y;
     overlay::divider(ui);
     footer(ui, inspect.i, failed.is_some(), out);
-    let height = ui.min_rect().max.y - before;
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(id.with("alto del pie"), height));
+    view::remember_footer(ui, id, before);
 }
 
 /// El título de un grupo de la columna: chico, en mayúsculas y tenue.

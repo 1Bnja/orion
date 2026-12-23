@@ -57,6 +57,7 @@ pub(crate) fn config_text(settings: &Settings) -> String {
     let backdrops: Vec<&str> = BACKDROPS.iter().map(|b| b.0).collect();
     let backdrops = backdrops.join(", ");
     let check_updates = settings.check_updates;
+    let status_dots = settings.status_dots;
     let language = match &settings.language {
         Some(code) => format!("language = {}", toml::Value::String(code.clone())),
         None => "# language = \"en\"".into(),
@@ -185,6 +186,9 @@ backdrop = {backdrop}
 ui_scale = {ui_scale:.2}
 # Al abrir, buscar si hay una versión nueva de Orion (se instala solo si tú lo pides).
 check_updates = {check_updates}
+# En la barra lateral, el estado de cada agente como un punto de color en vez del texto
+# (Trabajando, Te espera, Terminó…): ocupa menos, para quien ya sabe qué dice cada color.
+status_dots = {status_dots}
 # Ofrecer automáticamente los CLIs conocidos como ejecutores cuando estén instalados.
 # false conserva los modelos de Claude y los perfiles/ejecutores definidos aquí.
 auto_executors = {auto_executors}
@@ -232,7 +236,8 @@ line_height = {:.2}
 
 # Ejecutores: el orquestador (palette → "Orquestar tarea con agentes") reparte las subtareas entre ellos.
 # Claude Opus planifica y elige, para cada subtarea, el ejecutor más barato que sirva según `use_for`.
-# Los tres modelos de Claude vienen siempre incluidos. Con auto_executors = true también se
+# Opus, Sonnet y Haiku vienen siempre incluidos, en su última versión (para fijar una anterior,
+# agrega un [[executor]] con `claude --model <modelo> {{prompt}}`). Con auto_executors = true también se
 # incluyen los providers con prompt interactivo verificado (Codex, OpenCode, Gemini CLI, etc.).
 # Precedencia por id: Claude < providers < [[agent]] < [[executor]]; el último reemplaza al anterior.
 # Solo se ofrecen los ejecutores cuyo programa (la primera palabra de `command`) está instalado.
@@ -336,6 +341,8 @@ pub(crate) struct Settings {
     pub(crate) backdrop: String,
     /// Al abrir, revisar si hay una versión nueva en GitHub.
     pub(crate) check_updates: bool,
+    /// El estado de los agentes en la barra lateral: un punto de color en vez del texto.
+    pub(crate) status_dots: bool,
     /// Escala de la interfaz sobre la del sistema (el zoom de egui).
     pub(crate) ui_scale: f32,
     /// Incluir los providers con plantilla interactiva en el catálogo del orquestador.
@@ -631,12 +638,13 @@ impl Default for Settings {
             shell: SHELLS[0].name.into(),
             backdrop: BACKDROPS[0].0.into(),
             check_updates: true,
+            status_dots: false,
             ui_scale: 1.0,
             auto_executors: true,
             disabled_executors: Vec::new(),
             favorite_models: Vec::new(),
-            simple_executor: "claude-haiku-5-5".into(),
-            complex_executor: "claude-opus-5-5".into(),
+            simple_executor: "claude-haiku".into(),
+            complex_executor: "claude-opus".into(),
             renderer: crate::renderer::GPUS[0].0.into(),
             grid: crate::renderer::GRIDS[0].0.into(),
             colors: ColorSettings::default(),
@@ -896,6 +904,35 @@ pub(crate) fn config_modified() -> Option<SystemTime> {
 /// Mínimo y máximo de `ui_scale`.
 pub(crate) const UI_SCALE: (f32, f32) = (0.5, 3.0);
 
+/// Los ids con versión de los modelos de Claude que traía Orion hasta la 1.4, y el de su familia,
+/// que es el de ahora. `None` si `id` no es uno de esos.
+pub(crate) fn unversioned_claude(id: &str) -> Option<&'static str> {
+    match id {
+        "claude-opus-5-5" => Some("claude-opus"),
+        "claude-sonnet-5-5" => Some("claude-sonnet"),
+        "claude-haiku-5-5" => Some("claude-haiku"),
+        "claude-fable-5-2" => Some("claude-fable"),
+        _ => None,
+    }
+}
+
+impl Settings {
+    /// Pasa el id de un ejecutor de Claude con versión al de su familia. Si definiste uno propio con
+    /// ese id, queda: es la forma de fijar una versión.
+    pub(crate) fn update_executor_id(&self, id: &mut String) {
+        let own = (self.executors.iter().any(|e| e.id == *id))
+            || (self.agents.iter())
+                .filter(|a| a.use_for.is_some() && a.executor.is_some())
+                .any(|a| match &a.id {
+                    Some(own) => own == id,
+                    None => crate::agents::slug(&a.name) == *id,
+                });
+        if let Some(new) = unversioned_claude(id).filter(|_| !own) {
+            *id = new.into();
+        }
+    }
+}
+
 /// Interpreta el texto de config.toml. El error dice la línea y qué está mal, en una sola línea.
 /// Los valores absurdos (tamaño 0, interlineado 50) se llevan al rango que funciona.
 pub(crate) fn parse_settings(text: &str) -> Result<Settings, String> {
@@ -912,6 +949,11 @@ pub(crate) fn parse_settings(text: &str) -> Result<Settings, String> {
     settings.font.line_height = settings.font.line_height.clamp(1.0, 3.0);
     settings.ui_scale = settings.ui_scale.clamp(UI_SCALE.0, UI_SCALE.1);
     settings.assistant.max_output_lines = settings.assistant.max_output_lines.clamp(5, 400);
+    let mut simple = std::mem::take(&mut settings.simple_executor);
+    let mut complex = std::mem::take(&mut settings.complex_executor);
+    settings.update_executor_id(&mut simple);
+    settings.update_executor_id(&mut complex);
+    (settings.simple_executor, settings.complex_executor) = (simple, complex);
     settings.colors.validate()?;
     if let Some(code) = &settings.language {
         let lang = Lang::from_code(code)
@@ -1030,6 +1072,24 @@ pub(crate) fn load_settings() -> (Settings, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versioned_claude_executors_move_to_their_family() {
+        let old = "simple_executor = 'claude-haiku-5-5'\ncomplex_executor = 'claude-opus-5-5'\n";
+        let s = parse_settings(old).unwrap();
+        assert_eq!(s.simple_executor, "claude-haiku");
+        assert_eq!(s.complex_executor, "claude-opus");
+        // Con un ejecutor propio de ese id, la versión está fijada a propósito.
+        let own = "[[executor]]\nid = 'claude-opus-5-5'\nuse_for = 'x'\ncommand = 'claude --model claude-opus-5-5'";
+        let s = parse_settings(&format!("{old}{own}")).unwrap();
+        assert_eq!(s.complex_executor, "claude-opus-5-5");
+        // Otro id y el vacío («lo elige el planificador») quedan igual.
+        let s = parse_settings("simple_executor = ''\ncomplex_executor = 'codex'").unwrap();
+        assert_eq!(
+            (s.simple_executor.as_str(), s.complex_executor.as_str()),
+            ("", "codex")
+        );
+    }
 
     #[test]
     fn language_is_saved_and_read_back() {

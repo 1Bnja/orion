@@ -2,6 +2,8 @@
 //!
 //! Codex guarda la lista que le da su servidor en `~/.codex/models_cache.json` (o en `$CODEX_HOME`):
 //! la lee de ahí, sin red ni sesión. Los que su servidor marca como ocultos no se ofrecen.
+//! Claude Code recibe la familia (`--model opus`) y la resuelve él al último modelo; de su caché
+//! (`~/.claude/cache/model-catalog/`) sale solo qué versión es hoy, para mostrarla.
 //! OpenCode lista los suyos (incluidos los de Ollama) con `opencode models --verbose`: una línea
 //! `provider/modelo` por modelo, seguida de un JSON con su nombre para mostrar.
 
@@ -10,6 +12,67 @@ use crate::config::Executor;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// El nombre con versión del último modelo de una familia de Claude («claude-opus» → «Opus 5.6»).
+/// `None` si `id` no es una familia o si Claude Code no dejó su catálogo.
+pub(crate) fn claude_version_name(id: &str) -> Option<String> {
+    let family = id.strip_prefix("claude-")?;
+    // Con guion ya es una versión («claude-opus-5»): no se le busca una más nueva.
+    if family.is_empty() || family.contains('-') {
+        return None;
+    }
+    let prefix = format!("{id}-");
+    (claude_models().into_iter())
+        .find(|m| m.slug.starts_with(&prefix))
+        .map(|m| m.name)
+}
+
+/// Los modelos actuales de Claude Code, releídos cada 30 s. En las pruebas, ninguno: así no
+/// dependen de lo que tenga instalado la máquina.
+fn claude_models() -> Vec<CliModel> {
+    static CACHE: Mutex<Option<(Instant, Vec<CliModel>)>> = Mutex::new(None);
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    match &*cache {
+        Some((at, models)) if at.elapsed() < Duration::from_secs(30) => models.clone(),
+        _ => {
+            let models = read_claude_catalog().unwrap_or_default();
+            *cache = Some((Instant::now(), models.clone()));
+            models
+        }
+    }
+}
+
+/// El catálogo más reciente: hay un `…-cc.json` por cuenta (los `-ccd` son de la app de escritorio).
+/// ponytail: es un archivo interno de Claude Code, sin formato garantizado. Si cambia, se ve «Opus»
+/// sin la versión; lo que se ejecuta no depende de él.
+fn read_claude_catalog() -> Option<Vec<CliModel>> {
+    let dir = crate::usage::claude_home()?.join("cache/model-catalog");
+    let newest = (std::fs::read_dir(dir).ok()?.flatten())
+        .filter(|f| f.file_name().to_string_lossy().ends_with("-cc.json"))
+        .max_by_key(|f| f.metadata().and_then(|m| m.modified()).ok())?;
+    let text = std::fs::read_to_string(newest.path()).ok()?;
+    Some(parse_claude_catalog(&text))
+}
+
+/// Los de la sección `main`: el último de cada familia (los anteriores van en `overflow`).
+fn parse_claude_catalog(text: &str) -> Vec<CliModel> {
+    let value: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let models = value["catalog"]["config"]["models"].as_array();
+    (models.into_iter().flatten())
+        .filter(|m| m["section"] == "main")
+        .filter_map(|m| {
+            let name = m["name"].as_str()?.trim();
+            (!name.is_empty()).then_some(CliModel {
+                slug: m["id"].as_str()?.into(),
+                name: name.into(),
+                about: String::new(),
+            })
+        })
+        .collect()
+}
 
 /// Un modelo de un CLI.
 #[derive(Clone, Debug, PartialEq)]
@@ -125,7 +188,7 @@ pub(crate) fn codex_executor(model: &CliModel) -> Executor {
 /// error), vacío, y el fallo también se cachea.
 /// `opencode models` tarda cerca de 2 s y la ventana lo pregunta en cada frame: como `locate`,
 /// solo la primera vez espera; después contesta con lo último y, pasados 30 s, renueva en un hilo.
-/// ponytail: esa primera vez frena la ventana; precargarla al abrir Orion si molesta.
+/// Esa primera vez la hace `orchestrator::preload` al abrir Orion.
 pub(crate) fn opencode_models() -> Vec<CliModel> {
     static CACHE: Mutex<Option<(Instant, Vec<CliModel>)>> = Mutex::new(None);
     let lock = || CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -365,6 +428,34 @@ x;rm/y
             opencode_executor(model).command,
             "opencode -m ollama/qwen3:8b --prompt {prompt}"
         );
+    }
+
+    #[test]
+    fn the_claude_catalog_gives_the_current_version_of_each_family() {
+        let text = r#"{"version":2,"catalog":{"config":{"models":[
+            {"id":"claude-opus-5-6","name":"Opus 5.6","section":"main"},
+            {"id":"claude-opus-5-5","name":"Opus 5.5","section":"overflow"},
+            {"id":"claude-sin-nombre-1","section":"main"},
+            {"id":"claude-haiku-5-5","name":"Haiku 5.5","section":"main"}
+        ]}}}"#;
+        let models = parse_claude_catalog(text);
+        let names: Vec<_> = models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["Opus 5.6", "Haiku 5.5"]);
+        for text in ["", "no es json", "{}", "[]", r#"{"catalog":{"config":[]}}"#] {
+            assert!(parse_claude_catalog(text).is_empty(), "{text:?}");
+        }
+    }
+
+    /// El catálogo de verdad de esta máquina: `cargo test real_claude_models -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_claude_models() {
+        let models = read_claude_catalog().expect("no encontré el catálogo de Claude Code");
+        for family in ["opus", "sonnet", "haiku", "fable"] {
+            let prefix = format!("claude-{family}-");
+            let model = models.iter().find(|m| m.slug.starts_with(&prefix));
+            eprintln!("{family} · {:?}", model.expect(family).name);
+        }
     }
 
     /// Lee la caché de verdad de esta máquina: `cargo test real_codex_models -- --ignored --nocapture`.

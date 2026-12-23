@@ -70,7 +70,7 @@ use panes::{Side, Split};
 use portable_pty::{Child, MasterPty};
 use project::Project;
 use session::{AgentStatus, AgentWatch, Session};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -83,6 +83,9 @@ enum Content {
     Graph(Box<graph::GraphTab>),
     /// El mapa de archivos y dependencias de una carpeta (`FileGraphTab`).
     FileGraph(Box<file_graph::FileGraphTab>),
+    /// El orquestador del repo: su estado vive en `Orion::orchestrate` (lo busca por esta ruta),
+    /// así cerrar la pestaña no pierde el plan. Como el Grafo, sin shell ni splits.
+    Orchestrate(PathBuf),
 }
 
 /// Una pestaña: una fila de la barra lateral y, en la vista, un panel.
@@ -161,6 +164,13 @@ impl Tab {
         tab
     }
 
+    /// La pestaña del orquestador de `repo` (ver `Content::Orchestrate`).
+    fn orchestrate(repo: PathBuf) -> Self {
+        let mut tab = Self::with(Content::Orchestrate(repo.clone()), 0);
+        tab.repo = Some(repo);
+        tab
+    }
+
     fn with(content: Content, focus: u64) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
@@ -192,7 +202,7 @@ impl Tab {
     fn panes(&self) -> Option<&Split<Session>> {
         match &self.content {
             Content::Terminal(panes) => Some(panes),
-            Content::Graph(_) | Content::FileGraph(_) => None,
+            Content::Graph(_) | Content::FileGraph(_) | Content::Orchestrate(_) => None,
         }
     }
 
@@ -204,6 +214,26 @@ impl Tab {
         (self.who()).unwrap_or_else(|| tab_label(None, plain_title(&self.title())))
     }
 
+    /// Su lugar dentro del grupo de su repo en la barra lateral (ver `grouped_order`). Las
+    /// sueltas (sin repo) no tienen espacios reservados: quedan en el orden en que se abrieron.
+    fn slot(&self) -> Slot {
+        let Some(repo) = &self.repo else {
+            return Slot::Terminal;
+        };
+        match &self.content {
+            // Solo el mapa del repo entero ocupa su espacio; el de un worktree es una pestaña más.
+            Content::FileGraph(fg) if same_path_key(fg.root()) == same_path_key(repo) => {
+                Slot::FileGraph
+            }
+            Content::Graph(_) => Slot::Graph,
+            Content::Orchestrate(_) => Slot::Orchestrate,
+            _ if self.agent.is_some() || self.agent_run.is_some() || self.worktree.is_some() => {
+                Slot::Agent
+            }
+            _ => Slot::Terminal,
+        }
+    }
+
     /// Si es una terminal (la única que puede compartir la vista con otras).
     fn is_terminal(&self) -> bool {
         matches!(self.content, Content::Terminal(_))
@@ -212,7 +242,7 @@ impl Tab {
     fn panes_mut(&mut self) -> Option<&mut Split<Session>> {
         match &mut self.content {
             Content::Terminal(panes) => Some(panes),
-            Content::Graph(_) | Content::FileGraph(_) => None,
+            Content::Graph(_) | Content::FileGraph(_) | Content::Orchestrate(_) => None,
         }
     }
 
@@ -226,13 +256,14 @@ impl Tab {
         self.panes_mut()?.get_mut(focus)
     }
 
-    /// El título del panel con foco, o "Grafo" / "Mapa de archivos".
+    /// El título del panel con foco, o "Grafo" / "Mapa de archivos" / "Orquestador".
     fn title(&self) -> String {
         match &self.content {
             Content::Terminal(_) => self
                 .focused()
                 .map_or_else(|| t("Grafo").into(), Session::title),
             Content::Graph(_) => t("Grafo").into(),
+            Content::Orchestrate(_) => t("Orquestador").into(),
             Content::FileGraph(fg) => {
                 if self.repo.is_some() {
                     t("Mapa de archivos").into()
@@ -449,7 +480,8 @@ pub(crate) struct Orion {
     settings: Settings,
     menu: SettingsMenu,
     palette: Palette,
-    /// Un orquestador por proyecto (repo raíz) y su ventana.
+    /// Un orquestador por proyecto (repo raíz); cada uno se ve en su pestaña
+    /// (`Content::Orchestrate`).
     orchestrate: orchestrate::Orchestrators,
     /// Tokens y costo de hoy y de los agentes del plan.
     usage: crate::usage::Monitor,
@@ -466,6 +498,8 @@ pub(crate) struct Orion {
     toast: Option<(String, Instant)>,
     /// La limpieza de worktrees en curso: avisa su resumen al terminar.
     cleaning: Option<Receiver<String>>,
+    /// Actualización manual del caché del grafo de archivos en curso: avisa su resumen al terminar.
+    graph_cache_job: Option<Receiver<String>>,
     /// Avisos de los hilos que terminan de cerrar pestañas (ver `close_tab`). Un solo canal para
     /// todos: varios cierres seguidos no se pisan.
     closing: (mpsc::Sender<String>, Receiver<String>),
@@ -593,11 +627,18 @@ enum Action {
     Agent(usize),
     /// Abrir el agente preinstalado con ese índice en `agents::PROVIDERS`.
     Provider(usize),
-    /// Abrir la ventana del orquestador (una tarea → varios agentes, cada uno con su modelo) en
-    /// el repo de la pestaña actual.
+    /// Abrir (o enfocar) la pestaña del orquestador (una tarea → varios agentes, cada uno con su
+    /// modelo) del repo de la pestaña actual.
     Orchestrate,
-    /// Abrirla en el orquestador del repo de esa pestaña (el botón del grupo en el sidebar).
-    OrchestrateIn(usize),
+    /// Abrir (o enfocar) el orquestador de ese repo (su espacio en el cuadro del proyecto, en el
+    /// sidebar; también el de un proyecto guardado que no tiene pestañas).
+    ProjectOrchestrate(PathBuf),
+    /// Lo mismo con su Grafo de git.
+    ProjectGraph(PathBuf),
+    /// Un agente en la carpeta de ese repo, desde el «+» de su cuadro.
+    ProjectAgent(PathBuf, AgentChoice),
+    /// Una terminal sola en ese repo, desde el «+» de su cuadro.
+    ProjectTerminal(PathBuf),
     /// Abrir la ventana de "Nuevo proyecto": un repo y un agente, en su propia pestaña.
     NewProject,
     /// Otro agente en el repo de esa pestaña (el `bool` es si va en un worktree nuevo).
@@ -616,6 +657,13 @@ enum Action {
     Graph(usize),
     /// Abrir (o enfocar, si ya está) la pestaña Mapa de archivos de esa pestaña.
     FileGraph(usize),
+    /// Reanalizar el grafo de dependencias de la carpeta/repo de esa pestaña y guardar el caché.
+    RefreshGraphCache(usize),
+    /// Eliminar los cachés de grafos de carpetas que ya no existen.
+    PruneGraphCaches,
+    /// Lo mismo, del repo entero (su espacio en la barra lateral): `FileGraph` de una pestaña
+    /// de agente abriría el de su worktree.
+    RepoFileGraph(PathBuf),
     /// Poner al día el mapa del proyecto (`AGENTS.md`) del repo de esa pestaña.
     UpdateMap(usize),
     /// Fusionar la rama de esa pestaña en la rama del repo principal.
@@ -679,13 +727,28 @@ impl AgentChoice {
     }
 }
 
+/// El lugar de una pestaña dentro del grupo de su repo, en el orden en que van: primero los tres
+/// espacios reservados del proyecto (siempre en este orden, se hayan abierto cuando sea), después
+/// los agentes y al final las terminales del repo (así van en su cuadro, en el sidebar).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Slot {
+    /// El mapa de archivos del repo entero.
+    FileGraph,
+    Graph,
+    Orchestrate,
+    /// Una pestaña de agente: con `agent`/`agent_run` o en un worktree.
+    Agent,
+    /// Una terminal del repo (o cualquier otra pestaña que no sea de un agente).
+    Terminal,
+}
+
 /// El orden en que la barra lateral muestra las pestañas, dado el repo de cada una: los repos en el
-/// orden en que aparecen y, al final, las terminales sueltas. Dentro de un grupo, el orden de apertura.
-/// `parents[i]`: el índice de la pestaña de la que cuelga `i`; cada hija va justo después de
-/// su padre, en el orden en que se abrieron.
+/// orden en que aparecen y, al final, las terminales sueltas. Dentro de un grupo, por su `Slot` y,
+/// en el mismo, por orden de apertura. `parents[i]`: el índice de la pestaña de la que cuelga
+/// `i`; cada hija va justo después de su padre, en el orden en que se abrieron.
 fn grouped_order(
     repos: &[Option<&PathBuf>],
-    worktrees: &[bool],
+    slots: &[Slot],
     parents: &[Option<usize>],
 ) -> Vec<usize> {
     let parent = |i: usize| parents.get(i).copied().flatten();
@@ -701,7 +764,7 @@ fn grouped_order(
         let group = repos[i]
             .and_then(|r| firsts.iter().position(|x| *x == r))
             .unwrap_or(usize::MAX);
-        (group, u8::from(worktrees.get(i).copied().unwrap_or(false)))
+        (group, slots.get(i).copied().unwrap_or(Slot::Terminal))
     });
     let children = |p: usize| (0..repos.len()).filter(move |&i| parent(i) == Some(p));
     order
@@ -822,6 +885,7 @@ impl Orion {
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         // Real OS windows for child viewports (settings), not popups trapped in the terminal.
         cc.egui_ctx.set_embed_viewports(false);
+        crate::orchestrator::preload(&settings);
         let mut orion = Self {
             // Start on the empty home; the first terminal opens from a shortcut or the sidebar.
             tabs: Vec::new(),
@@ -834,10 +898,10 @@ impl Orion {
             drag_count: 0,
             dragging: false,
             drop_last: None,
+            orchestrate: orchestrate::Orchestrators::restore(&settings),
             settings,
             menu: SettingsMenu::default(),
             palette: Palette::default(),
-            orchestrate: orchestrate::Orchestrators::restore(),
             usage: Default::default(),
             project: Default::default(),
             review: None,
@@ -846,6 +910,7 @@ impl Orion {
             sidebar_hidden: false,
             toast: None,
             cleaning: None,
+            graph_cache_job: None,
             closing: mpsc::channel(),
             output_turn: 0,
             worktree_jobs: Vec::new(),
@@ -896,9 +961,9 @@ impl Orion {
     /// Los índices de `tabs` en el orden en que los muestra la barra lateral (y en que se navega).
     fn tab_order(&self) -> Vec<usize> {
         let repos: Vec<Option<&PathBuf>> = self.tabs.iter().map(|t| t.repo.as_ref()).collect();
-        let worktrees: Vec<bool> = self.tabs.iter().map(|t| t.worktree.is_some()).collect();
+        let slots: Vec<Slot> = self.tabs.iter().map(Tab::slot).collect();
         let parents: Vec<Option<usize>> = (0..self.tabs.len()).map(|i| self.parent_of(i)).collect();
-        grouped_order(&repos, &worktrees, &parents)
+        grouped_order(&repos, &slots, &parents)
     }
 
     /// El índice de la pestaña de la que cuelga la `i`, si sigue abierta. Solo un nivel: si el
@@ -1450,6 +1515,10 @@ impl Orion {
             Content::Terminal(panes) => (panes.into_leaves().into_iter())
                 .map(|session| (session.shell.master, session.shell.child))
                 .collect(),
+            Content::Orchestrate(dir) => {
+                self.orchestrate.closed(&dir);
+                Vec::new()
+            }
             Content::Graph(_) | Content::FileGraph(_) => Vec::new(),
         };
         if self.tabs.is_empty() {
@@ -1466,9 +1535,13 @@ impl Orion {
 
     /// Enfoca la pestaña Grafo del repo de la pestaña `i`, o abre una (queda activa: así carga).
     fn open_graph(&mut self, i: usize) {
-        let Some(repo) = self.tabs.get(i).and_then(|t| t.repo.clone()) else {
-            return;
-        };
+        if let Some(repo) = self.tabs.get(i).and_then(|t| t.repo.clone()) {
+            self.open_repo_graph(repo);
+        }
+    }
+
+    /// Abre (o enfoca, si ya está) la pestaña Grafo de ese repo.
+    fn open_repo_graph(&mut self, repo: PathBuf) {
         let graph =
             |t: &Tab| matches!(t.content, Content::Graph(_)) && t.repo == Some(repo.clone());
         self.active = match self.tabs.iter().position(graph) {
@@ -1480,25 +1553,34 @@ impl Orion {
         };
     }
 
+    /// Resuelve la carpeta objetivo de una pestaña para el mapa de archivos y su caché.
+    fn tab_folder(&self, i: usize) -> Option<PathBuf> {
+        let tab = self.tabs.get(i)?;
+        tab.worktree
+            .clone()
+            .or_else(|| tab.repo.clone())
+            .or_else(|| tab.focused().and_then(|s| s.cwd.clone()))
+            .or_else(|| match &tab.content {
+                Content::FileGraph(fg) => Some(fg.root().to_path_buf()),
+                _ => None,
+            })
+    }
+
     /// Abre (o enfoca, si ya está) la pestaña con el mapa de archivos de la pestaña `i`.
     fn open_file_graph(&mut self, i: usize) {
         let Some(tab) = self.tabs.get(i) else {
             return;
         };
         let repo = tab.repo.clone();
-        let target = tab
-            .worktree
-            .clone()
-            .or_else(|| repo.clone())
-            .or_else(|| tab.focused().and_then(|s| s.cwd.clone()))
-            .or_else(|| match &tab.content {
-                Content::FileGraph(fg) => Some(fg.root().to_path_buf()),
-                _ => None,
-            });
-        let Some(target) = target else {
+        let Some(target) = self.tab_folder(i) else {
             self.show_toast(t("No sé en qué carpeta estás"));
             return;
         };
+        self.open_file_graph_at(target, repo);
+    }
+
+    /// Enfoca la pestaña con el mapa de archivos de `target`, o abre una.
+    fn open_file_graph_at(&mut self, target: PathBuf, repo: Option<PathBuf>) {
         let target_key = same_path_key(&target);
         let existing = self.tabs.iter().position(|t| match &t.content {
             Content::FileGraph(fg) => same_path_key(fg.root()) == target_key,
@@ -1511,6 +1593,55 @@ impl Orion {
                 self.tabs.len() - 1
             }
         };
+    }
+
+    /// Actualiza desde cero el caché de dependencias de la carpeta/repo de la pestaña `i`.
+    fn refresh_graph_cache(&mut self, ctx: &egui::Context, i: usize) {
+        if self.graph_cache_job.is_some() {
+            return;
+        }
+        let Some(target) = self.tab_folder(i) else {
+            self.show_toast(t("No sé en qué carpeta estás"));
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let msg = match crate::file_graph::load_fresh(&target) {
+                Ok(loaded) => tf(
+                    "Caché actualizado: {n} archivos · {m} vínculos",
+                    &[
+                        ("n", &loaded.graph.nodes.len().to_string()),
+                        ("m", &loaded.graph.edges.len().to_string()),
+                    ],
+                ),
+                Err(e) => tf(
+                    "No pude actualizar el caché de dependencias: {error}",
+                    &[("error", &e)],
+                ),
+            };
+            let _ = tx.send(msg);
+            ctx.request_repaint();
+        });
+        self.graph_cache_job = Some(rx);
+        self.show_toast(t("Actualizando caché de dependencias…"));
+    }
+
+    /// Elimina del caché centralizado los grafos de carpetas que ya no existen en disco.
+    fn prune_graph_caches(&mut self) {
+        let msg = match crate::file_graph::prune_missing() {
+            Ok(0) => t("No había cachés de grafos obsoletos").to_string(),
+            Ok(1) => t("Se eliminó 1 caché de grafo obsoleto").to_string(),
+            Ok(n) => tf(
+                "Se eliminaron {n} cachés de grafos obsoletos",
+                &[("n", &n.to_string())],
+            ),
+            Err(e) => tf(
+                "No pude limpiar los cachés de grafos: {error}",
+                &[("error", &e)],
+            ),
+        };
+        self.show_toast(msg);
     }
 
     /// Abre "Ver cambios" para la pestaña `i` (que tiene worktree).
@@ -1820,6 +1951,10 @@ impl Orion {
                     | Action::ForgetSaved(_)
                     | Action::Palette
                     | Action::ToggleSidebar
+                    | Action::ProjectOrchestrate(_)
+                    | Action::ProjectGraph(_)
+                    | Action::ProjectAgent(..)
+                    | Action::ProjectTerminal(_)
                     | Action::OpenSettings
                     | Action::OpenUsageSettings
                     | Action::AddAgent
@@ -1831,6 +1966,7 @@ impl Orion {
                     | Action::InstallUpdate(_)
                     | Action::RestartForUpdate
                     | Action::CleanWorktrees
+                    | Action::PruneGraphCaches
             )
         {
             return;
@@ -1840,7 +1976,12 @@ impl Orion {
             Action::Agent(i) => self.open_agent(ctx, i),
             Action::Provider(i) => self.open_provider(ctx, i),
             Action::Orchestrate => self.open_orchestrate(),
-            Action::OrchestrateIn(i) => self.orchestrate_in(i),
+            Action::ProjectOrchestrate(repo) => self.open_orchestrate_tab(repo),
+            Action::ProjectGraph(repo) => self.open_repo_graph(repo),
+            Action::ProjectAgent(repo, choice) => self.launch_project(ctx, repo, choice, false),
+            Action::ProjectTerminal(repo) => {
+                self.launch_agent(ctx, Some(repo), "terminal", false, |_| String::new());
+            }
             Action::NewProject => self.open_project(),
             Action::InProject(tab, choice, worktree) => {
                 if let Some(repo) = self.tabs.get(tab).and_then(|t| t.repo.clone()) {
@@ -1857,6 +1998,9 @@ impl Orion {
             Action::Review(i) => self.open_review(i),
             Action::Graph(i) => self.open_graph(i),
             Action::FileGraph(i) => self.open_file_graph(i),
+            Action::RefreshGraphCache(i) => self.refresh_graph_cache(ctx, i),
+            Action::PruneGraphCaches => self.prune_graph_caches(),
+            Action::RepoFileGraph(repo) => self.open_file_graph_at(repo.clone(), Some(repo)),
             Action::UpdateMap(i) => self.update_map(i),
             Action::Merge(i) => self.merge_tab(i),
             Action::Discard(i) => self.discard_tab(ctx, i),
@@ -2028,11 +2172,7 @@ impl Orion {
         // renombra una pestaña, tampoco: la terminal activa pide el foco en cada frame y se lo
         // quitaría al campo del nombre.
         let renaming = sidebar::renaming(&ctx);
-        let menu_open = self.menu.open
-            || self.palette.open
-            || self.orchestrate.open
-            || self.project.open
-            || renaming;
+        let menu_open = self.menu.open || self.palette.open || self.project.open || renaming;
         // The panes float inside the frame: a gap on the right, below and between them. The
         // title bar and the sidebar already frame the other two sides.
         let left = if self.sidebar_hidden { PANE_GAP } else { 0.0 };
@@ -2040,10 +2180,9 @@ impl Orion {
             area.min + egui::vec2(left, 0.0),
             area.max - egui::Vec2::splat(PANE_GAP),
         );
-        // Con una ventana de Orion encima, el teclado no es del Grafo.
+        // Con una ventana de Orion encima, el teclado no es del Grafo ni del orquestador.
         let keys = !(self.menu.open
             || self.palette.open
-            || self.orchestrate.open
             || self.project.open
             || self.review.is_some()
             || renaming);
@@ -2218,7 +2357,9 @@ impl Orion {
             && let Some((k, i)) = self.orchestrate.working_subtask(pane)
         {
             self.finish_subtask(&ctx, k, i);
-            self.orchestrate.open_plan(k);
+            if let Some(dir) = self.orchestrate.dir(k).map(Path::to_path_buf) {
+                self.open_orchestrate_tab(dir);
+            }
         }
         if let Some(text) = toast {
             self.show_toast(text);
@@ -2238,8 +2379,8 @@ impl Orion {
         open_menu
     }
 
-    /// Una pestaña Grafo o Mapa de archivos, que ocupa toda la vista: un solo "panel", con el
-    /// mismo marco y fondo que una terminal.
+    /// Una pestaña Grafo, Mapa de archivos u Orquestador, que ocupa toda la vista: un solo
+    /// "panel", con el mismo marco y fondo que una terminal.
     fn draw_alone(
         &mut self,
         ui: &mut egui::Ui,
@@ -2251,25 +2392,34 @@ impl Orion {
         let frame = surface(theme().sidebar());
         let hole = [inner.shrink(1.0)];
         chrome::paint_around(ui.painter(), area, hole, PANE_RADIUS - 1.0, frame);
-        let salt = match self.tabs[i].content {
-            Content::Graph(_) => "grafo",
-            _ => "mapa-archivos",
+        let (salt, orchestrate) = match &self.tabs[i].content {
+            Content::Graph(_) => ("grafo", None),
+            Content::Orchestrate(dir) => ("orquestador", Some(dir.clone())),
+            _ => ("mapa-archivos", None),
         };
         let builder = egui::UiBuilder::new().max_rect(inner).id_salt(salt);
         let mut pane_ui = ui.new_child(builder);
         egui::Frame::central_panel(pane_ui.style())
             .fill(surface(theme().bg))
             .corner_radius(PANE_RADIUS)
-            .show(&mut pane_ui, |ui| match &mut self.tabs[i].content {
-                Content::Graph(graph) => {
-                    graph.keys = keys;
-                    graph.ui(ui);
+            .show(&mut pane_ui, |ui| {
+                // El orquestador necesita todo `Orion` (abre y cierra pestañas): no se toma la
+                // pestaña prestada.
+                if let Some(dir) = &orchestrate {
+                    self.orchestrate_tab(ui, dir, keys);
+                    return;
                 }
-                Content::FileGraph(fg) => {
-                    fg.keys = keys;
-                    fg.ui(ui);
+                match &mut self.tabs[i].content {
+                    Content::Graph(graph) => {
+                        graph.keys = keys;
+                        graph.ui(ui);
+                    }
+                    Content::FileGraph(fg) => {
+                        fg.keys = keys;
+                        fg.ui(ui);
+                    }
+                    Content::Terminal(_) | Content::Orchestrate(_) => {}
                 }
-                Content::Terminal(_) => {}
             });
         let stroke = egui::Stroke::new(1.0, theme().line());
         ui.painter()
@@ -2764,6 +2914,16 @@ impl eframe::App for Orion {
                 Err(TryRecvError::Disconnected) => self.cleaning = None,
             }
         }
+        if let Some(rx) = &self.graph_cache_job {
+            match rx.try_recv() {
+                Ok(text) => {
+                    self.graph_cache_job = None;
+                    self.show_toast(text);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.graph_cache_job = None,
+            }
+        }
         // Una terminal suelta que hizo cd a un repo pasa a agruparse bajo él (y al revés).
         // git responde desde un hilo: arrancarlo en el de la ventana se nota en cada `cd`.
         // Una pestaña que espera su worktree ya es de un agente aunque todavía no lo diga: su
@@ -2809,6 +2969,9 @@ impl eframe::App for Orion {
         // Pestañas Grafo y Mapa de archivos: recoger lo que terminó, recargar la que vuelve a estar activa y vigilar el repo.
         let mut terminals = Vec::new();
         let mut open_plan = None;
+        let mut go_to = None;
+        let mut fg_toasts = Vec::new();
+        let mut fg_orchestrate: Option<(Option<PathBuf>, PathBuf, String)> = None;
         let plans = self.plan_branches();
         let in_use = self.worktrees_in_use();
         for (i, tab) in self.tabs.iter_mut().enumerate() {
@@ -2817,6 +2980,7 @@ impl eframe::App for Orion {
                     graph.poll(ctx, i == self.active);
                     terminals.extend(graph.take_terminal());
                     open_plan = graph.take_open_plan().or(open_plan);
+                    go_to = graph.take_go_to().or(go_to);
                     let key = same_path_key(graph.repo());
                     let mine = plans.iter().find(|(repo, _)| *repo == key);
                     graph.set_plan_branches(mine.map(|(_, b)| b.clone()).unwrap_or_default());
@@ -2824,8 +2988,14 @@ impl eframe::App for Orion {
                 }
                 Content::FileGraph(fg) => {
                     fg.poll(ctx, i == self.active);
+                    if let Some(msg) = fg.take_toast() {
+                        fg_toasts.push(msg);
+                    }
+                    if let Some(context) = fg.take_orchestrate() {
+                        fg_orchestrate = Some((tab.repo.clone(), fg.root().to_path_buf(), context));
+                    }
                 }
-                Content::Terminal(_) => {}
+                Content::Terminal(_) | Content::Orchestrate(_) => {}
             }
         }
         // "Abrir una terminal aquí" en un worktree: igual que "Terminal en la carpeta del repo".
@@ -2834,6 +3004,24 @@ impl eframe::App for Orion {
         }
         if let Some(branch) = open_plan {
             self.open_plan_of(&branch);
+        }
+        // La pestaña que trabaja en ese worktree.
+        if let Some(dir) = go_to {
+            let key = same_path_key(&dir);
+            let there = |t: &Tab| {
+                t.worktree
+                    .as_deref()
+                    .is_some_and(|p| same_path_key(p) == key)
+            };
+            if let Some(i) = self.tabs.iter().position(there) {
+                self.active = i;
+            }
+        }
+        for msg in fg_toasts {
+            self.show_toast(msg);
+        }
+        if let Some((repo, root, context)) = fg_orchestrate {
+            self.open_orchestrate_with_context(ctx, repo, root, context);
         }
         self.watch_config(ctx);
         self.collect_alerts(ctx);
@@ -2936,17 +3124,17 @@ impl eframe::App for Orion {
             self.menu.open = false;
         } else if !self.menu.open
             && !self.palette.open
-            && !self.orchestrate.open
             && !self.project.open
             && self.close_ask.is_none()
             && !sidebar::renaming(&ctx)
             && !toggle
             && let Some(session) = self.session()
         {
-            // En una pestaña Grafo no hay shell: el teclado queda para la vista.
+            // En una pestaña Grafo u Orquestador no hay shell (`session` es None, y no comparten
+            // la vista con una terminal): el teclado queda para la vista y su campo de texto.
             session.send_input(ui);
         }
-        // Con el menú, la paleta o el orquestador abiertos, el teclado es para ellos, no para la shell.
+        // Con el menú o la paleta abiertos, el teclado es para ellos, no para la shell.
 
         let area = ui.available_rect_before_wrap();
         if empty {
@@ -2986,9 +3174,6 @@ impl eframe::App for Orion {
         self.settings_window(&ctx);
         if let Some(action) = self.review_window(&ctx) {
             self.apply_action(&ctx, action);
-        }
-        if let Some((k, subtasks)) = self.orchestrate_window(&ctx) {
-            self.launch_plan(&ctx, k, subtasks);
         }
         self.advance_plan(&ctx);
         self.finish_worktrees();
@@ -3240,10 +3425,10 @@ mod tests {
         let (a, b) = (PathBuf::from("/a"), PathBuf::from("/b"));
         // abiertas: terminal, a, b, a, terminal
         let repos = [None, Some(&a), Some(&b), Some(&a), None];
-        let plain = [false; 5];
+        let plain = [Slot::Terminal; 5];
         assert_eq!(grouped_order(&repos, &plain, &[]), vec![1, 3, 2, 0, 4]);
         assert_eq!(
-            grouped_order(&[None, None], &[false, false], &[]),
+            grouped_order(&[None, None], &[Slot::Terminal; 2], &[]),
             vec![0, 1]
         );
     }
@@ -3253,17 +3438,11 @@ mod tests {
         let a = PathBuf::from("/a");
         // abiertas: agente 1, agente 2, la terminal del repo y la de prueba del agente 1.
         let repos = [Some(&a); 4];
-        let worktrees = [true, true, false, true];
+        let slots = [Slot::Agent, Slot::Agent, Slot::Terminal, Slot::Agent];
         let parents = [None, None, None, Some(0)];
-        assert_eq!(
-            grouped_order(&repos, &worktrees, &parents),
-            vec![2, 0, 3, 1]
-        );
+        assert_eq!(grouped_order(&repos, &slots, &parents), vec![0, 3, 1, 2]);
         // Sin padre (se cerró) vuelve a ser una pestaña más, al final de las ramas.
-        assert_eq!(
-            grouped_order(&repos, &worktrees, &[None; 4]),
-            vec![2, 0, 1, 3]
-        );
+        assert_eq!(grouped_order(&repos, &slots, &[None; 4]), vec![0, 1, 3, 2]);
     }
 
     #[test]
@@ -3272,24 +3451,68 @@ mod tests {
         // abiertas: agente 1, agente 2, la terminal del repo, y luego tres terminales: una del
         // agente 1, una del agente 2 (entre medio) y otra del agente 1. Todas van bajo su padre.
         let repos = [Some(&a); 6];
-        let worktrees = [true, true, false, true, true, true];
+        let slots = [
+            Slot::Agent,
+            Slot::Agent,
+            Slot::Terminal,
+            Slot::Agent,
+            Slot::Agent,
+            Slot::Agent,
+        ];
         let parents = [None, None, None, Some(0), Some(1), Some(0)];
         assert_eq!(
-            grouped_order(&repos, &worktrees, &parents),
-            vec![2, 0, 3, 5, 1, 4]
+            grouped_order(&repos, &slots, &parents),
+            vec![0, 3, 5, 1, 4, 2]
         );
     }
 
     #[test]
-    fn inside_a_repo_the_agent_branches_go_after_its_terminals() {
+    fn inside_a_repo_the_agents_go_before_its_terminals() {
         let a = PathBuf::from("/a");
         // abiertas: una rama de agente, la terminal del repo, otra rama.
         let repos = [Some(&a), Some(&a), Some(&a)];
+        let slots = [Slot::Agent, Slot::Terminal, Slot::Agent];
         assert_eq!(
-            grouped_order(&repos, &[true, false, true], &[]),
-            vec![1, 0, 2],
-            "primero la terminal del repo y después sus ramas, en el orden en que se abrieron"
+            grouped_order(&repos, &slots, &[]),
+            vec![0, 2, 1],
+            "primero las ramas, en el orden en que se abrieron, y después la terminal del repo"
         );
+    }
+
+    #[test]
+    fn the_reserved_tabs_go_first_in_their_order_even_when_opened_later() {
+        let (a, b) = (PathBuf::from("/a"), PathBuf::from("/b"));
+        // abiertas: terminal de a, agente de a, orquestador de a, terminal de b, grafo de a,
+        // mapa de a.
+        let repos = [Some(&a), Some(&a), Some(&a), Some(&b), Some(&a), Some(&a)];
+        let slots = [
+            Slot::Terminal,
+            Slot::Agent,
+            Slot::Orchestrate,
+            Slot::Terminal,
+            Slot::Graph,
+            Slot::FileGraph,
+        ];
+        assert_eq!(
+            grouped_order(&repos, &slots, &[]),
+            vec![5, 4, 2, 1, 0, 3],
+            "mapa, grafo y orquestador; después los agentes y al final las terminales"
+        );
+    }
+
+    #[test]
+    fn only_the_repo_map_and_the_project_views_take_a_reserved_slot() {
+        let repo = PathBuf::from("/a");
+        let mut orchestrate = Tab::orchestrate(repo.clone());
+        assert_eq!(orchestrate.slot(), Slot::Orchestrate);
+        let whole = Tab::file_graph(repo.clone(), Some(repo.clone()));
+        assert_eq!(whole.slot(), Slot::FileGraph);
+        // El mapa de un worktree es una pestaña más del repo.
+        let branch = Tab::file_graph(repo.join(".orion/worktrees/x-1"), Some(repo.clone()));
+        assert_eq!(branch.slot(), Slot::Terminal);
+        // Sin repo no hay espacios reservados.
+        orchestrate.repo = None;
+        assert_eq!(orchestrate.slot(), Slot::Terminal);
     }
 
     #[test]

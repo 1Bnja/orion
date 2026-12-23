@@ -408,6 +408,35 @@ impl Simulation {
         self.pinned.iter().any(|&p| p)
     }
 
+    /// Aplica posiciones fijadas guardadas a los nodos cuya ruta exista en `graph`.
+    /// Los nodos ausentes en `saved` conservan su posición inicial determinista.
+    pub(super) fn apply_pinned(&mut self, graph: &FileGraph, saved: &PinnedPositions) {
+        for (i, node) in graph.nodes.iter().enumerate() {
+            if let Some(&[x, y]) = saved.get(&node.path)
+                && x.is_finite()
+                && y.is_finite()
+            {
+                self.pos[i] = pos2(x, y);
+                self.vel[i] = Vec2::ZERO;
+                self.pinned[i] = true;
+            }
+        }
+    }
+
+    /// Devuelve un mapa ordenado `ruta -> [x, y]` con todos los nodos fijados actualmente.
+    pub(super) fn pinned_positions(&self, graph: &FileGraph) -> PinnedPositions {
+        let mut out = PinnedPositions::new();
+        for (i, node) in graph.nodes.iter().enumerate() {
+            if self.is_pinned(i) {
+                let p = self.pos[i];
+                if p.x.is_finite() && p.y.is_finite() {
+                    out.insert(node.path.clone(), [p.x, p.y]);
+                }
+            }
+        }
+        out
+    }
+
     /// Ejecuta un paso de integración física; duerme automáticamente si la energía cae bajo
     /// `REST_ENERGY` y no hay ningún nodo siendo arrastrado.
     pub(super) fn step(

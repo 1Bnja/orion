@@ -58,7 +58,7 @@ pub(crate) static PROVIDERS: &[Provider] = &[
     Provider {
         name: "Antigravity CLI",
         binary: "agy",
-        logo: Logo::Generic,
+        logo: Logo::Antigravity,
         command: "agy",
         about: "Google · antigravity.google/docs/cli",
         // -i ejecuta el prompt inicial y sigue la sesión interactiva; -p es headless y termina.

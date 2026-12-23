@@ -70,6 +70,17 @@ pub(super) enum Icon {
     Robot = 42,
     /// El asistente: lo que sugiere un modelo.
     Sparkles = 43,
+    /// El grafo de dependencias (mapa de archivos): tres nodos unidos. No es de Tabler: está
+    /// dibujado para Orion con sus mismas reglas (ver `assets/icons/README.md`).
+    GraphNodes = 44,
+    /// Los adjuntos de la tarea del orquestador: una imagen, un archivo de código, un documento y
+    /// un enlace.
+    Photo = 45,
+    FileCode = 46,
+    FileText = 47,
+    Link = 48,
+    /// Enviar (crear el plan).
+    ArrowUp = 49,
 }
 
 impl Icon {
@@ -116,6 +127,12 @@ impl Icon {
             Icon::Sitemap => include_bytes!("../../assets/icons/sitemap.png"),
             Icon::Robot => include_bytes!("../../assets/icons/robot.png"),
             Icon::Sparkles => include_bytes!("../../assets/icons/sparkles.png"),
+            Icon::GraphNodes => include_bytes!("../../assets/icons/graph-nodes.png"),
+            Icon::Photo => include_bytes!("../../assets/icons/photo.png"),
+            Icon::FileCode => include_bytes!("../../assets/icons/file-code.png"),
+            Icon::FileText => include_bytes!("../../assets/icons/file-text.png"),
+            Icon::Link => include_bytes!("../../assets/icons/link.png"),
+            Icon::ArrowUp => include_bytes!("../../assets/icons/arrow-up.png"),
         }
     }
 }
@@ -236,12 +253,17 @@ pub(super) fn selectable_row(
 ) -> (Rect, egui::Response) {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    row_background(ui, rect, selected, response.hovered());
+    (rect, response)
+}
+
+/// El fondo de una fila elegida o bajo el puntero.
+pub(super) fn row_background(ui: &egui::Ui, rect: Rect, selected: bool, hovered: bool) {
     if selected {
         ui.painter().rect_filled(rect, RADIUS, theme().selection);
-    } else if response.hovered() {
+    } else if hovered {
         ui.painter().rect_filled(rect, RADIUS, theme().hover());
     }
-    (rect, response)
 }
 
 /// A button with an icon on the left and a label. It dims when disabled.
@@ -674,6 +696,12 @@ mod tests {
             Icon::Sitemap,
             Icon::Robot,
             Icon::Sparkles,
+            Icon::GraphNodes,
+            Icon::Photo,
+            Icon::FileCode,
+            Icon::FileText,
+            Icon::Link,
+            Icon::ArrowUp,
         ] {
             let image = image::load_from_memory(icon.png()).expect("png");
             assert_eq!(image.width(), 48);
