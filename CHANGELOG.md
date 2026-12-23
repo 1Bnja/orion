@@ -8,6 +8,8 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-23
+
 **If you are on 1.4.0 or older, download this version by hand once** from
 [orioncat.app](https://orioncat.app): Orion can no longer update itself from GitHub.
 
@@ -17,6 +19,16 @@ The release workflow uses the section for each tag as the GitHub Release notes.
   PNG and shown as a pill that can be removed with its X; hovering its name shows a thumbnail and
   the path. The planner receives the absolute paths as attachments and can put them in the prompts
   of the subtasks that need them.
+- **Double-click to switch branches anywhere in the Git graph:** on a commit's row, a branch, a
+  remote branch (it creates the local one, or uses the one you have) or a tag. If the commit has
+  several branches it asks which one; without a branch it asks first, because HEAD is left
+  detached. If the branch is open in an agent's worktree, Orion takes you to its tab, and if the
+  switch would overwrite uncommitted changes it offers to stash them first.
+- **Send a file from the file map to the orchestrator**, with its dependencies as the focus of the
+  task, or copy that context to paste it in a model.
+- **`orion graph` in the terminal:** what a file depends on and what depends on it, the shortest
+  path between two files and a summary of the project, without scanning the repository.
+  `orion graph --help` lists the commands.
 
 ### Changed
 
@@ -28,8 +40,15 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 - **The orchestrator tab was redesigned.** The task is written in a centered box whose «+»
   attaches an image, a project file or folder, a document or a link; the team and the planner are
   chosen from its bar, in menus grouped by provider with each one's logo, and the last plans of the
-  project are listed below. The plan and its tracking show the subtasks and their dependencies on
-  the left and the chosen one in a panel on the right, to edit it or review it.
+  project are listed below.
+- **The plan and its tracking are one vertical board:** a card per subtask with its columns aligned,
+  the round on the left and the dependencies in a single line. Possible clashes read as sentences,
+  and «Encadenar» puts in order every subtask that touches the same file. While the agents work, a
+  notice on top shows the first subtask that needs you.
+- **The orchestrator opens without a pause the first time:** OpenCode's models are looked up in the
+  background when Orion starts.
+- **The file map opens from a cache** and only reads again the files that changed. The nodes you pin
+  stay in place the next time.
 - **The orchestrator is a tab of its project**, beside the Git graph, instead of a floating window.
   Closing it keeps the plan while Orion stays open, and its row in the sidebar shows its progress
   (`3/5 finished`, or `Finished`).
