@@ -2969,6 +2969,7 @@ impl eframe::App for Orion {
         // Pestañas Grafo y Mapa de archivos: recoger lo que terminó, recargar la que vuelve a estar activa y vigilar el repo.
         let mut terminals = Vec::new();
         let mut open_plan = None;
+        let mut go_to = None;
         let mut fg_toasts = Vec::new();
         let mut fg_orchestrate: Option<(Option<PathBuf>, PathBuf, String)> = None;
         let plans = self.plan_branches();
@@ -2979,6 +2980,7 @@ impl eframe::App for Orion {
                     graph.poll(ctx, i == self.active);
                     terminals.extend(graph.take_terminal());
                     open_plan = graph.take_open_plan().or(open_plan);
+                    go_to = graph.take_go_to().or(go_to);
                     let key = same_path_key(graph.repo());
                     let mine = plans.iter().find(|(repo, _)| *repo == key);
                     graph.set_plan_branches(mine.map(|(_, b)| b.clone()).unwrap_or_default());
@@ -3002,6 +3004,18 @@ impl eframe::App for Orion {
         }
         if let Some(branch) = open_plan {
             self.open_plan_of(&branch);
+        }
+        // La pestaña que trabaja en ese worktree.
+        if let Some(dir) = go_to {
+            let key = same_path_key(&dir);
+            let there = |t: &Tab| {
+                t.worktree
+                    .as_deref()
+                    .is_some_and(|p| same_path_key(p) == key)
+            };
+            if let Some(i) = self.tabs.iter().position(there) {
+                self.active = i;
+            }
         }
         for msg in fg_toasts {
             self.show_toast(msg);

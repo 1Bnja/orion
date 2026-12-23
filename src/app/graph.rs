@@ -9,7 +9,8 @@
 //! Con el clic derecho, una rama ya fusionada se pliega en una sola fila; un clic la despliega.
 
 use super::chrome::{
-    Icon, icon_text_button, label, medium, paint_icon, search_field, selectable_row, toggle,
+    Icon, icon_text_button, label, medium, paint_icon, row_background, search_field,
+    selectable_row, toggle,
 };
 use super::graph_actions::{self, Actions, Target};
 use super::graph_panels::Panels;
@@ -251,6 +252,42 @@ fn ref_labels(refs: &[String], remotes: bool, tags: bool) -> Vec<RefLabel> {
         });
     }
     labels
+}
+
+/// A dónde lleva el doble clic en la fila de un commit.
+#[derive(Debug, PartialEq)]
+enum RowCheckout {
+    Branch(String),
+    /// Hay varias ramas en el commit: se pregunta.
+    Pick(Vec<String>),
+    /// Ninguna rama: HEAD quedaría suelto, se confirma.
+    Commit,
+    /// Ya se está ahí, o es un stash.
+    Nothing,
+}
+
+/// Las locales van antes que las remotas. Si la actual está en ese commit, las demás se ofrecen
+/// pero nunca se elige una sola: ya estabas ahí.
+fn row_checkout(refs: &[String]) -> RowCheckout {
+    // Todas las ramas, aunque los chips de las remotas estén ocultos.
+    let labels = ref_labels(refs, true, false);
+    let has = |kind| labels.iter().any(|l| l.kind == kind);
+    let names = |kind| -> Vec<String> {
+        (labels.iter().filter(|l| l.kind == kind))
+            .map(|l| l.name.clone())
+            .collect()
+    };
+    let mut branches = names(RefKind::Local);
+    let here = has(RefKind::Head);
+    if branches.is_empty() && !here {
+        branches = names(RefKind::Remote);
+    }
+    match branches.len() {
+        0 if here || has(RefKind::Detached) || has(RefKind::Stash) => RowCheckout::Nothing,
+        0 => RowCheckout::Commit,
+        1 if !here => RowCheckout::Branch(branches.remove(0)),
+        _ => RowCheckout::Pick(branches),
+    }
 }
 
 /// ¿El commit coincide con la búsqueda? `needle` ya viene en minúsculas.
@@ -1037,7 +1074,12 @@ impl GraphView {
         let base =
             (self.compare.as_ref()).is_some_and(|(from, _)| *from == self.graph.commits[i].id);
         let selected = self.selected == Some(i) || base;
-        let (rect, response) = selectable_row(ui, ROW, selected);
+        // El id es del commit y no de la posición: el primer clic abre el panel del detalle, y con
+        // un id automático la fila sería otra al llegar el segundo clic de un doble clic.
+        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
+        let id = ui.make_persistent_id(("fila", &self.graph.commits[i].id));
+        let response = ui.interact(rect, id, Sense::click());
+        row_background(ui, rect, selected, response.hovered());
         // La punta de la rama que se pidió plegar o desplegar.
         let mut toggled = None;
         if response.clicked() {
@@ -1054,6 +1096,15 @@ impl GraphView {
             self.selected = Some(i);
             let id = &self.graph.commits[i].id;
             toggled = self.hidden.contains_key(id).then(|| id.clone());
+        }
+        if response.double_clicked() && !ui.input(|i| i.modifiers.command) {
+            let commit = &self.graph.commits[i];
+            match row_checkout(&commit.refs) {
+                RowCheckout::Branch(branch) => actions.checkout(ui.ctx(), &branch),
+                RowCheckout::Pick(branches) => actions.pick_checkout(branches),
+                RowCheckout::Commit => actions.ask_checkout(&commit.id),
+                RowCheckout::Nothing => {}
+            }
         }
         response.context_menu(|ui| {
             for (tip, name) in self.foldable(i) {
@@ -1145,10 +1196,14 @@ impl GraphView {
                 self.selected = Some(i);
                 self.compare = None;
             }
-            if let Some(Target::Local(branch)) = label.target()
-                && response.double_clicked()
-            {
-                actions.checkout(ui.ctx(), &branch);
+            if response.double_clicked() {
+                match label.target() {
+                    Some(Target::Local(branch) | Target::Remote(branch)) => {
+                        actions.checkout(ui.ctx(), &branch);
+                    }
+                    Some(Target::Tag(_)) => actions.ask_checkout(&self.graph.commits[i].id),
+                    _ => {}
+                }
             }
             let hover = if squeezed {
                 let all: Vec<String> = labels.iter().map(RefLabel::hover).collect();
@@ -1579,6 +1634,11 @@ impl GraphTab {
         self.actions.terminal.take()
     }
 
+    /// El worktree cuya pestaña se pidió enfocar (doble clic en la rama de un agente), si alguno.
+    pub(super) fn take_go_to(&mut self) -> Option<PathBuf> {
+        self.actions.go_to.take()
+    }
+
     /// La rama cuya tarjeta del orquestador se pidió ver, si alguna.
     pub(super) fn take_open_plan(&mut self) -> Option<String> {
         self.panels.open_plan.take()
@@ -1684,6 +1744,26 @@ impl GraphTab {
 pub(super) mod tests {
     use super::*;
     use eframe::egui::Shape;
+
+    #[test]
+    fn double_click_on_a_row_never_guesses() {
+        let go = |refs: &[&str]| {
+            let refs: Vec<String> = refs.iter().map(|r| r.to_string()).collect();
+            row_checkout(&refs)
+        };
+        let pick = |b: &[&str]| RowCheckout::Pick(b.iter().map(|b| b.to_string()).collect());
+        let branch = |b: &str| RowCheckout::Branch(b.into());
+        assert_eq!(go(&["a", "origin/a", "tag: v1"]), branch("a"));
+        assert_eq!(go(&["origin/a"]), branch("origin/a"));
+        assert_eq!(go(&["a", "origin/b"]), branch("a"));
+        assert_eq!(go(&["a", "b"]), pick(&["a", "b"]));
+        assert_eq!(go(&["HEAD -> main", "a"]), pick(&["a"]));
+        assert_eq!(go(&["HEAD -> main", "origin/main"]), RowCheckout::Nothing);
+        assert_eq!(go(&["HEAD"]), RowCheckout::Nothing);
+        assert_eq!(go(&["refs/stash"]), RowCheckout::Nothing);
+        assert_eq!(go(&["tag: v1"]), RowCheckout::Commit);
+        assert_eq!(go(&[]), RowCheckout::Commit);
+    }
 
     #[test]
     fn a_squash_merge_subject_gives_its_pr_number() {

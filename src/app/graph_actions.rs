@@ -10,7 +10,7 @@ use super::overlay::{self, Button, Kind};
 use crate::agents::Merged;
 use crate::colors::{readable, theme};
 use crate::git_graph::{FileChange, Refs, joined};
-use crate::git_ops::{self, InProgress, PullMode, ResetMode, WorkStatus};
+use crate::git_ops::{self, Blocked, InProgress, PullMode, ResetMode, WorkStatus};
 use crate::i18n::{t, tf};
 use crate::links::{self, Link};
 use crate::logo::Logo;
@@ -254,6 +254,10 @@ enum Done {
     Message(Result<String, String>),
     /// Borrar una rama sin forzar: si falla, se ofrece forzar.
     DeleteBranch(String, Result<String, String>),
+    /// Cambiarse a una rama o un commit (su nombre para git), con el motivo si no se pudo.
+    Switch(String, Result<String, Blocked>),
+    /// Abrir una terminal en esa carpeta.
+    Terminal(PathBuf),
     /// La URL del PR, o el error y la página para abrirlo a mano.
     Pr(Result<String, (String, Option<String>)>),
 }
@@ -298,7 +302,27 @@ enum Dialog {
         value: String,
         checkout: bool,
     },
+    /// A cuál de estas ramas del mismo commit cambiarse. `picked` = la elegida.
+    Pick {
+        branches: Vec<String>,
+        picked: Option<String>,
+    },
     Pr(PrForm),
+}
+
+/// Cambiarse a `name`: una rama local, una remota o un commit.
+fn switch(name: &str) -> Job {
+    let name = name.to_string();
+    Box::new(move |r: &Path| {
+        let result = git_ops::switch(r, &name);
+        Done::Switch(name, result)
+    })
+}
+
+/// Un nombre para mostrar: el hash de un commit, corto; una rama, entera.
+fn shown(name: &str) -> &str {
+    let hash = name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit());
+    if hash { short(name) } else { name }
 }
 
 fn confirm(
@@ -448,6 +472,8 @@ pub(super) struct Actions {
     amend: bool,
     /// Una carpeta donde abrir una terminal (la recoge `app`).
     pub(super) terminal: Option<PathBuf>,
+    /// El worktree cuya pestaña hay que enfocar (la recoge `app`).
+    pub(super) go_to: Option<PathBuf>,
 }
 
 impl Actions {
@@ -468,6 +494,7 @@ impl Actions {
             description: String::new(),
             amend: false,
             terminal: None,
+            go_to: None,
         }
     }
 
@@ -646,6 +673,40 @@ impl Actions {
                 let job = text(move |r| git_ops::delete_branch(r, &name, true));
                 self.dialog = Some(confirm(title, body, t("Borrar igual"), job));
             }
+            Done::Switch(name, Ok(_)) => {
+                let label = tf("Checkout de {branch}", &[("branch", shown(&name))]);
+                success = Some(tf("{label}: listo", &[("label", &label)]));
+            }
+            Done::Switch(name, Err(Blocked::Worktree(path))) => {
+                let key = crate::paths::key(&path);
+                if self.in_use.iter().any(|p| crate::paths::key(p) == key) {
+                    self.go_to = Some(path);
+                } else {
+                    self.dialog = Some(confirm(
+                        tf("{branch} está en otro worktree", &[("branch", &name)]),
+                        tf(
+                            "Git no abre una rama en dos lugares a la vez. Esta ya está abierta en:\n{path}",
+                            &[("path", &path.display().to_string())],
+                        ),
+                        t("Abrir una terminal ahí"),
+                        Box::new(move |_: &Path| Done::Terminal(path)),
+                    ));
+                }
+            }
+            Done::Switch(name, Err(Blocked::Changes(files))) => {
+                let to = shown(&name).to_string();
+                self.dialog = Some(confirm(
+                    tf("Guardar cambios y cambiar a {name}", &[("name", &to)]),
+                    tf(
+                        "Cambiar a {name} pisaría lo que tienes sin commitear en:\n{files}\n\nOrion puede guardar todos tus cambios en un stash y cambiar. Quedan ahí para aplicarlos cuando quieras.",
+                        &[("name", &to), ("files", &files.join("\n"))],
+                    ),
+                    t("Guardar en un stash y cambiar"),
+                    text(move |r| git_ops::stash_and_switch(r, &name)),
+                ));
+            }
+            Done::Switch(_, Err(Blocked::Other(e))) => failed = Some(e),
+            Done::Terminal(path) => self.terminal = Some(path),
             Done::Pr(result) => match &mut self.dialog {
                 Some(Dialog::Pr(form)) => match result {
                     Ok(url) => form.link = Some(url),
@@ -1270,16 +1331,7 @@ impl Actions {
         let idle = self.idle();
         let (id, name) = (id.to_string(), short(id).to_string());
         if item(ui, Icon::Check, t("Checkout…"), idle) {
-            let rev = id.clone();
-            self.dialog = Some(confirm(
-                tf("Checkout de {name}", &[("name", &name)]),
-                t(
-                    "HEAD queda suelto (detached): los commits que hagas ahí no quedan en ninguna \
-                 rama hasta que crees una.",
-                ),
-                t("Checkout"),
-                text(move |r| git_ops::checkout(r, &rev)),
-            ));
+            self.ask_checkout(&id);
         }
         if item(ui, Icon::GitBranch, t("Crear rama aquí…"), idle) {
             self.dialog = Some(Dialog::Name {
@@ -1357,17 +1409,36 @@ impl Actions {
         }
     }
 
-    /// Checkout de una rama local (doble clic).
+    /// Se cambia a una rama (doble clic): local, o remota, que usa su local y la crea si falta.
     /// No mira si ya es la rama actual: ese dato puede venir de una carga vieja, y a git le da
     /// lo mismo un checkout a la rama en que ya está.
     pub(super) fn checkout(&mut self, ctx: &egui::Context, branch: &str) {
+        let label = tf("Checkout de {branch}", &[("branch", branch)]);
+        self.start(ctx, label, switch(branch));
+    }
+
+    /// Pide confirmación para cambiarse a un commit sin rama.
+    pub(super) fn ask_checkout(&mut self, id: &str) {
         if self.idle() {
-            let b = branch.to_string();
-            self.run(
-                ctx,
-                tf("Checkout de {branch}", &[("branch", branch)]),
-                move |r| git_ops::checkout(r, &b),
-            );
+            self.dialog = Some(confirm(
+                tf("Checkout de {name}", &[("name", short(id))]),
+                t(
+                    "HEAD queda suelto (detached): los commits que hagas ahí no quedan en ninguna \
+                 rama hasta que crees una.",
+                ),
+                t("Checkout"),
+                switch(id),
+            ));
+        }
+    }
+
+    /// Pregunta a cuál de estas ramas, todas en el mismo commit, cambiarse.
+    pub(super) fn pick_checkout(&mut self, branches: Vec<String>) {
+        if self.idle() {
+            self.dialog = Some(Dialog::Pick {
+                branches,
+                picked: None,
+            });
         }
     }
 
@@ -1543,6 +1614,7 @@ impl Actions {
                     String::new(),
                 ),
             },
+            Dialog::Pick { .. } => (t("¿A qué rama te cambias?").into(), String::new()),
             Dialog::Pr(form) => (
                 tf("Pull request de {head}", &[("head", form.head.as_str())]),
                 format!("{} → {}", form.head, form.base.trim()),
@@ -1576,7 +1648,14 @@ impl Actions {
             },
         );
         let DialogState { run, close, .. } = state;
-        let close = close || shown.is_some_and(|s| s.clicked_outside);
+        let mut close = close || shown.is_some_and(|s| s.clicked_outside);
+        let mut run = run;
+        if let Some(Dialog::Pick { picked, .. }) = &self.dialog
+            && let Some(branch) = picked
+        {
+            let label = tf("Checkout de {branch}", &[("branch", branch)]);
+            (run, close) = (Some((label, switch(branch))), true);
+        }
         // El formulario de PR sigue abierto mientras gh trabaja: ahí se muestra el link.
         let keep = matches!(self.dialog, Some(Dialog::Pr(_))) && run.is_some();
         if let Some((label, job)) = run {
@@ -1621,6 +1700,13 @@ fn dialog_body(ui: &mut egui::Ui, state: &mut DialogState) {
             overlay::field(ui, id, edit).request_focus();
             if let NameKind::Branch(_) = kind {
                 toggle(ui, t("Cambiarse a la rama"), checkout);
+            }
+        }
+        Dialog::Pick { branches, picked } => {
+            for branch in branches {
+                if icon_text_button(ui, Icon::GitBranch, branch, state.idle).clicked() {
+                    *picked = Some(branch.clone());
+                }
             }
         }
         Dialog::Pr(form) => {
@@ -1749,6 +1835,7 @@ fn dialog_action(ui: &mut egui::Ui, state: &mut DialogState, idle: bool) {
                 state.close = true;
             }
         }
+        Dialog::Pick { .. } => {}
         Dialog::Pr(form) => {
             let ready = idle
                 && form.link.is_none()
@@ -2300,6 +2387,110 @@ mod tests {
         d.key(Key::Escape, Modifiers::NONE);
         d.wait_gone("Pull request de main");
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// El doble clic en la fila de un commit: su rama, la remota (crea la local), elegir entre
+    /// varias, confirmar un commit suelto, el worktree de un agente y los cambios que chocan.
+    #[test]
+    fn doble_clic_en_la_fila_cambia_de_rama() {
+        let git = |dir: &Path, args: &[&str]| crate::agents::git(dir, args).unwrap();
+        let base = std::env::temp_dir().join(format!("orion-doble-clic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        for (key, value) in [
+            ("user.name", "t"),
+            ("user.email", "t@t"),
+            ("core.autocrlf", "false"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&repo, &["config", key, value]);
+        }
+        git(&repo, &["remote", "add", "origin", "."]);
+        let write = |text: &str| std::fs::write(repo.join("a.txt"), text).unwrap();
+        let commit = |text: &str| {
+            write(text);
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-qm", text]);
+        };
+        commit("c-raiz");
+        commit("c-main");
+        // Una rama con commit propio cada una, y una que solo está en el remoto.
+        for (branch, subject) in [("sola", "c-sola"), ("par", "c-par"), ("agente", "c-agente")] {
+            git(&repo, &["checkout", "-qb", branch, "main"]);
+            commit(subject);
+        }
+        git(&repo, &["branch", "par-dos", "par"]);
+        git(&repo, &["checkout", "-qb", "nube", "main"]);
+        commit("c-nube");
+        git(&repo, &["update-ref", "refs/remotes/origin/nube", "nube"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        git(&repo, &["branch", "-qD", "nube"]);
+        let wt = base.join("wt");
+        git(
+            &repo,
+            &["worktree", "add", "-q", wt.to_str().unwrap(), "agente"],
+        );
+        // Como la conoce la app: la ruta que da git (en macOS, la temporal pasa por un enlace).
+        let wt = PathBuf::from(git(&wt, &["rev-parse", "--show-toplevel"]));
+
+        let mut d = Driver {
+            ctx: egui::Context::default(),
+            tab: crate::app::graph::GraphTab::new(repo.clone()),
+            time: 0.0,
+            texts: Vec::new(),
+        };
+        let current = || git(&repo, &["branch", "--show-current"]);
+
+        d.double_click("c-sola", false);
+        d.wait("checkout de sola", |_| current() == "sola");
+        d.double_click("c-nube", false);
+        d.wait("se crea la local de origin/nube", |_| current() == "nube");
+        assert_eq!(git(&repo, &["config", "branch.nube.remote"]), "origin");
+
+        d.double_click("c-par", false);
+        d.wait_for("¿A qué rama te cambias?");
+        assert_eq!(current(), "nube");
+        d.click("par-dos");
+        d.wait("checkout de la elegida", |_| current() == "par-dos");
+
+        d.double_click("c-raiz", false);
+        d.wait_for("Checkout");
+        assert_eq!(current(), "par-dos");
+        d.click("Checkout");
+        d.wait("HEAD suelto", |_| current().is_empty());
+
+        // Sin pestaña ahí, ofrece una terminal; con una, la enfoca.
+        d.double_click("c-agente", false);
+        d.wait_for("agente está en otro worktree");
+        d.key(Key::Escape, Modifiers::NONE);
+        d.wait_gone("agente está en otro worktree");
+        assert!(d.tab.take_go_to().is_none());
+        d.tab.set_in_use(vec![wt.clone()]);
+        d.double_click("c-agente", false);
+        let mut went = None;
+        for _ in 0..500 {
+            d.frame(Vec::new());
+            went = d.tab.take_go_to();
+            if went.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let key = |p: &Path| crate::paths::key(p);
+        assert_eq!(went.as_deref().map(key), Some(key(&wt)));
+
+        // Un cambio que choca: no se pierde, se ofrece el stash.
+        write("a medias");
+        d.double_click("c-sola", false);
+        d.wait_for("Guardar cambios y cambiar a sola");
+        assert!(current().is_empty());
+        d.click("Guardar en un stash y cambiar");
+        d.wait("stash y checkout", |_| current() == "sola");
+        assert_eq!(git(&repo, &["show", "stash@{0}:a.txt"]), "a medias");
         let _ = std::fs::remove_dir_all(&base);
     }
 
