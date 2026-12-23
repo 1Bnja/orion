@@ -19,7 +19,7 @@ use crate::i18n::{t, tf};
 use crate::orchestrator::Attachment;
 use crate::orchestrator::{
     INSTRUCTIONS_FILE, MAX_SUBTASKS, Subtask, all_planners, can_wait_for, clashes, launch_blocker,
-    project_instructions, toggle_dependency,
+    project_instructions, toggle_dependency, waits,
 };
 use crate::usage::{self, Report};
 use eframe::egui::{
@@ -56,6 +56,8 @@ pub(super) enum Intent {
     Remove(usize),
     /// Dos clics en el grafo: poner o quitar la dependencia entre esas subtareas.
     Link(usize, usize),
+    /// «Encadenar» en la tabla de archivos: que cada una vaya después de la anterior de la lista.
+    Chain(Vec<usize>),
     /// Diste por terminada a mano la subtarea con ese índice.
     Finish(usize),
     Retry(usize),
@@ -483,37 +485,15 @@ fn top_bar(ui: &mut Ui, o: &Orchestrate, step: &Step, current: usize) {
     }
 }
 
-fn section(ui: &mut Ui, title: &str, hint: &str) {
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).font(medium(12.5)).color(theme().fg));
-        ui.label(RichText::new(hint).size(11.5).color(faint_text()));
-    });
-}
-
-/// El título de una ronda, con su «Aprobar sola» a la derecha.
-fn round_section(
-    ui: &mut Ui,
-    title: &str,
-    hint: &str,
-    round: usize,
-    auto: bool,
-    out: &mut Vec<Intent>,
-) {
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).font(medium(12.5)).color(theme().fg));
-        ui.label(RichText::new(hint).size(11.5).color(faint_text()));
-        right(ui, |ui| {
-            let chip = overlay::chip(ui, t("Aprobar sola"), auto, true, true);
-            let tip = t(
-                "Sus subtareas se aprueban sin esperarte apenas el agente hace commit y termina de contestar, sin cerrarlo, si pasa la comprobación (.orion/check). La que falle queda para revisar y solo detiene a las que dependen de ella.",
-            );
-            if chip.on_hover_text(tip).clicked() {
-                out.push(Intent::Auto(round, !auto));
-            }
-        });
-    });
+/// «Aprobar sola» de una ronda.
+fn auto_chip(ui: &mut Ui, round: usize, auto: bool, out: &mut Vec<Intent>) {
+    let chip = overlay::chip(ui, t("Aprobar sola"), auto, true, true);
+    let tip = t(
+        "Sus subtareas se aprueban sin esperarte apenas el agente hace commit y termina de contestar, sin cerrarlo, si pasa la comprobación (.orion/check). La que falle queda para revisar y solo detiene a las que dependen de ella.",
+    );
+    if chip.on_hover_text(tip).clicked() {
+        out.push(Intent::Auto(round, !auto));
+    }
 }
 
 fn note(ui: &mut Ui, text: &str) {
@@ -1390,8 +1370,14 @@ fn planning_page(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
         .id_salt(id)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.add_space((height * 0.2).max(28.0));
-            column(ui, BOX, |ui| planning(ui, o, out));
+            // Centrada con el alto del frame anterior: el de este se sabe recién al dibujarla.
+            let key = id.with("alto");
+            let last = ui.ctx().data(|d| d.get_temp::<f32>(key)).unwrap_or(height);
+            ui.add_space(((height - last) / 2.0).max(28.0));
+            let top = ui.cursor().min.y;
+            column(ui, 1000.0, |ui| planning(ui, o, out));
+            let used = ui.cursor().min.y - top;
+            ui.ctx().data_mut(|d| d.insert_temp(key, used));
         });
 }
 
@@ -1411,23 +1397,19 @@ fn plan_blocker(o: &Orchestrate, team: &[Member]) -> Option<&'static str> {
     }
 }
 
+/// Mientras se planifica: quién y desde cuándo, la tarea entera y, debajo, el plan por venir con
+/// la forma que va a tener (rondas, líneas y tarjetas) latiendo.
 fn planning(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
     let time = ui.input(|i| i.time);
     let seconds = o.started.map_or(0, |s| s.elapsed().as_secs());
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
-        spinner(ui, rect.center(), 11.0, theme().fg, time);
+        spinner(ui, rect.center(), 11.0, theme().accent(), time);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let planner = &all_planners()[o.planner_model].name;
-            ui.label(
-                RichText::new(tf(
-                    "{planner} está analizando el repo",
-                    &[("planner", planner.as_str())],
-                ))
-                    .font(medium(14.0))
-                    .color(theme().fg),
-            );
+            let title = tf("{planner} está analizando el repo", &[("planner", planner)]);
+            ui.label(RichText::new(title).font(medium(14.0)).color(theme().fg));
             note(
                 ui,
                 &tf(
@@ -1439,44 +1421,58 @@ fn planning(ui: &mut Ui, o: &Orchestrate, out: &mut Vec<Intent>) {
                 ),
             );
         });
-    });
-    section(ui, t("Tarea"), "");
-    card(ui, None, |ui| {
-        ui.label(RichText::new(o.task.trim()).size(12.5).color(dim_text()));
-    });
-    ui.add_space(6.0);
-    // Donde van a aparecer las subtareas, latiendo de a una.
-    for (n, width) in [0.46, 0.62, 0.38].into_iter().enumerate() {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-        let wave = ((time * 2.4 - n as f64 * 0.7).sin() * 0.5 + 0.5) as f32;
-        ui.painter().rect(
-            rect,
-            10.0,
-            tint(0.015 + 0.02 * wave),
-            Stroke::new(1.0, tint(0.08)),
-            StrokeKind::Inside,
-        );
-        let ghost = tint(0.06 + 0.06 * wave);
-        ui.painter()
-            .circle_filled(pos2(rect.min.x + 22.0, rect.center().y), 9.0, ghost);
-        let bar = Rect::from_min_size(
-            pos2(rect.min.x + 44.0, rect.center().y - 5.0),
-            vec2(rect.width() * width, 10.0),
-        );
-        ui.painter().rect_filled(bar, 5.0, ghost);
-    }
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
         right(ui, |ui| {
-            if Button::new(t("Cancelar"), Kind::Secondary)
-                .show(ui)
-                .clicked()
-            {
+            if Button::new(t("Cancelar"), Kind::Secondary).show(ui).clicked() {
                 out.push(Intent::Back);
             }
         });
     });
+    ui.add_space(6.0);
+    card(ui, None, |ui| {
+        ui.label(RichText::new(o.task.trim()).size(13.0).color(theme().fg));
+    });
+    ui.add_space(14.0);
+    skeleton(ui, time);
     ui.ctx().request_repaint_after(SPINNER_FRAME);
+}
+
+/// El plan que viene, sin datos: tarjetas vacías con sus líneas, en el mismo `Board` que el plan.
+/// Cada tarjeta late un poco después que la de arriba, y las de abajo van más tenues.
+fn skeleton(ui: &mut Ui, time: f64) {
+    let plan: Vec<Subtask> = [vec![], vec![], vec![1], vec![0, 2]]
+        .into_iter()
+        .map(|after| Subtask {
+            after,
+            ..Subtask::default()
+        })
+        .collect();
+    let board = Board::new(ui, &plan.iter().collect::<Vec<_>>());
+    board.lines(ui, None, |_| Line::Solid(tint(0.10)));
+    let painter = ui.painter();
+    let bar = |min: Pos2, width: f32, color: Color32| {
+        painter.rect_filled(Rect::from_min_size(min, vec2(width, 10.0)), 5.0, color);
+    };
+    for round in &board.rounds {
+        bar(round.min + vec2(0.0, 14.0), 64.0, tint(0.07));
+        bar(round.min + vec2(0.0, 36.0), 96.0, tint(0.05));
+    }
+    for (i, (card, node)) in board.cards.iter().zip(&board.nodes).enumerate() {
+        let wave = ((time * 2.4 - i as f64 * 0.5).sin() * 0.5 + 0.5) as f32;
+        let fade = 1.0 - i as f32 * 0.18;
+        let ghost = tint((0.06 + 0.05 * wave) * fade);
+        painter.rect(
+            *card,
+            10.0,
+            tint((0.02 + 0.015 * wave) * fade),
+            Stroke::new(1.0, tint(0.08 * fade)),
+            StrokeKind::Inside,
+        );
+        painter.circle_filled(*node, NODE, ghost);
+        for cell in columns(*card, &PLAN_COLUMNS, LAST).iter() {
+            let min = pos2(cell.min.x, cell.center().y - 5.0);
+            bar(min, cell.width() * 0.6, ghost);
+        }
+    }
 }
 
 /// Un arco que gira.
@@ -1514,121 +1510,251 @@ fn number(ui: &mut Ui, n: usize) -> Rect {
     rect
 }
 
-/// Ancho de cada carril del grafo, y lo que queda entre el último y las tarjetas.
-const LANE: f32 = 12.0;
-const LANE_GAP: f32 = 6.0;
+/// El tablero del plan y del seguimiento. El ancho de la columna de las rondas, el de cada carril
+/// del costado, el radio de los círculos y lo que queda entre ellos y las tarjetas.
+const ROUND: f32 = 140.0;
+const LANE: f32 = 20.0;
+const NODE: f32 = 11.0;
+const NODE_GAP: f32 = 20.0;
+/// El alto de los títulos de las columnas, de cada tarjeta y del recuadro de «Integrar», y lo que
+/// queda entre dos tarjetas de una ronda y entre dos rondas.
+const HEADINGS: f32 = 30.0;
+const CARD: f32 = 72.0;
+const FOOT_BOX: f32 = 44.0;
+const CARD_GAP: f32 = 8.0;
+const ROUND_GAP: f32 = 24.0;
+/// El ancho de las columnas de en medio del plan y del seguimiento, y el de la última.
+const PLAN_COLUMNS: [f32; 2] = [160.0, 170.0];
+const RUN_COLUMNS: [f32; 3] = [215.0, 76.0, 64.0];
+const LAST: f32 = 130.0;
 
 /// Cómo se dibuja una línea del grafo.
 enum Line {
+    /// Ya se cumplió (o el plan todavía no se lanza).
     Solid(Color32),
-    /// Punteada y en movimiento: la dependencia sigue trabajando.
+    /// Punteada: todavía se espera.
+    Dashed(Color32),
+    /// Punteada y en movimiento: la dependencia está trabajando.
     Moving(Color32),
 }
 
-/// La línea que sale de una subtarea lanzada, según cómo va.
-fn line(run: &Run, title: &str) -> Line {
-    let (_, color, why) = status(run, title);
-    match run {
-        _ if why.is_some() => Line::Solid(color),
-        Run::Working { .. } => Line::Moving(color),
-        Run::Waiting => Line::Solid(color.gamma_multiply(0.5)),
-        _ => Line::Solid(color),
-    }
-}
-
-/// El grafo de dependencias (al estilo `git log --graph`) en el margen izquierdo de las tarjetas.
-/// Mientras se pintan se anota dónde quedó cada una; las líneas van al final, encima.
-struct Graph {
+/// Dónde va cada cosa del plan y del seguimiento, que comparten la forma: la ronda a la
+/// izquierda, los círculos en una sola vertical con las líneas de dependencia entre ellos y una
+/// tarjeta por fila, todas iguales.
+struct Board {
     edges: Vec<Edge>,
-    lanes: usize,
-    len: usize,
+    /// Los títulos de las columnas, alineados con las tarjetas.
+    headings: Rect,
+    /// Por ronda, a la altura de su primera tarjeta.
+    rounds: Vec<Rect>,
+    /// Por subtarea: el centro de su círculo y su tarjeta.
+    nodes: Vec<Pos2>,
+    cards: Vec<Rect>,
+    /// El recuadro de «Integrar», debajo de todas.
+    foot: Rect,
 }
 
-/// La `Ui` de las tarjetas (corrida a la derecha del margen) y, por subtarea, el centro de su
-/// círculo y el rect de su tarjeta.
-type Cards = (Ui, Vec<(Pos2, Rect)>);
-
-/// El rect de la tarjeta que se acaba de pintar, que empezó en `top`.
-fn card_rect(ui: &Ui, top: f32) -> Rect {
-    Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.min_rect().max.y)
-}
-
-impl Graph {
-    fn new(subtasks: &[&Subtask], rounds: &[usize]) -> Self {
-        let (edges, lanes) = graph::edges(subtasks, &graph::screen_order(rounds));
-        let len = subtasks.len();
-        Self { edges, lanes, len }
+impl Board {
+    /// Reserva el lugar en `ui` y pinta lo que separa las rondas.
+    fn new(ui: &mut Ui, subtasks: &[&Subtask]) -> Self {
+        let round_of = rounds(subtasks);
+        let order = graph::screen_order(&round_of);
+        let (edges, lanes) = graph::edges(subtasks, &order);
+        let total = round_of.iter().copied().max().unwrap_or(0);
+        let height = HEADINGS
+            + subtasks.len() as f32 * (CARD + CARD_GAP)
+            + total as f32 * (ROUND_GAP - CARD_GAP)
+            + FOOT_BOX;
+        ui.add_space(8.0);
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let node = area.min.x + ROUND + 10.0 + lanes as f32 * LANE + NODE;
+        let left = node + NODE + NODE_GAP;
+        let row = |top: f32, height: f32| {
+            Rect::from_x_y_ranges(left..=area.max.x.max(left), top..=top + height)
+        };
+        let mut board = Self {
+            edges,
+            headings: row(area.min.y, HEADINGS - 6.0),
+            rounds: Vec::new(),
+            nodes: vec![Pos2::ZERO; subtasks.len()],
+            cards: vec![Rect::NOTHING; subtasks.len()],
+            foot: Rect::NOTHING,
+        };
+        let mut y = area.min.y + HEADINGS;
+        for i in order {
+            if round_of[i] > board.rounds.len() {
+                if !board.rounds.is_empty() {
+                    y += ROUND_GAP - CARD_GAP;
+                    ui.painter().hline(
+                        area.min.x..=area.min.x + ROUND,
+                        y - ROUND_GAP / 2.0,
+                        Stroke::new(1.0, border()),
+                    );
+                }
+                let min = pos2(area.min.x, y);
+                (board.rounds).push(Rect::from_min_size(min, vec2(ROUND, CARD)));
+            }
+            board.cards[i] = row(y, CARD);
+            board.nodes[i] = pos2(node, y + CARD / 2.0);
+            y += CARD + CARD_GAP;
+        }
+        board.foot = row(y + ROUND_GAP - CARD_GAP, FOOT_BOX);
+        board
     }
 
-    /// Reserva el margen: las tarjetas se pintan en la `Ui` que devuelve.
-    fn margin(&self, ui: &mut Ui) -> Cards {
-        let margin = if self.lanes == 0 {
-            0.0
-        } else {
-            self.lanes as f32 * LANE + LANE_GAP
-        };
-        let mut rect = ui.available_rect_before_wrap();
-        rect.min.x += margin;
-        let cards = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        (cards, vec![(Pos2::ZERO, Rect::NOTHING); self.len])
-    }
-
-    /// Da por pintadas las tarjetas y dibuja las líneas; `style(origen)` dice cómo va cada una.
-    fn finish(&self, ui: &mut Ui, (cards, at): Cards, style: impl Fn(usize) -> Line) {
-        ui.advance_cursor_after_rect(cards.min_rect());
-        // Al pasar el mouse por una tarjeta se destacan ella, sus vecinas y las líneas entre ellas.
-        let hovered = at.iter().position(|(_, r)| ui.rect_contains_pointer(*r));
-        let near = |i: usize| {
-            hovered.is_none_or(|h| {
-                i == h
-                    || (self.edges.iter())
-                        .any(|e| (e.from, e.to) == (h, i) || (e.to, e.from) == (h, i))
-            })
-        };
+    /// Las líneas entre los círculos. Las de `lit` van al final, encima de las demás.
+    fn lines(&self, ui: &Ui, lit: Option<usize>, style: impl Fn(&Edge) -> Line) {
         let painter = ui.painter();
-        for (i, (_, rect)) in at.iter().enumerate() {
-            if !near(i) {
-                painter.rect_filled(*rect, 10.0, panel_fill().gamma_multiply(0.55));
-            }
-        }
-
         let time = ui.input(|i| i.time) as f32;
-        let mut moving = false;
-        let left = cards.max_rect().min.x;
-        for e in &self.edges {
-            let (Some(&(a, _)), Some(&(b, _))) = (at.get(e.from), at.get(e.to)) else {
-                continue;
-            };
-            let lit = hovered.is_some_and(|h| h == e.from || h == e.to);
-            let (color, dashed) = match style(e.from) {
-                Line::Solid(c) => (c, false),
-                Line::Moving(c) => (c, true),
-            };
-            let (color, width) = match hovered {
-                None => (color, 1.5),
-                Some(_) if lit => (color, 2.0),
-                Some(_) => (color.gamma_multiply(0.25), 1.5),
-            };
-            let stroke = Stroke::new(width, color);
-            let points = path(a, b, left - LANE_GAP - LANE / 2.0 - e.lane as f32 * LANE);
-            if dashed {
-                moving = true;
-                let offset = (time * 16.0).rem_euclid(8.0);
-                painter.extend(egui::Shape::dashed_line_with_offset(
-                    &points,
-                    stroke,
-                    &[4.0],
-                    &[4.0],
-                    offset,
-                ));
+        let touches = |e: &Edge| lit.is_some_and(|i| i == e.from || i == e.to);
+        let (front, back): (Vec<&Edge>, Vec<&Edge>) = self.edges.iter().partition(|e| touches(e));
+        for e in back.into_iter().chain(front) {
+            let (a, b) = (self.nodes[e.from], self.nodes[e.to]);
+            let (points, tip, along) = if e.lane == 0 {
+                let tip = b - vec2(0.0, NODE + 1.0);
+                (vec![a + vec2(0.0, NODE), tip], tip, vec2(0.0, 1.0))
             } else {
-                painter.add(egui::Shape::line(points, stroke));
+                let points = path(a, b, a.x - 4.0 - e.lane as f32 * LANE);
+                (points, b - vec2(NODE + 1.0, 0.0), vec2(1.0, 0.0))
+            };
+            // La línea termina donde empieza la punta.
+            let mut points = points;
+            if let Some(last) = points.last_mut() {
+                *last = tip - along * 6.0;
             }
-        }
-        if moving {
-            ui.ctx().request_repaint_after(SPINNER_FRAME);
+            let (color, dash) = match style(e) {
+                Line::Solid(color) => (color, None),
+                Line::Dashed(color) => (color, Some(0.0)),
+                Line::Moving(color) => {
+                    ui.ctx().request_repaint_after(SPINNER_FRAME);
+                    (color, Some((time * 16.0).rem_euclid(8.0)))
+                }
+            };
+            let stroke = Stroke::new(1.5, color);
+            match dash {
+                None => {
+                    painter.add(egui::Shape::line(points, stroke));
+                }
+                Some(offset) => {
+                    painter.extend(egui::Shape::dashed_line_with_offset(
+                        &points,
+                        stroke,
+                        &[4.0],
+                        &[4.0],
+                        offset,
+                    ));
+                }
+            }
+            let side = along.rot90() * 4.5;
+            let back = tip - along * 7.0;
+            painter.add(egui::Shape::convex_polygon(
+                vec![tip, back + side, back - side],
+                color,
+                Stroke::NONE,
+            ));
         }
     }
+
+    /// El recuadro de «Integrar», que va cuando están todas.
+    fn integrate(&self, ui: &Ui) {
+        let r = self.foot;
+        let corners = [
+            r.left_top(),
+            r.right_top(),
+            r.right_bottom(),
+            r.left_bottom(),
+            r.left_top(),
+        ];
+        (ui.painter()).extend(egui::Shape::dashed_line(
+            &corners,
+            Stroke::new(1.0, tint(0.14)),
+            4.0,
+            4.0,
+        ));
+        let text = t(
+            "Al final, «Integrar» fusiona las ramas en una feat/… nueva: no toca tu rama principal.",
+        );
+        cell(ui, r.shrink2(vec2(16.0, 0.0)), text, 12.0, faint_text());
+    }
+}
+
+/// Las columnas de una tarjeta: la primera ocupa lo que dejan las de en medio (`middle`) y la
+/// última (`last`). Las de en medio se achican con la tarjeta y, si es muy angosta, quedan en cero.
+fn columns(card: Rect, middle: &[f32], last: f32) -> Vec<Rect> {
+    let scale = match card.width() {
+        w if w < 640.0 => 0.0,
+        w => (w / 880.0).min(1.0),
+    };
+    let mut right = card.max.x - 16.0;
+    let mut found = Vec::new();
+    for width in [last]
+        .into_iter()
+        .chain(middle.iter().rev().map(|w| w * scale))
+    {
+        found.push(Rect::from_x_y_ranges(right - width..=right, card.y_range()));
+        if width > 0.0 {
+            right -= width + 16.0;
+        }
+    }
+    let left = card.min.x + 16.0;
+    let first = Rect::from_x_y_ranges(left..=right.max(left), card.y_range());
+    found.push(first);
+    found.reverse();
+    found
+}
+
+/// Un texto de una línea centrado en vertical en su columna; nada si la columna no entró.
+fn cell(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32) {
+    if rect.width() >= 1.0 {
+        overlay::line_at(ui.painter(), rect, text, FontId::proportional(size), color);
+    }
+}
+
+/// Los títulos de las columnas.
+fn headings(ui: &Ui, columns: &[Rect], titles: &[&str]) {
+    for (rect, title) in columns.iter().zip(titles) {
+        cell(ui, *rect, title, 11.5, faint_text());
+    }
+}
+
+/// El fondo de la tarjeta de una subtarea.
+fn row_card(ui: &Ui, rect: Rect, selected: bool) {
+    let accent = theme().accent();
+    let (fill, stroke) = if selected {
+        let stroke = Stroke::new(1.5, mix(panel_fill(), accent, 0.75));
+        (mix(tint(0.028), accent, 0.08), stroke)
+    } else {
+        let over = ui.rect_contains_pointer(rect);
+        (
+            tint(0.028),
+            Stroke::new(1.0, tint(if over { 0.20 } else { 0.11 })),
+        )
+    };
+    (ui.painter()).rect(rect, 10.0, fill, stroke, StrokeKind::Inside);
+}
+
+/// Una ronda, a la izquierda de sus tarjetas: su nombre, cuándo va y «Aprobar sola».
+fn round_cell(
+    ui: &mut Ui,
+    rect: Rect,
+    round: usize,
+    hint: &str,
+    auto: bool,
+    out: &mut Vec<Intent>,
+) {
+    let mut ui = region(ui, rect);
+    ui.spacing_mut().item_spacing.y = 3.0;
+    let title = tf("Ronda {n}", &[("n", &round.to_string())]);
+    ui.label(RichText::new(title).font(medium(13.0)).color(theme().fg));
+    let hint = RichText::new(hint).size(11.5).color(faint_text());
+    ui.add(egui::Label::new(hint).truncate());
+    auto_chip(&mut ui, round, auto, out);
+}
+
+/// El círculo de una subtarea que terminó bien.
+fn done_node(ui: &Ui, center: Pos2) {
+    (ui.painter()).circle(center, 10.5, tint(0.06), Stroke::new(1.0, tint(0.16)));
+    draw_icon_size(ui, Icon::Check, center, dim_text(), 12.0);
 }
 
 /// El trazo de una línea del grafo: sale del círculo `a` hacia la izquierda, baja (o sube) por el
@@ -1904,8 +2030,7 @@ fn numbers(list: impl IntoIterator<Item = usize>) -> String {
 }
 
 /// El plan a revisar, a la izquierda: de dónde salen las ramas, los choques entre subtareas y
-/// las tarjetas por ronda, con el grafo de dependencias en su margen. Un clic en una tarjeta la
-/// abre en el panel de la derecha.
+/// las tarjetas por ronda, con el grafo de dependencias a su izquierda.
 #[allow(clippy::too_many_arguments)]
 fn review(
     ui: &mut Ui,
@@ -1920,10 +2045,6 @@ fn review(
     if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
         out.push(Intent::Launch);
     }
-    let refs: Vec<&Subtask> = subtasks.iter().collect();
-    let rounds = rounds(&refs);
-    let total = rounds.iter().copied().max().unwrap_or(1);
-    let graph = Graph::new(&refs, &rounds);
     head_line(ui, o, out);
     match o.linking {
         Some(a) => note(
@@ -1941,100 +2062,9 @@ fn review(
         ),
     }
 
-    for (a, b, why) in clashes(subtasks, files) {
-        card(ui, Some(theme().ansi[3]), |ui| {
-            ui.horizontal(|ui| {
-                ui.set_height(28.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let chain = Button::new(t("Encadenar"), Kind::Secondary)
-                        .small()
-                        .show(ui);
-                    let tip = tf(
-                        "Que #{a} vaya después de #{b}",
-                        &[("a", &(b + 1).to_string()), ("b", &(a + 1).to_string())],
-                    );
-                    if chain.on_hover_text(tip).clicked() {
-                        out.push(Intent::Link(a, b));
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let text = tf(
-                            "{a} y {b} {why}",
-                            &[
-                                ("a", &(a + 1).to_string()),
-                                ("b", &(b + 1).to_string()),
-                                ("why", &why.to_string()),
-                            ],
-                        );
-                        let label = RichText::new(&text).size(12.5).color(theme().fg);
-                        ui.add(egui::Label::new(label).truncate())
-                            .on_hover_text(text);
-                    });
-                });
-            });
-        });
-    }
-
-    let mut cards = graph.margin(ui);
-    let (parent, ui) = (ui, &mut cards.0);
-    for round in 1..=total {
-        let members: Vec<usize> = (0..subtasks.len())
-            .filter(|&i| rounds[i] == round)
-            .collect();
-        let title = tf("Ronda {n}", &[("n", &round.to_string())]);
-        let hint = match (round, members.len()) {
-            (1, 1) => t("empieza al lanzar"),
-            (1, _) => t("empiezan juntas al lanzar"),
-            (_, 1) => t("empieza sola cuando esté listo lo que necesita"),
-            _ => t("empiezan solas cuando esté listo lo que necesitan"),
-        };
-        let auto = members.iter().all(|&i| subtasks[i].auto);
-        round_section(ui, &title, hint, round, auto, out);
-        for i in members {
-            let s = &subtasks[i];
-            let top = ui.cursor().min.y;
-            let selected = o.expanded == Some(i);
-            card(ui, selected.then(|| theme().accent()), |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_height(28.0);
-                    cards.1[i].0 = link_circle(ui, o, subtasks, i, out);
-                    ui.add_space(2.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        executor_menu(ui, i, &s.executor, offered, team, out);
-                        let unlocks: Vec<usize> = (0..subtasks.len())
-                            .filter(|&j| subtasks[j].after.contains(&i))
-                            .collect();
-                        if !unlocks.is_empty() {
-                            let text = tf("desbloquea {lista}", &[("lista", &numbers(unlocks))]);
-                            ui.label(RichText::new(text).size(12.0).color(dim_text()));
-                        }
-                        if !s.after.is_empty() {
-                            let list = numbers(s.after.iter().copied());
-                            overlay::badge(
-                                ui,
-                                &tf("necesita {lista}", &[("lista", &list)]),
-                                theme().fg,
-                            );
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let title =
-                                RichText::new(&s.title).font(medium(13.5)).color(theme().fg);
-                            ui.add(egui::Label::new(title).truncate());
-                            let prompt = s.prompt.lines().next().unwrap_or_default();
-                            let prompt = RichText::new(prompt).size(12.5).color(faint_text());
-                            ui.add(egui::Label::new(prompt).truncate());
-                        });
-                    });
-                });
-            });
-            let rect = card_rect(ui, top);
-            if clicked_card(ui, rect) && o.expanded != Some(i) {
-                o.open_editor(Some(i));
-            }
-            cards.1[i].1 = rect;
-        }
-    }
-    graph.finish(parent, cards, |_| Line::Solid(dim_text()));
-    let ui = parent;
+    let rows = clashes(subtasks, files);
+    let board = plan_board(ui, o, subtasks, offered, team, &rows, out);
+    files_table(ui, &board, subtasks, &rows, out);
     ui.add_space(4.0);
     // ponytail: se lee en cada frame (es un archivo chico) y así se ve lo recién editado.
     if let Some(common) = project_instructions(&o.dir) {
@@ -2057,6 +2087,172 @@ fn review(
     if !availability.is_empty() {
         note(ui, availability);
     }
+}
+
+/// Las subtareas del plan, una por fila: cuándo empieza cada una, con cuáles puede chocar y su
+/// agente. Un clic en una tarjeta la abre a la derecha; en su círculo, la une con otra.
+#[allow(clippy::too_many_arguments)]
+fn plan_board(
+    ui: &mut Ui,
+    o: &mut Orchestrate,
+    subtasks: &[Subtask],
+    offered: &[String],
+    team: &[Member],
+    rows: &[(String, Vec<usize>)],
+    out: &mut Vec<Intent>,
+) -> Board {
+    let refs: Vec<&Subtask> = subtasks.iter().collect();
+    let round_of = rounds(&refs);
+    let board = Board::new(ui, &refs);
+    headings(
+        ui,
+        &columns(board.headings, &PLAN_COLUMNS, LAST),
+        &[
+            t("Subtarea"),
+            t("Empieza"),
+            t("Puede chocar con"),
+            t("Agente"),
+        ],
+    );
+    for (r, rect) in board.rounds.iter().enumerate() {
+        let members = || (0..subtasks.len()).filter(|&i| round_of[i] == r + 1);
+        let hint = match (r, members().count()) {
+            (0, 1) => t("empieza al lanzar"),
+            (0, _) => t("empiezan juntas"),
+            (_, 1) => t("empieza sola"),
+            _ => t("empiezan solas"),
+        };
+        let auto = members().all(|i| subtasks[i].auto);
+        round_cell(ui, *rect, r + 1, hint, auto, out);
+    }
+    let lit = o.linking.or(o.expanded);
+    board.lines(ui, lit, |e| {
+        let on = lit.is_some_and(|i| i == e.from || i == e.to);
+        Line::Solid(if on { theme().accent() } else { tint(0.24) })
+    });
+    let waits = waits(subtasks);
+    for (i, s) in subtasks.iter().enumerate() {
+        let (card, node) = (board.cards[i], board.nodes[i]);
+        let selected = o.expanded == Some(i);
+        row_card(ui, card, selected);
+        let at = columns(card, &PLAN_COLUMNS, LAST);
+        let title = medium(13.5);
+        overlay::line_at(ui.painter(), at[0], &s.title, title, theme().fg);
+        let when = match s.after.is_empty() {
+            true => t("al lanzar").to_string(),
+            false => tf(
+                "después de {lista}",
+                &[("lista", &numbers(s.after.iter().copied()))],
+            ),
+        };
+        cell(ui, at[1], &when, 12.5, dim_text());
+        // Con quién choca de verdad: en la fila del archivo también están las que ya van en orden.
+        let clash = (0..subtasks.len()).filter(|&j| {
+            let parallel = j != i && !waits[i].contains(&j) && !waits[j].contains(&i);
+            parallel && (rows.iter()).any(|(_, who)| who.contains(&i) && who.contains(&j))
+        });
+        let clash = numbers(clash);
+        if clash.is_empty() {
+            cell(ui, at[2], t("nadie"), 12.5, tint(0.35));
+        } else if at[2].width() >= 1.0 {
+            let dot = at[2].left_center() + vec2(3.0, 0.0);
+            ui.painter().circle_filled(dot, 3.0, theme().ansi[3]);
+            let text = at[2].with_min_x(at[2].min.x + 14.0);
+            cell(ui, text, &clash, 12.5, dim_text());
+        }
+        let size = vec2(at[3].width(), 28.0);
+        let menu = Rect::from_center_size(at[3].center(), size);
+        executor_menu(&mut region(ui, menu), i, &s.executor, offered, team, out);
+        let circle = Rect::from_center_size(node, vec2(2.0 * NODE, 2.0 * NODE));
+        link_circle(&mut region(ui, circle), o, subtasks, i, out);
+        if clicked_card(ui, card) && !selected {
+            o.open_editor(Some(i));
+        }
+    }
+    board.integrate(ui);
+    board
+}
+
+/// Los archivos que tocan subtareas que irían en paralelo, alineados con las tarjetas del plan:
+/// qué archivos, quiénes los cambian a la vez y «Encadenar», para que vayan una después de otra.
+fn files_table(
+    ui: &mut Ui,
+    board: &Board,
+    subtasks: &[Subtask],
+    rows: &[(String, Vec<usize>)],
+    out: &mut Vec<Intent>,
+) {
+    // Los archivos que cambian las mismas subtareas van juntos: encadenarlas los resuelve todos.
+    let mut groups: Vec<(Vec<&str>, &Vec<usize>)> = Vec::new();
+    for (file, who) in rows {
+        match groups.iter_mut().find(|(_, w)| *w == who) {
+            Some((files, _)) => files.push(file),
+            None => groups.push((vec![file], who)),
+        }
+    }
+    if groups.is_empty() {
+        return;
+    }
+    let refs: Vec<&Subtask> = subtasks.iter().collect();
+    let rounds = rounds(&refs);
+    ui.add_space(16.0);
+    let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    (ui.painter()).hline(top.x_range(), top.center().y, Stroke::new(1.0, border()));
+    ui.add_space(8.0);
+    for (n, (files, who)) in groups.iter().enumerate() {
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+        if n == 0 {
+            let label = row.with_max_x(row.min.x + ROUND);
+            overlay::line_at(
+                ui.painter(),
+                label,
+                t("Pueden chocar"),
+                medium(13.0),
+                theme().fg,
+            );
+        }
+        let at = columns(row.with_min_x(board.foot.min.x), &PLAN_COLUMNS, LAST);
+        // Quiénes chocan va desde la columna «Empieza»; si la tarjeta es angosta, bajo el archivo.
+        let wide = at[1].width() >= 1.0;
+        let (left, right) = (at[0], at[1].with_max_x(at[2].max.x));
+        let half = |r: Rect| r.shrink2(vec2(0.0, 5.0)).split_top_bottom_at_fraction(0.5);
+        let (name, (up, down)) = match wide {
+            true => (left, half(right)),
+            false => (half(left).0, (half(left).1, Rect::ZERO)),
+        };
+        let files = files.join(" · ");
+        let mono = FontId::monospace(12.0);
+        overlay::line_at(ui.painter(), name, &files, mono, theme().fg);
+        ui.interact(name, ui.scope_id().with(("choque", n)), Sense::hover())
+            .on_hover_text(files);
+        let list = numbers(who.iter().copied());
+        let text = tf("lo cambian {lista} a la vez", &[("lista", &list)]);
+        cell(ui, up, &text, 12.5, dim_text());
+        // En el orden en que ya irían, así no se forma un ciclo.
+        let mut order = (*who).clone();
+        order.sort_by_key(|&i| (rounds[i], i));
+        let list: Vec<String> = order.iter().map(|i| format!("#{}", i + 1)).collect();
+        let then = tf(
+            "encadenadas quedan {orden}",
+            &[("orden", &list.join(" → "))],
+        );
+        cell(ui, down, &then, 11.5, faint_text());
+        let button = Rect::from_center_size(at[3].center(), vec2(at[3].width(), 28.0));
+        let chain = region(ui, button)
+            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                Button::new(t("Encadenar"), Kind::Secondary)
+                    .small()
+                    .show(ui)
+            })
+            .inner;
+        let tip = t(
+            "Estas subtareas cambian el mismo archivo al mismo tiempo. Encadenar hace que cada una espere a la anterior.",
+        );
+        if chain.on_hover_text(tip).clicked() {
+            out.push(Intent::Chain(order));
+        }
+    }
+    ui.add_space(8.0);
 }
 
 /// El panel de la derecha del plan: la subtarea elegida, para editarla.
@@ -2357,9 +2553,9 @@ fn subtask_spend(ui: &mut Ui, dir: &std::path::Path, spend: &Spend) {
     }
 }
 
-/// El seguimiento, a la izquierda: el avance, el consumo y las tarjetas por ronda, con el grafo
-/// de dependencias en su margen (cada línea del color de cómo va su subtarea). Un clic en una
-/// tarjeta la abre en el panel de la derecha, con sus acciones.
+/// El seguimiento, a la izquierda: el avance, el consumo, lo que te necesita y las subtareas en el
+/// mismo tablero que el plan (una línea punteada es una dependencia que todavía se espera). Un
+/// clic en una tarjeta la abre en el panel de la derecha, con sus acciones.
 fn running(ui: &mut Ui, o: &mut Orchestrate, spend: &Spend, out: &mut Vec<Intent>) {
     if o.paused {
         note(
@@ -2384,93 +2580,195 @@ fn running(ui: &mut Ui, o: &mut Orchestrate, spend: &Spend, out: &mut Vec<Intent
         ui.painter().rect_filled(filled, 3.0, tint(0.75));
     }
     plan_spend(ui, o, spend);
-    if let Some((s, _)) = o.plan.iter().find(|(_, run)| matches!(run, Run::Waiting)) {
-        note(ui, &tf("Siguiente: {titulo}", &[("titulo", &s.title)]));
-    }
-    note(
-        ui,
-        t(
-            "Cuando un agente acabe, revisa su trabajo, confirma que hizo commit y escribe /exit. Las que dependen de él empiezan solas.",
-        ),
-    );
-    ui.add_space(4.0);
+    attention(ui, o, out);
 
     let refs: Vec<&Subtask> = o.plan.iter().map(|(s, _)| s).collect();
     let runs: Vec<&Run> = o.plan.iter().map(|(_, run)| run).collect();
-    let rounds = rounds(&refs);
-    let active = active_round(&rounds, &runs);
-    let graph = Graph::new(&refs, &rounds);
-    let mut cards = graph.margin(ui);
-    let (parent, ui) = (ui, &mut cards.0);
+    let round_of = rounds(&refs);
+    let active = active_round(&round_of, &runs);
+    let board = Board::new(ui, &refs);
+    headings(
+        ui,
+        &columns(board.headings, &RUN_COLUMNS, LAST),
+        &[
+            t("Subtarea"),
+            t("Ahora"),
+            t("Cambios"),
+            t("Tiempo"),
+            t("Estado"),
+        ],
+    );
+    for (r, rect) in board.rounds.iter().enumerate() {
+        let hint = match active {
+            Some(active) if r + 1 == active => t("en curso"),
+            Some(active) if r + 1 > active => t("a continuación"),
+            _ => t("terminada"),
+        };
+        let auto = (refs.iter().zip(&round_of)).all(|(s, &of)| of != r + 1 || s.auto);
+        round_cell(ui, *rect, r + 1, hint, auto, out);
+    }
+    board.lines(ui, o.expanded, |e| {
+        let run = runs[e.from];
+        let (_, color, why) = status(run, &refs[e.from].title);
+        let lit = o.expanded.is_some_and(|i| i == e.from || i == e.to);
+        let color = match run {
+            _ if why.is_some() => color,
+            _ if lit => theme().accent(),
+            _ => tint(0.28),
+        };
+        match run {
+            Run::Working { .. } => Line::Moving(color),
+            _ if run.succeeded() => Line::Solid(color),
+            _ => Line::Dashed(color),
+        }
+    });
 
     let mut working = false;
     let mut picked = None;
-    for round in 1..=rounds.iter().copied().max().unwrap_or(0) {
-        let hint = match active {
-            Some(active) if round == active => t("en curso"),
-            Some(active) if round > active => t("a continuación"),
-            _ => t("terminada"),
+    for (i, (s, run)) in o.plan.iter().enumerate() {
+        let (card, node) = (board.cards[i], board.nodes[i]);
+        let (label, color, why) = status(run, &s.title);
+        row_card(ui, card, o.expanded == Some(i));
+        if matches!(run, Run::Working { .. }) {
+            working = true;
+            spinner(ui, node, 10.0, theme().accent(), time);
+        } else if run.succeeded() {
+            done_node(ui, node);
+        } else {
+            let circle = Rect::from_center_size(node, vec2(2.0 * NODE, 2.0 * NODE));
+            number(&mut region(ui, circle), i + 1);
+        }
+        let at = columns(card, &RUN_COLUMNS, LAST);
+        // El título y, debajo, su agente.
+        let (up, down) = at[0].split_top_bottom_at_y(card.center().y + 2.0);
+        let up = up.with_min_y(up.max.y - 20.0);
+        region(ui, up)
+            .add(title_label(&s.title, run, time).truncate())
+            .on_hover_text(&s.prompt);
+        let agent = down.with_max_y(down.min.y + 18.0);
+        cell(ui, agent, &display_name(&s.executor), 11.5, faint_text());
+        let now = now(o, i, why.as_deref());
+        cell(ui, at[1], &now, 12.5, dim_text());
+        if at[1].width() >= 1.0 {
+            ui.interact(at[1], ui.scope_id().with(("ahora", i)), Sense::hover())
+                .on_hover_text(now);
+        }
+        let review = run.branch().and_then(|branch| o.reviews.get(branch));
+        if let Some(changed) = review.and_then(|r| changed_lines(&r.stat)) {
+            cell(ui, at[2], &changed, 12.5, dim_text());
+        }
+        if let Some(time) = working_time(o, run) {
+            cell(ui, at[3], &elapsed(time), 12.5, dim_text());
+        }
+        // Un punto solo si te necesita: lo demás se lee sin llamar la atención.
+        let mut state = at[4];
+        if needs_you(run, &s.title) {
+            (ui.painter()).circle_filled(state.left_center() + vec2(3.0, 0.0), 3.0, color);
+            state.min.x += 14.0;
+        }
+        let color = match run {
+            Run::Review { .. } => theme().fg,
+            _ if run.succeeded() => dim_text(),
+            _ => color,
         };
-        let title = tf("Ronda {n}", &[("n", &round.to_string())]);
-        let auto = (o.plan.iter().zip(&rounds)).all(|((s, _), &r)| r != round || s.auto);
-        round_section(ui, &title, hint, round, auto, out);
-        for (i, (s, run)) in o.plan.iter().enumerate() {
-            if rounds[i] != round {
-                continue;
-            }
-            let (label, color, why) = status(run, &s.title);
-            let accent = match o.expanded == Some(i) {
-                true => Some(theme().accent()),
-                false => why.is_some().then_some(color),
-            };
-            let top = ui.cursor().min.y;
-            card(ui, accent, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_height(28.0);
-                    if matches!(run, Run::Working { .. }) {
-                        working = true;
-                        let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                        spinner(ui, rect.center(), 8.0, color, time);
-                        cards.1[i].0 = rect.center();
-                    } else {
-                        cards.1[i].0 = number(ui, i + 1).center();
-                    }
-                    ui.add_space(2.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        overlay::badge(ui, label, color);
-                        if let Run::Working { branch, .. } = run
-                            && o.committed.contains(branch)
-                        {
-                            overlay::badge(ui, t("Ya hizo commit"), theme().ansi[3]);
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(title_label(&s.title, run, time).truncate())
-                                .on_hover_text(&s.prompt);
-                            let detail = second_line(o, i);
-                            let detail = RichText::new(detail).size(12.0).color(faint_text());
-                            ui.add(egui::Label::new(detail).truncate());
-                        });
-                    });
-                });
-            });
-            let rect = card_rect(ui, top);
-            if clicked_card(ui, rect) {
-                picked = Some(i);
-            }
-            cards.1[i].1 = rect;
+        cell(ui, state, label, 12.5, color);
+        if clicked_card(ui, card) {
+            picked = Some(i);
         }
     }
-    graph.finish(parent, cards, |from| line(runs[from], &refs[from].title));
+    board.integrate(ui);
     if picked.is_some() {
         o.expanded = picked;
     }
-    note(
-        parent,
-        t("Al final, «Integrar» fusiona las ramas en una feat/… nueva: no toca tu rama principal."),
-    );
     if working {
-        parent.ctx().request_repaint_after(SPINNER_FRAME);
+        ui.ctx().request_repaint_after(SPINNER_FRAME);
     }
+}
+
+/// Arriba del seguimiento: la primera subtarea que te necesita, con el botón para ir a ella; si
+/// ninguna, qué hacer cuando un agente termine.
+fn attention(ui: &mut Ui, o: &mut Orchestrate, out: &mut Vec<Intent>) {
+    let first = (o.plan.iter()).position(|(s, run)| needs_you(run, &s.title));
+    let Some(i) = first else {
+        note(
+            ui,
+            t(
+                "Cuando un agente acabe, revisa su trabajo, confirma que hizo commit y escribe /exit. Las que dependen de él empiezan solas.",
+            ),
+        );
+        return;
+    };
+    let (s, run) = &o.plan[i];
+    let (_, color, _) = status(run, &s.title);
+    let args = [("n", &*(i + 1).to_string()), ("titulo", s.title.as_str())];
+    let text = match run {
+        Run::Review { .. } => tf("#{n} {titulo} espera tu revisión", &args),
+        _ => tf("#{n} {titulo} necesita atención", &args),
+    };
+    let inspect = matches!(run, Run::Review { .. } | Run::CheckFailed { .. });
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    let stroke = Stroke::new(1.0, tint(0.14));
+    (ui.painter()).rect(rect, 10.0, tint(0.028), stroke, StrokeKind::Inside);
+    (ui.painter()).circle_filled(rect.left_center() + vec2(18.0, 0.0), 4.0, color);
+    let inner = rect.shrink2(vec2(8.0, 0.0));
+    let clicked = region(ui, inner)
+        .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let label = if inspect {
+                t("Revisar cambios")
+            } else {
+                t("Ver")
+            };
+            let button = Button::new(label, Kind::Secondary).small().show(ui);
+            let left = ui.available_rect_before_wrap();
+            let text_rect = left.with_min_x(left.min.x + 24.0);
+            overlay::line_at(ui.painter(), text_rect, &text, medium(13.0), theme().fg);
+            button.clicked()
+        })
+        .inner;
+    if clicked {
+        if inspect {
+            out.push(Intent::Inspect(i));
+        } else {
+            o.expanded = Some(i);
+        }
+    }
+}
+
+/// Si una subtarea lanzada espera algo de ti: revisarla o resolver un problema.
+fn needs_you(run: &Run, title: &str) -> bool {
+    matches!(run, Run::Review { .. }) || run.label(title).1
+}
+
+/// Cuánto lleva trabajando su agente.
+fn working_time(o: &Orchestrate, run: &Run) -> Option<Duration> {
+    let Run::Working { pane, .. } = run else {
+        return None;
+    };
+    o.since.get(pane).map(|since| since.elapsed())
+}
+
+/// En qué está una subtarea lanzada: el problema si lo hay, a quién espera, o su rama.
+fn now(o: &Orchestrate, i: usize, why: Option<&str>) -> String {
+    let (s, run) = &o.plan[i];
+    match run {
+        _ if why.is_some() => (why.unwrap_or_default().lines().next())
+            .unwrap_or_default()
+            .to_string(),
+        Run::Waiting => waiting_on(o, s),
+        Run::Working { branch, .. } if o.committed.contains(branch) => t("Ya hizo commit").into(),
+        _ => run.branch().unwrap_or_default().to_string(),
+    }
+}
+
+/// «+38 −4», del resumen con que termina un `git diff --stat`.
+fn changed_lines(stat: &str) -> Option<String> {
+    let last = stat.lines().last()?;
+    let count = |what: &str| {
+        (last.split(", ").find(|part| part.contains(what)))
+            .and_then(|part| part.split_whitespace().next())
+            .unwrap_or("0")
+    };
+    (last.contains("changed")).then(|| format!("+{} −{}", count("insertion"), count("deletion")))
 }
 
 /// El título de una subtarea lanzada. Mientras su agente trabaja, un destello lo recorre: es lo
@@ -2490,33 +2788,29 @@ fn title_label(title: &str, run: &Run, time: f64) -> egui::Label {
 fn second_line(o: &Orchestrate, i: usize) -> String {
     let (s, run) = &o.plan[i];
     let mut parts = vec![display_name(&s.executor)];
-    if let Run::Working { pane, .. } = run
-        && let Some(since) = o.since.get(pane)
-    {
-        parts.push(elapsed(since.elapsed()));
+    if let Some(time) = working_time(o, run) {
+        parts.push(elapsed(time));
     }
     if let Run::Waiting = run
         && !s.after.is_empty()
     {
-        parts.push(waiting_text(s.after.iter().map(|&j| {
-            let run = &o.plan[j].1;
-            let since = match run {
-                Run::Working { pane, .. } => o.since.get(pane),
-                _ => None,
-            };
-            (j, run, since.map(|since| since.elapsed()))
-        })));
+        parts.push(waiting_on(o, s));
     }
     parts.join("  ·  ")
+}
+
+/// A quiénes espera todavía la subtarea `s`, y cómo va cada una.
+fn waiting_on(o: &Orchestrate, s: &Subtask) -> String {
+    waiting_text(s.after.iter().map(|&j| {
+        let run = &o.plan[j].1;
+        (j, run, working_time(o, run))
+    }))
 }
 
 /// La subtarea que el panel muestra si no elegiste ninguna: la primera que te necesita (por
 /// revisar o con un problema), si no la primera que trabaja, si no la primera.
 fn first_to_show(o: &Orchestrate) -> usize {
-    let needs = |run: &Run, title: &str| {
-        matches!(run, Run::Review { .. } | Run::CheckFailed { .. }) || run.label(title).1
-    };
-    (o.plan.iter().position(|(s, run)| needs(run, &s.title)))
+    (o.plan.iter().position(|(s, run)| needs_you(run, &s.title)))
         .or_else(|| (o.plan.iter()).position(|(_, run)| matches!(run, Run::Working { .. })))
         .unwrap_or(0)
 }
@@ -2797,6 +3091,26 @@ fn right(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_changed_lines_come_from_the_diff_stat() {
+        let stat = " a.py | 5 +++--\n 2 files changed, 38 insertions(+), 4 deletions(-)";
+        assert_eq!(changed_lines(stat).as_deref(), Some("+38 −4"));
+        let stat = " 1 file changed, 1 insertion(+)";
+        assert_eq!(changed_lines(stat).as_deref(), Some("+1 −0"));
+        assert_eq!(changed_lines(""), None);
+    }
+
+    #[test]
+    fn the_columns_fit_in_the_card_at_any_width() {
+        for width in [300.0, 639.0, 640.0, 900.0, 1600.0] {
+            let card = Rect::from_min_size(Pos2::ZERO, vec2(width, CARD));
+            let at = columns(card, &RUN_COLUMNS, LAST);
+            assert_eq!(at.len(), 5);
+            assert!(at[0].width() > 80.0, "{width}: {at:?}");
+            assert!(at.windows(2).all(|w| w[0].max.x <= w[1].min.x + 0.01));
+        }
+    }
 
     #[test]
     fn model_names_read_like_names() {

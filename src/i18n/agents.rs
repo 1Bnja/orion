@@ -690,15 +690,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
     ),
     ("Encadenar", ["Chain", "Encadear", "Enchaîner", "Verketten"]),
     (
-        "{a} y {b} {why}",
-        [
-            "{a} and {b} {why}",
-            "{a} e {b} {why}",
-            "{a} et {b} {why}",
-            "{a} und {b} {why}",
-        ],
-    ),
-    (
         "Ronda {n}",
         ["Round {n}", "Rodada {n}", "Tour {n}", "Runde {n}"],
     ),
@@ -709,33 +700,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "começa ao lançar",
             "démarre au lancement",
             "startet beim Start",
-        ],
-    ),
-    (
-        "empiezan juntas al lanzar",
-        [
-            "start together on launch",
-            "começam juntas ao lançar",
-            "démarrent ensemble au lancement",
-            "starten gemeinsam beim Start",
-        ],
-    ),
-    (
-        "empieza sola cuando esté listo lo que necesita",
-        [
-            "starts alone once what it needs is ready",
-            "começa sozinha quando estiver pronto o que precisa",
-            "démarre seule quand ce dont elle a besoin est prêt",
-            "startet allein, sobald das Nötige fertig ist",
-        ],
-    ),
-    (
-        "empiezan solas cuando esté listo lo que necesitan",
-        [
-            "start alone once what they need is ready",
-            "começam sozinhas quando estiver pronto o que precisam",
-            "démarrent seules quand ce dont elles ont besoin est prêt",
-            "starten allein, sobald das Nötige fertig ist",
         ],
     ),
     (
@@ -961,15 +925,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "{hechas} de {total} subtarefas prontas",
             "{hechas} sur {total} sous-tâches prêtes",
             "{hechas} von {total} Teilaufgaben fertig",
-        ],
-    ),
-    (
-        "Siguiente: {titulo}",
-        [
-            "Next: {titulo}",
-            "Próxima: {titulo}",
-            "Suivante : {titulo}",
-            "Als Nächstes: {titulo}",
         ],
     ),
     (
@@ -3229,6 +3184,113 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Abre seus commits e o diff de cada arquivo",
             "Ouvre ses commits et le diff de chaque fichier",
             "Öffnet seine Commits und den Diff jeder Datei",
+        ],
+    ),
+    (
+        "Pueden chocar",
+        [
+            "May clash",
+            "Podem colidir",
+            "Risque de conflit",
+            "Können kollidieren",
+        ],
+    ),
+    (
+        "Estas subtareas cambian el mismo archivo al mismo tiempo. Encadenar hace que cada una espere a la anterior.",
+        [
+            "These subtasks change the same file at the same time. Chaining makes each one wait for the previous one.",
+            "Estas subtarefas alteram o mesmo arquivo ao mesmo tempo. Encadear faz cada uma esperar a anterior.",
+            "Ces sous-tâches modifient le même fichier en même temps. Les enchaîner fait attendre chacune la précédente.",
+            "Diese Teilaufgaben ändern dieselbe Datei gleichzeitig. Verketten lässt jede auf die vorherige warten.",
+        ],
+    ),
+    (
+        "lo cambian {lista} a la vez",
+        [
+            "changed by {lista} at once",
+            "alterado por {lista} ao mesmo tempo",
+            "modifié par {lista} en même temps",
+            "gleichzeitig geändert von {lista}",
+        ],
+    ),
+    (
+        "Subtarea",
+        ["Subtask", "Subtarefa", "Sous-tâche", "Teilaufgabe"],
+    ),
+    ("Empieza", ["Starts", "Começa", "Démarre", "Start"]),
+    (
+        "Puede chocar con",
+        [
+            "May clash with",
+            "Pode colidir com",
+            "Risque de conflit avec",
+            "Kann kollidieren mit",
+        ],
+    ),
+    ("Ahora", ["Now", "Agora", "En ce moment", "Jetzt"]),
+    (
+        "Cambios",
+        ["Changes", "Alterações", "Modifications", "Änderungen"],
+    ),
+    ("Tiempo", ["Time", "Tempo", "Durée", "Zeit"]),
+    ("Estado", ["Status", "Estado", "État", "Status"]),
+    (
+        "empiezan juntas",
+        [
+            "start together",
+            "começam juntas",
+            "démarrent ensemble",
+            "starten gemeinsam",
+        ],
+    ),
+    (
+        "empieza sola",
+        [
+            "starts on its own",
+            "começa sozinha",
+            "démarre seule",
+            "startet von selbst",
+        ],
+    ),
+    (
+        "empiezan solas",
+        [
+            "start on their own",
+            "começam sozinhas",
+            "démarrent seules",
+            "starten von selbst",
+        ],
+    ),
+    (
+        "al lanzar",
+        ["on launch", "ao lançar", "au lancement", "beim Start"],
+    ),
+    ("nadie", ["none", "ninguém", "aucune", "keiner"]),
+    (
+        "encadenadas quedan {orden}",
+        [
+            "chained: {orden}",
+            "encadeadas: {orden}",
+            "enchaînées : {orden}",
+            "verkettet: {orden}",
+        ],
+    ),
+    (
+        "#{n} {titulo} espera tu revisión",
+        [
+            "#{n} {titulo} is waiting for your review",
+            "#{n} {titulo} espera a sua revisão",
+            "#{n} {titulo} attend votre relecture",
+            "#{n} {titulo} wartet auf deine Prüfung",
+        ],
+    ),
+    (
+        "#{n} {titulo} necesita atención",
+        [
+            "#{n} {titulo} needs attention",
+            "#{n} {titulo} precisa de atenção",
+            "#{n} {titulo} demande votre attention",
+            "#{n} {titulo} braucht Aufmerksamkeit",
         ],
     ),
     (
