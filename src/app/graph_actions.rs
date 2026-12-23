@@ -2434,6 +2434,8 @@ mod tests {
             &repo,
             &["worktree", "add", "-q", wt.to_str().unwrap(), "agente"],
         );
+        // Como la conoce la app: la ruta que da git (en macOS, la temporal pasa por un enlace).
+        let wt = PathBuf::from(git(&wt, &["rev-parse", "--show-toplevel"]));
 
         let mut d = Driver {
             ctx: egui::Context::default(),
