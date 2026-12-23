@@ -350,6 +350,19 @@ pub(crate) fn problem(e: &Executor) -> Option<String> {
     }
 }
 
+/// Busca en un hilo, al abrir Orion, lo que la pestaña del orquestador necesita: los modelos de
+/// OpenCode (cerca de 2 s) y dónde está cada CLI. Queda en sus cachés, y así el primer clic no
+/// frena la ventana.
+pub(crate) fn preload(settings: &Settings) {
+    let settings = settings.clone();
+    std::thread::spawn(move || {
+        for executor in catalog(&settings) {
+            problem(&executor);
+        }
+        planners(&[]);
+    });
+}
+
 /// Los ejecutores del catálogo que no se ofrecen, y por qué ("junie: no encuentro `junie`").
 pub(crate) fn unavailable(catalog: &[Executor]) -> Vec<String> {
     catalog

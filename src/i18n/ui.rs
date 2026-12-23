@@ -1402,12 +1402,12 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "GitHub no dijo cuál es la última versión",
+        "el servidor no dijo cuál es la última versión",
         [
-            "GitHub didn't say which is the latest version",
-            "O GitHub não disse qual é a última versão",
-            "GitHub n'a pas indiqué la dernière version",
-            "GitHub hat nicht mitgeteilt, welches die neueste Version ist",
+            "the server didn't say which is the latest version",
+            "o servidor não disse qual é a última versão",
+            "le serveur n'a pas indiqué la dernière version",
+            "der Server hat nicht mitgeteilt, welches die neueste Version ist",
         ],
     ),
     (
@@ -1465,12 +1465,12 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "no pude consultar GitHub",
+        "no pude consultar las actualizaciones",
         [
-            "couldn't reach GitHub",
-            "não consegui consultar o GitHub",
-            "impossible de joindre GitHub",
-            "GitHub konnte nicht abgefragt werden",
+            "couldn't check for updates",
+            "não consegui consultar as atualizações",
+            "impossible de vérifier les mises à jour",
+            "die Updates konnten nicht abgefragt werden",
         ],
     ),
     (
