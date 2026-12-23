@@ -153,7 +153,7 @@ never run automatically. The assistant is disabled by default.
 ## Installation
 
 Download the latest build for your platform from the
-[Releases page](https://github.com/1Bnja/orion/releases/latest).
+[Orion website](https://orioncat.app).
 
 ### Windows
 
@@ -266,7 +266,7 @@ provides for **PowerShell**, **zsh** and **bash**. Other shells work as a regula
 
 Orion has no accounts and collects no telemetry. It only connects to the network to:
 
-- check GitHub Releases for updates (disable with `check_updates = false`), and
+- check `downloads.orioncat.app` for updates (disable with `check_updates = false`), and
 - reach the language model you configure for the terminal assistant, if you enable it.
 
 The agents you launch talk to their own providers exactly as they would in any other terminal:

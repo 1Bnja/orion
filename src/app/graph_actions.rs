@@ -218,7 +218,9 @@ fn pill(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
 }
 
 /// Cuánto dura a la vista el aviso de una operación que salió bien.
-const NOTICE_FOR: Duration = Duration::from_secs(5);
+/// En los tests no se va solo: al irse sube el panel, y si caía entre ubicar un botón y pulsarlo
+/// el clic se perdía (así falló el CI de la 1.5.0 en Windows).
+const NOTICE_FOR: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 5 });
 
 /// Título y descripción de un PR a partir de sus commits (del más viejo al más nuevo).
 fn pr_text(commits: &[(String, String)], fallback: &str) -> (String, String) {
