@@ -1751,6 +1751,15 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "Antigravity CLI no devolvió modelos: verifica tu sesión con `agy login`.",
+        [
+            "Antigravity CLI returned no models: check your session with `agy login`.",
+            "O Antigravity CLI não retornou modelos: verifique sua sessão com `agy login`.",
+            "Antigravity CLI n'a renvoyé aucun modèle : vérifiez votre session avec `agy login`.",
+            "Antigravity CLI hat keine Modelle zurückgegeben: prüfe deine Sitzung mit `agy login`.",
+        ],
+    ),
+    (
         "Modelos favoritos: el orquestador recibe solo estos",
         [
             "Favorite models: the orchestrator gets only these",

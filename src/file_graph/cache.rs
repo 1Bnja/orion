@@ -10,7 +10,7 @@
 
 use super::{
     FileEdge, FileGraph, FileIndex, FileNode, MAX_FILE_BYTES, collect_files, extract_links,
-    file_stem, load, make_node,
+    file_stem, load, make_node, read_text_file,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Versión del formato en disco de `graphs/index.json` y `graphs/<id>.json`.
-pub(crate) const CACHE_VERSION: u32 = 1;
+pub(crate) const CACHE_VERSION: u32 = 2;
 
 const INDEX_FILE: &str = "index.json";
 
@@ -484,7 +484,7 @@ fn try_incremental_update(
         if to_reparse[from] {
             reparsed += 1;
             if stamp.size <= MAX_FILE_BYTES
-                && let Ok(text) = std::fs::read_to_string(root.join(&node.path))
+                && let Some(text) = read_text_file(&root.join(&node.path))
             {
                 let mut targets = Vec::new();
                 extract_links(from, node, &text, &index, &mut targets);
@@ -543,7 +543,7 @@ fn full_build_and_save(
     for (from, (node, stamp)) in nodes.iter().zip(stamps.iter()).enumerate() {
         let mut outgoing_paths = Vec::new();
         if stamp.size <= MAX_FILE_BYTES
-            && let Ok(text) = std::fs::read_to_string(root.join(&node.path))
+            && let Some(text) = read_text_file(&root.join(&node.path))
         {
             let mut targets = Vec::new();
             extract_links(from, node, &text, &index, &mut targets);
