@@ -16,6 +16,7 @@ use super::chrome::{
     self, Icon, LOGO, LOGO_SPACE, RADIUS, draw_icon, draw_icon_size, draw_logo, icon_button, label,
     logo_image, medium,
 };
+use super::motion::{self, Highlight};
 use super::orchestrate::Orchestrators;
 use super::{
     Action, Content, MAC, Orion, Slot, Tab, TabDrag, custom_name, default_shell, folder_name,
@@ -345,33 +346,47 @@ fn active_badge(painter: &egui::Painter, right: f32, y: f32) -> f32 {
     badge.min.x
 }
 
+/// Dónde quedó la fila de la pestaña activa en este frame, y de qué pestaña es: lo deja
+/// `row_background` y lo toma la lista que la tiene (ver `with_highlight`).
+type ActiveRow = Option<(u64, Rect)>;
+
+fn active_row_key() -> egui::Id {
+    egui::Id::unique("fila-activa")
+}
+
+/// Dibuja una lista de filas con el fondo de la activa debajo: al cambiar de pestaña se desliza
+/// de una fila a la otra. Cada cuadro tiene el suyo: entre proyectos no viaja.
+fn with_highlight(ui: &mut egui::Ui, id: egui::Id, rows: impl FnOnce(&mut egui::Ui)) {
+    let highlight = Highlight::new(ui, id);
+    rows(ui);
+    let active = ui.data_mut(|d| d.remove_temp::<ActiveRow>(active_row_key()));
+    highlight.paint(active.flatten(), |rect| {
+        let line = Stroke::new(1.0, theme().line());
+        egui::epaint::RectShape::new(rect, RADIUS, theme().bg, line, egui::StrokeKind::Inside)
+            .into()
+    });
+}
+
 /// El encabezado del cuadro de un proyecto: la flecha (abajo, desplegado), la carpeta, el
 /// nombre y, si es el de la pestaña activa, «Activo». Devuelve la fila (un clic lo despliega o lo
-/// esconde) y, con el mouse encima o su menú abierto, el «+».
+/// esconde) y, con el mouse encima o su menú abierto, el «+». `open`: cuán desplegado está.
 fn project_header(
     ui: &mut egui::Ui,
     title: &str,
-    open: bool,
+    open: f32,
     active: bool,
 ) -> (egui::Response, Option<egui::Response>) {
     let (rect, row) =
         ui.allocate_exact_size(vec2(ui.available_width(), CARD_HEADER), Sense::click());
     let y = rect.center().y;
-    if !open && row.hovered() {
-        ui.painter().rect_filled(rect, RADIUS, card_hover());
+    // Desplegado no se ilumina: el cuadro ya tiene su fondo.
+    let lit = motion::hover(ui.ctx(), row.id, row.hovered()) * (1.0 - open);
+    if lit > 0.0 {
+        let fill = card_hover().gamma_multiply(lit);
+        ui.painter().rect_filled(rect, RADIUS, fill);
     }
-    let chevron = if open {
-        Icon::Chevron
-    } else {
-        Icon::ChevronRight
-    };
-    draw_icon_size(
-        ui,
-        chevron,
-        pos2(rect.min.x + 10.0, y),
-        theme().muted(),
-        12.0,
-    );
+    let arrow = pos2(rect.min.x + 10.0, y);
+    motion::chevron(ui, arrow, theme().muted(), 12.0, open);
     let folder = if active {
         theme().accent()
     } else {
@@ -409,8 +424,10 @@ fn view_row(
     state: Option<(String, Color32)>,
 ) -> egui::Response {
     let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), CARD_ROW), Sense::click());
-    if row.hovered() {
-        ui.painter().rect_filled(rect, RADIUS, card_hover());
+    let lit = motion::hover(ui.ctx(), row.id, row.hovered());
+    if lit > 0.0 {
+        let fill = card_hover().gamma_multiply(lit);
+        ui.painter().rect_filled(rect, RADIUS, fill);
     }
     let y = rect.center().y;
     let color = theme().secondary();
@@ -598,11 +615,8 @@ impl Orion {
         let more = ui.interact(more_rect, new.id.with("menu"), Sense::click());
 
         let painter = ui.painter();
-        let fill = if new.hovered() || more.hovered() {
-            theme().hover()
-        } else {
-            Color32::TRANSPARENT
-        };
+        let lit = motion::hover(ui.ctx(), new.id, new.hovered() || more.hovered());
+        let fill = theme().hover().gamma_multiply(lit);
         // Sin borde: como las filas de abajo, solo se ilumina bajo el mouse.
         painter.rect_filled(rect, RADIUS, fill);
         if new.hovered() || more.hovered() {
@@ -731,14 +745,16 @@ impl Orion {
             .filter(|&i| !self.repo_busy(&self.saved[i].dir))
             .collect();
         if !self.tabs.iter().any(|t| t.repo.is_some()) && saved.is_empty() {
-            for &(place, i) in &order {
-                self.tab_row(ui, i, place, action);
-            }
+            with_highlight(ui, egui::Id::unique("pestañas-sueltas"), |ui| {
+                for &(place, i) in &order {
+                    self.tab_row(ui, i, place, action);
+                }
+            });
             return;
         }
         group_header(ui, t("Proyectos"));
         let mut loose = Vec::new();
-        // Si el cuadro anterior estaba desplegado (None antes del primero): cuánto aire va entre
+        // Cuán desplegado estaba el cuadro anterior (None antes del primero): cuánto aire va entre
         // dos cuadros depende de los dos.
         let mut prev = None;
         let mut rest = order.as_slice();
@@ -763,9 +779,11 @@ impl Orion {
         }
         if !loose.is_empty() {
             group_header(ui, t("Terminales"));
-            for (place, i) in loose {
-                self.tab_row(ui, i, place, action);
-            }
+            with_highlight(ui, egui::Id::unique("terminales-sueltas"), |ui| {
+                for (place, i) in loose {
+                    self.tab_row(ui, i, place, action);
+                }
+            });
         }
     }
 
@@ -778,30 +796,27 @@ impl Orion {
         repo: &Path,
         group: &[(usize, usize)],
         saved: Option<usize>,
-        prev: &mut Option<bool>,
+        prev: &mut Option<f32>,
         action: &mut Option<Action>,
     ) {
         let active = group.iter().any(|&(_, i)| i == self.active);
         let key = egui::Id::unique("proyecto-desplegado").with(repo);
         let open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(active);
+        // De acá en más todo depende de `shown`, de 0 a 1: el fondo, el aire y lo de adentro se
+        // abren juntos.
+        let shown = motion::openness(ui.ctx(), key, open);
+        let gap = ui.spacing().item_spacing.y;
         // El aire va una sola vez entre dos cuadros, aunque los dos estén desplegados, y nunca
         // antes del primero (el rótulo ya tiene el suyo).
-        if prev.is_some_and(|before| before || open) {
-            ui.add_space(CARD_GAP - ui.spacing().item_spacing.y);
+        if let Some(before) = *prev {
+            ui.add_space((CARD_GAP - gap) * before.max(shown));
         }
-        *prev = Some(open);
-        let pad = if open { CARD_PAD } else { 0 };
-        let margin = egui::Margin {
-            left: CARD_PAD,
-            right: CARD_PAD,
-            top: pad,
-            bottom: pad,
-        };
-        let fill = if open {
-            card_fill()
-        } else {
-            Color32::TRANSPARENT
-        };
+        *prev = Some(shown);
+        // El margen de arriba y el de abajo van con `add_space`: `Margin` es de puntos enteros y
+        // al desplegarse avanzaría a saltitos.
+        let margin = egui::Margin::symmetric(CARD_PAD, 0);
+        let pad = f32::from(CARD_PAD) * shown;
+        let fill = card_fill().gamma_multiply(shown);
         let name = folder_name(repo);
         // En el título, cuántos agentes de ese repo están trabajando ahora.
         let title = match self.working_in(Some(repo)) {
@@ -817,7 +832,8 @@ impl Orion {
             .corner_radius(RADIUS + 2.0)
             .inner_margin(margin)
             .show(ui, |ui| {
-                let (row, plus) = project_header(ui, &title, open, active);
+                ui.add_space(pad);
+                let (row, plus) = project_header(ui, &title, shown, active);
                 if let Some(plus) = &plus {
                     self.repo_menu(plus, repo, action);
                 }
@@ -841,9 +857,11 @@ impl Orion {
                 if row.clicked() {
                     ui.data_mut(|d| d.insert_temp(key, !open));
                 }
-                if open {
-                    self.card_body(ui, repo, group, action);
-                }
+                motion::reveal(ui, key, shown, |ui| {
+                    with_highlight(ui, key, |ui| self.card_body(ui, repo, group, action));
+                });
+                // Egui ya dejó su espacio después de la última fila: se descuenta.
+                ui.add_space(pad - gap);
             });
     }
 
@@ -1255,8 +1273,10 @@ impl Orion {
         };
         let painter = ui.painter();
         let line = Stroke::new(1.0, theme().line());
+        let lit = motion::hover(ui.ctx(), egui::Id::unique(("fila", tab.id)), hovered);
         if self.tabs.get(self.active).is_some_and(|a| a.id == tab.id) {
-            painter.rect(rect, RADIUS, theme().bg, line, egui::StrokeKind::Inside);
+            // Su fondo lo pinta `with_highlight`, debajo de todas las filas de la lista.
+            ui.data_mut(|d| d.insert_temp::<ActiveRow>(active_row_key(), Some((tab.id, rect))));
             if let Some(tint) = tint(hovered) {
                 painter.rect_filled(rect, RADIUS, tint);
             }
@@ -1265,8 +1285,8 @@ impl Orion {
         // Con color, el hover es un escalón más fuerte del mismo color, no el gris.
         if let Some(tint) = tint(hovered) {
             painter.rect_filled(rect, RADIUS, tint);
-        } else if hovered {
-            painter.rect_filled(rect, RADIUS, hover);
+        } else if lit > 0.0 {
+            painter.rect_filled(rect, RADIUS, hover.gamma_multiply(lit));
         }
         if in_view {
             painter.rect_stroke(rect, RADIUS, line, egui::StrokeKind::Inside);
@@ -1449,9 +1469,8 @@ impl Orion {
             LimitLevel::Reached => theme().ansi[1],
         };
         let row = ui.interact(rect, ui.scope_id().with("consumo"), Sense::click());
-        if row.hovered() || row.has_focus() {
-            ui.painter().rect_filled(rect, RADIUS, theme().hover());
-        }
+        let lit = motion::hover(ui.ctx(), row.id, row.hovered() || row.has_focus());
+        chrome::row_background(ui, rect, false, lit);
         draw_icon(
             ui,
             Icon::Chevron,
@@ -1526,9 +1545,8 @@ impl Orion {
             ),
         };
         let row = ui.interact(rect, ui.scope_id().with("version"), Sense::click());
-        if row.hovered() && next.is_some() {
-            ui.painter().rect_filled(rect, RADIUS, theme().hover());
-        }
+        let lit = motion::hover(ui.ctx(), row.id, row.hovered() && next.is_some());
+        chrome::row_background(ui, rect, false, lit);
         let text_rect = rect.shrink2(vec2(10.0, 0.0));
         label(
             ui.painter(),

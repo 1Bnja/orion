@@ -7,6 +7,7 @@
 //! se sigue dibujando con egui encima, en `Session::draw`.
 
 use super::chrome::{Icon, icon_button, medium, paint_icon};
+use super::motion;
 use super::session::Session;
 use crate::blocks::{
     Status, format_duration, logical_line, visible_logical_lines, visible_rows_of,
@@ -467,7 +468,9 @@ pub(super) fn draw_toast(ctx: &egui::Context, area: egui::Rect, toast: &(String,
     }
     let alpha = ((TOAST_SECS - elapsed) / TOAST_FADE).min(1.0);
     let light = theme().is_light();
-    let pos = egui::pos2(area.center().x, area.max.y - 24.0);
+    // Sube a su lugar al aparecer. El id es de este aviso: uno nuevo vuelve a entrar.
+    let shown = motion::entrance(ctx, egui::Id::unique(("aviso", since)));
+    let pos = egui::pos2(area.center().x, area.max.y - 24.0 + 10.0 * (1.0 - shown));
     let closed = egui::Area::new(egui::Id::unique("aviso-inferior"))
         .order(egui::Order::Tooltip)
         .fixed_pos(pos)
@@ -476,7 +479,7 @@ pub(super) fn draw_toast(ctx: &egui::Context, area: egui::Rect, toast: &(String,
         .show(ctx, |ui| {
             // Como mucho el 60% del área: un mensaje largo salta de línea en vez de salirse.
             ui.set_max_width(area.width() * 0.6);
-            ui.set_opacity(alpha);
+            ui.set_opacity(alpha * shown);
             let shadow = egui::epaint::Shadow {
                 offset: [0, 6],
                 blur: 18,
@@ -507,8 +510,9 @@ pub(super) fn draw_toast(ctx: &egui::Context, area: egui::Rect, toast: &(String,
                 .inner
         })
         .inner;
-    // Mientras está visible, repinta para animar el desvanecido y para que venza sin input.
-    ctx.request_repaint_after(Duration::from_millis(50));
+    // Quieto no pide frames hasta que empieza a irse; desde ahí, todos, para que se vaya suave.
+    let still = TOAST_SECS - TOAST_FADE - elapsed;
+    ctx.request_repaint_after(Duration::from_secs_f32(still.max(0.0)));
     closed
 }
 
@@ -609,7 +613,11 @@ impl Session {
                 let cell = egui::vec2(width, to_pixels(text_height * settings.line_height));
                 let text_dy = to_pixels((cell.y - text_height) / 2.0);
                 let margins = egui::vec2(GUTTER + PADDING, 2.0 * PADDING);
-                let grid = grid_size(ui.available_size() - margins, cell);
+                let grid = if self.hold_grid {
+                    self.grid
+                } else {
+                    grid_size(ui.available_size() - margins, cell)
+                };
                 if grid != self.grid {
                     self.grid = grid;
                     // La grilla y la shell tienen que coincidir: si no, la shell corta líneas donde no debe.

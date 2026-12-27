@@ -14,6 +14,7 @@ use super::chrome::{
 };
 use super::graph_actions::{self, Actions, Target};
 use super::graph_panels::Panels;
+use super::motion;
 use crate::colors::{mix, readable, theme};
 use crate::git_graph::{self, Branch, Commit, Graph, Refs, Row};
 use crate::i18n::{t, tf};
@@ -1079,7 +1080,8 @@ impl GraphView {
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
         let id = ui.make_persistent_id(("fila", &self.graph.commits[i].id));
         let response = ui.interact(rect, id, Sense::click());
-        row_background(ui, rect, selected, response.hovered());
+        let lit = motion::hover(ui.ctx(), response.id, response.hovered());
+        row_background(ui, rect, selected, lit);
         // La punta de la rama que se pidió plegar o desplegar.
         let mut toggled = None;
         if response.clicked() {

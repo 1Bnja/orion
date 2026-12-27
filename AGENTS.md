@@ -50,7 +50,8 @@ Read it before you change the file: it is the real documentation.
 - **The interface**, in [`src/app/`](src/app):
   - Window chrome: `titlebar` (Orion draws its own title bar), `sidebar` (tabs grouped by repository,
     with right-click rename and colour), `chrome` (icons and text shared by the title bar and the
-    sidebar), `overlay` (the base of every floating window), `palette` (the command palette),
+    sidebar), `motion` (every animation: durations, easing, and "reduce motion"), `overlay` (the base
+    of every floating window), `palette` (the command palette),
     `macmenu` (the macOS menu bar only), `home` (the empty start screen), `project` (New project),
     `restore` (reopens tabs on startup, also after a crash).
   - Settings: `settings` (sections on the left, the chosen one on the right), with `settings_agents`,
@@ -205,6 +206,7 @@ rest of the file is written by people.
 - `assistant.rs` — Asistente de la terminal: cuando un comando falla y se lo pides (Cmd+I, o Ctrl+Shift+I), le pregunta a un modelo de lenguaje por qué y qué…
 - `backdrop.rs` — Material detrás de la ventana: Mica (un tinte suave y casi sólido) o acrílico (desenfoca lo que hay detrás). Lo pinta el sistema: en…
 - `blocks.rs` — Bloques de comandos: detectar las marcas OSC 133 que manda la shell y armar, para cada comando, qué se escribió, dónde está su salida, su…
+- `cli.rs` — Interfaz de línea de comandos de Orion (`orion graph ...`)
 - `cli_models.rs` — Los modelos que ofrece cada CLI de agente, para elegirlos por nombre en el orquestador
 - `colors.rs` — Colores: temas, paleta ANSI de 16/256 colores, truecolor y contraste mínimo
 - `config.rs` — Configuración del usuario: leer y guardar `orion/config.toml`, en la carpeta de configuración del sistema (en Windows, %APPDATA%)
@@ -247,6 +249,7 @@ rest of the file is written by people.
 - `home.rs` — El inicio vacío: lo que se ve cuando no hay ninguna terminal abierta. Va al estilo de las pantallas de inicio de Linear, Zed o Claude: el…
 - `macmenu.rs` — macOS: las opciones de Orion van en la barra de menú del sistema (la de la manzana), no en la ventana. Los atajos del menú (Cmd+Shift+T,…
 - `menu.rs` — Ventana de configuración (Ctrl+, o Cmd+, en Mac, o clic derecho): el tema y elegir, agrandar y agregar fuentes
+- `motion.rs` — El movimiento de la interfaz: una sola base para todo lo que se anima (la barra lateral, las carpetas, los menús, el cambio de pestaña),…
 - `orchestrate.rs` — El orquestador, en su pestaña: escribes la tarea, Claude Code la planifica en un hilo aparte, revisas y editas las subtareas, sus modelos y…
 - `overlay.rs` — La base común de las ventanas flotantes (paleta, nuevo proyecto, ver cambios y los diálogos del Grafo): el fondo atenuado, el panel con su…
 - `palette.rs` — Paleta de comandos (Ctrl+Shift+P; Cmd+Shift+P en Mac): buscar cualquier acción de Orion por su nombre
@@ -271,9 +274,9 @@ rest of the file is written by people.
 **src/app/orchestrate**
 
 - `cleanup.rs` — «Limpiar» un plan terminado: cierra las pestañas de sus agentes, borra sus worktrees y las ramas ya integradas, y olvida el plan. Nunca…
-- `graph.rs` — La geometría del grafo de dependencias (al estilo `git log --graph`): qué líneas van en el margen izquierdo de las tarjetas y en qué…
+- `graph.rs` — La geometría del grafo de dependencias (al estilo `git log --graph`): qué líneas van a la izquierda de las tarjetas y por qué carril. No…
 - `review.rs` — «Revisar cambios»: la vista grande de lo que hizo el agente de una subtarea, para validarlo antes de aprobarlo. A la izquierda sus commits…
-- `view.rs` — Cómo se ve el orquestador en su pestaña, que ocupa toda la ventana
+- `view.rs` — Cómo se ve el orquestador en su pestaña, que ocupa toda la ventana. La tarea se escribe en una caja centrada (con lo adjuntado, el equipo y…
 
 **src/app/render**
 
@@ -293,6 +296,12 @@ rest of the file is written by people.
 - `pane.rs` — Lo que la GPU guarda de un panel (un split): las instancias de cada fila en un buffer persistente, y qué subir en cada frame
 - `pipeline.rs` — El pipeline de wgpu de la grilla: un solo shader (`grid.wgsl`) y un solo tipo de instancia para todo lo que tiene la grilla, así cada panel…
 - `row.rs` — Una fila de la grilla convertida en instancias: lo que la GPU dibuja, con la misma geometría que sale de teselar las formas de…
+
+**src/file_graph**
+
+- `cache.rs` — Caché centralizado e incremental del grafo de archivos
+- `layout.rs` — Persistencia por proyecto de las posiciones manuales (nodos fijados) del mapa de archivos
+- `query.rs` — Consultas puras sobre un `FileGraph` ya cargado
 
 **src/i18n**
 

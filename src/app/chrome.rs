@@ -1,6 +1,8 @@
 //! Small pieces shared by Orion's own UI (the title bar and the sidebar): icons and text.
 //! Icons are Tabler outline PNGs (MIT), tinted to the theme color.
 
+use super::motion;
+use super::overlay::mix;
 use crate::colors::theme;
 use crate::fonts::medium_family;
 use crate::i18n::tf;
@@ -185,6 +187,25 @@ pub(super) fn paint_icon(painter: &Painter, icon: Icon, c: Pos2, color: Color32,
     painter.image(tex.id(), rect, uv, color);
 }
 
+/// Same as `paint_icon`, turned `angle` radians clockwise around its center.
+pub(super) fn paint_icon_turned(
+    painter: &Painter,
+    icon: Icon,
+    c: Pos2,
+    color: Color32,
+    size: f32,
+    angle: f32,
+) {
+    if angle == 0.0 {
+        return paint_icon(painter, icon, c, color, size);
+    }
+    let mut mesh = egui::Mesh::with_texture(texture(painter.ctx(), icon).id());
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    mesh.add_rect_with_uv(Rect::from_center_size(c, vec2(size, size)), uv, color);
+    mesh.rotate(egui::emath::Rot2::from_angle(angle), c);
+    painter.add(mesh);
+}
+
 /// Side of an agent logo, in points.
 pub(super) const LOGO: f32 = 14.0;
 /// What a logo takes in a line of text: itself and the gap after it.
@@ -234,13 +255,12 @@ pub(super) fn logo_image(ctx: &egui::Context, logo: Logo) -> egui::Image<'static
 /// A button that is only an icon. It lights up under the mouse.
 pub(super) fn icon_button(ui: &egui::Ui, rect: Rect, id: egui::Id, icon: Icon) -> egui::Response {
     let response = ui.interact(rect, id, Sense::click());
-    let color = if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, RADIUS - 1.0, theme().hover());
-        theme().fg
-    } else {
-        theme().muted()
-    };
+    let lit = motion::hover(ui.ctx(), response.id, response.hovered());
+    if lit > 0.0 {
+        let fill = theme().hover().gamma_multiply(lit);
+        ui.painter().rect_filled(rect, RADIUS - 1.0, fill);
+    }
+    let color = mix(theme().muted(), theme().fg, lit);
     draw_icon(ui, icon, rect.center(), color);
     response
 }
@@ -253,16 +273,19 @@ pub(super) fn selectable_row(
 ) -> (Rect, egui::Response) {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    row_background(ui, rect, selected, response.hovered());
+    let lit = motion::hover(ui.ctx(), response.id, response.hovered());
+    row_background(ui, rect, selected, lit);
     (rect, response)
 }
 
-/// El fondo de una fila elegida o bajo el puntero.
-pub(super) fn row_background(ui: &egui::Ui, rect: Rect, selected: bool, hovered: bool) {
+/// El fondo de una fila elegida o bajo el puntero (`lit`: cuán encendida está, ver
+/// `motion::hover`).
+pub(super) fn row_background(ui: &egui::Ui, rect: Rect, selected: bool, lit: f32) {
     if selected {
         ui.painter().rect_filled(rect, RADIUS, theme().selection);
-    } else if hovered {
-        ui.painter().rect_filled(rect, RADIUS, theme().hover());
+    } else if lit > 0.0 {
+        let fill = theme().hover().gamma_multiply(lit);
+        ui.painter().rect_filled(rect, RADIUS, fill);
     }
 }
 
@@ -280,16 +303,13 @@ pub(super) fn icon_text_button(
     let (rect, response) =
         ui.allocate_exact_size(vec2(galley.size().x + 34.0, 24.0), Sense::click());
     let hovered = enabled && response.hovered();
-    let color = if !enabled {
-        theme().muted()
-    } else if hovered {
-        theme().fg
+    let lit = motion::hover(ui.ctx(), response.id, hovered);
+    let color = if enabled {
+        mix(theme().secondary(), theme().fg, lit)
     } else {
-        theme().secondary()
+        theme().muted()
     };
-    if hovered {
-        ui.painter().rect_filled(rect, RADIUS, theme().hover());
-    }
+    row_background(ui, rect, false, lit);
     draw_icon(ui, icon, pos2(rect.min.x + 12.0, rect.center().y), color);
     let text_rect = Rect::from_min_max(
         pos2(rect.min.x + 24.0, rect.min.y),
@@ -307,28 +327,29 @@ pub(super) fn toggle(ui: &mut egui::Ui, text: &str, on: &mut bool) -> egui::Resp
         .layout_no_wrap(text.to_string(), font.clone(), theme().fg);
     let (rect, response) =
         ui.allocate_exact_size(vec2(galley.size().x + 30.0, 22.0), Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, RADIUS, theme().hover());
-    }
+    let lit = motion::hover(ui.ctx(), response.id, response.hovered());
+    row_background(ui, rect, false, lit);
     let box_rect =
         Rect::from_center_size(pos2(rect.min.x + 10.0, rect.center().y), vec2(15.0, 15.0));
-    if *on {
-        ui.painter().rect_filled(box_rect, 4.0, theme().accent());
-        draw_icon_size(ui, Icon::Check, box_rect.center(), theme().bg, 13.0);
-    } else {
+    // La marca crece desde el centro del cuadro mientras se llena.
+    let filled = motion::hover(ui.ctx(), response.id.with("marca"), *on);
+    if filled < 1.0 {
         let stroke = egui::Stroke::new(1.0, theme().line());
         ui.painter()
             .rect_stroke(box_rect, 4.0, stroke, egui::StrokeKind::Inside);
+    }
+    if filled > 0.0 {
+        let fill = theme().accent().gamma_multiply(filled);
+        ui.painter().rect_filled(box_rect, 4.0, fill);
+        let check = theme().bg.gamma_multiply(filled);
+        let size = 13.0 * (0.6 + 0.4 * filled);
+        draw_icon_size(ui, Icon::Check, box_rect.center(), check, size);
     }
     let text_rect = Rect::from_min_max(
         pos2(rect.min.x + 24.0, rect.min.y),
         pos2(rect.max.x - 4.0, rect.max.y),
     );
-    let color = if response.hovered() {
-        theme().fg
-    } else {
-        theme().secondary()
-    };
+    let color = mix(theme().secondary(), theme().fg, lit);
     label(ui.painter(), text_rect, text, font, color);
     if response.clicked() {
         *on = !*on;
@@ -336,24 +357,19 @@ pub(super) fn toggle(ui: &mut egui::Ui, text: &str, on: &mut bool) -> egui::Resp
     response
 }
 
-/// The header of a panel section: icon, title, count in gray and a chevron. Returns true if
-/// it was clicked (the caller flips its open state).
+/// The header of a panel section: icon, title, count in gray and a chevron. `open` is how
+/// open it is (see `motion::openness`). Returns true if it was clicked (the caller flips its state).
 pub(super) fn section_header(
     ui: &mut egui::Ui,
     icon: Icon,
     title: &str,
     count: usize,
-    open: bool,
+    open: f32,
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, RADIUS, theme().hover());
-    }
-    let color = if response.hovered() {
-        theme().fg
-    } else {
-        theme().secondary()
-    };
+    let lit = motion::hover(ui.ctx(), response.id, response.hovered());
+    row_background(ui, rect, false, lit);
+    let color = mix(theme().secondary(), theme().fg, lit);
     draw_icon(ui, icon, pos2(rect.min.x + 14.0, rect.center().y), color);
     let text_rect = Rect::from_min_max(
         pos2(rect.min.x + 28.0, rect.min.y),
@@ -371,17 +387,8 @@ pub(super) fn section_header(
         FontId::proportional(11.5),
         theme().muted(),
     );
-    let chevron = if open {
-        Icon::Chevron
-    } else {
-        Icon::ChevronRight
-    };
-    draw_icon(
-        ui,
-        chevron,
-        pos2(rect.max.x - 14.0, rect.center().y),
-        theme().muted(),
-    );
+    let at = pos2(rect.max.x - 14.0, rect.center().y);
+    motion::chevron(ui, at, theme().muted(), 16.0, open);
     response.clicked()
 }
 
