@@ -50,8 +50,9 @@ Read it before you change the file: it is the real documentation.
 - **The interface**, in [`src/app/`](src/app):
   - Window chrome: `titlebar` (Orion draws its own title bar), `sidebar` (tabs grouped by repository,
     with right-click rename and colour), `chrome` (icons and text shared by the title bar and the
-    sidebar), `motion` (every animation: durations, easing, and "reduce motion"), `overlay` (the base
-    of every floating window), `palette` (the command palette),
+    sidebar), `popmenu` (the rows of every action menu), `motion` (every animation: durations,
+    easing, and "reduce motion"), `overlay` (the base of every floating window), `palette` (the
+    command palette),
     `macmenu` (the macOS menu bar only), `home` (the empty start screen), `project` (New project),
     `restore` (reopens tabs on startup, also after a crash).
   - Settings: `settings` (sections on the left, the chosen one on the right), with `settings_agents`,
@@ -254,6 +255,7 @@ rest of the file is written by people.
 - `overlay.rs` — La base común de las ventanas flotantes (paleta, nuevo proyecto, ver cambios y los diálogos del Grafo): el fondo atenuado, el panel con su…
 - `palette.rs` — Paleta de comandos (Ctrl+Shift+P; Cmd+Shift+P en Mac): buscar cualquier acción de Orion por su nombre
 - `panes.rs` — Splits: la vista reparte su espacio entre varias pestañas, una por panel (cada hoja es el `id` de una pestaña; ver `Orion::view`)
+- `popmenu.rs` — Los menús de Orion (clic derecho, «+», desplegables con acciones): una sola fila para todos, con su ícono en una columna, el texto en otra…
 - `project.rs` — La ventana de "Nuevo proyecto": un repo y uno o varios agentes, cada uno en su pestaña
 - `render.rs` — Dibujar la terminal: celdas con sus colores y estilos, cursor, selección y mouse
 - `restore.rs` — Volver a abrir las pestañas al abrir Orion, también después de un cierre inesperado

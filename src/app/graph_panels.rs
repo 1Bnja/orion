@@ -7,7 +7,7 @@ use super::chrome::{
 };
 use super::graph::{GraphView, Prefs, date_utc};
 use super::graph_actions::{Actions, Target, open_file};
-use super::motion;
+use super::{motion, popmenu};
 use crate::colors::{surface, theme};
 use crate::git_graph::{self, Commit, Details, FileChange, RefItem, Refs};
 use crate::git_ops;
@@ -509,24 +509,19 @@ impl Panels {
                                     }
                                     response.context_menu(|ui| {
                                         if branches {
-                                            let only = icon_text_button(
-                                                ui,
-                                                Icon::GitBranch,
-                                                t("Solo esta rama"),
-                                                true,
-                                            );
-                                            if only.clicked() {
+                                            if popmenu::entry(Icon::GitBranch, t("Solo esta rama"))
+                                                .show(ui)
+                                                .clicked()
+                                            {
                                                 change = Some(Some(item.name.clone()));
-                                                ui.close();
                                             }
                                             if let Some((current, tip)) = &head
                                                 && *tip != item.target
-                                                && icon_text_button(
-                                                    ui,
+                                                && popmenu::entry(
                                                     Icon::FileDiff,
                                                     t("Comparar con la rama actual"),
-                                                    true,
                                                 )
+                                                .show(ui)
                                                 .on_hover_text(tf(
                                                     "Lo que cambia de {current} a {to}",
                                                     &[("current", current), ("to", &item.name)],
@@ -534,21 +529,18 @@ impl Panels {
                                                 .clicked()
                                             {
                                                 compare = Some((tip.clone(), item.target.clone()));
-                                                ui.close();
                                             }
                                             if in_plan
-                                                && icon_text_button(
-                                                    ui,
+                                                && popmenu::entry(
                                                     Icon::ExternalLink,
                                                     t("Ver en el orquestador"),
-                                                    true,
                                                 )
+                                                .show(ui)
                                                 .clicked()
                                             {
                                                 self.open_plan = Some(item.name.clone());
-                                                ui.close();
                                             }
-                                            ui.separator();
+                                            popmenu::separator(ui);
                                         }
                                         if let Some(target) = &target {
                                             actions.ref_menu(ui, target);

@@ -6,3 +6,5 @@ tinted with the current theme color. Some PNGs keep their source SVG next to the
 
 `sitemap`, `robot` and `sparkles` are Tabler's; `graph-nodes` is drawn for Orion with the same rules
 (24×24, stroke width 2, rounded ends). They were converted to PNG with `resvg` at 48×48, in white.
+
+`rows-2` is `columns-2` turned 90°, and `clipboard` is redrawn from Tabler's path.

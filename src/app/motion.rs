@@ -37,6 +37,9 @@ const EGUI: f32 = 0.2;
 /// Prepara el movimiento: la entrada de los menús y lo que pide el sistema.
 pub(super) fn install(ctx: &egui::Context) {
     ctx.add_plugin(MenuEntrance::default());
+    ctx.all_styles_mut(|style| {
+        style.spacing.menu_margin = egui::Margin::same(super::popmenu::MARGIN);
+    });
     follow_system(ctx);
 }
 

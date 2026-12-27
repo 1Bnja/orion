@@ -71,7 +71,7 @@ fn shortcut_text(keys: &str, mac: bool) -> String {
     text
 }
 
-fn shortcut(keys: &str) -> String {
+pub(super) fn shortcut(keys: &str) -> String {
     shortcut_text(keys, cfg!(target_os = "macos"))
 }
 

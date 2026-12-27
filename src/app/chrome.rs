@@ -83,6 +83,10 @@ pub(super) enum Icon {
     Link = 48,
     /// Enviar (crear el plan).
     ArrowUp = 49,
+    /// Dividir hacia abajo: el de `Split`, acostado.
+    SplitDown = 50,
+    /// Pegar.
+    Clipboard = 51,
 }
 
 impl Icon {
@@ -92,6 +96,8 @@ impl Icon {
             Icon::Palette => include_bytes!("../../assets/icons/terminal-2.png"),
             Icon::Sidebar => include_bytes!("../../assets/icons/layout-sidebar.png"),
             Icon::Split => include_bytes!("../../assets/icons/columns-2.png"),
+            Icon::SplitDown => include_bytes!("../../assets/icons/rows-2.png"),
+            Icon::Clipboard => include_bytes!("../../assets/icons/clipboard.png"),
             Icon::Theme => include_bytes!("../../assets/icons/moon.png"),
             Icon::Plus => include_bytes!("../../assets/icons/plus.png"),
             Icon::Chevron => include_bytes!("../../assets/icons/chevron-down.png"),
@@ -243,13 +249,6 @@ pub(super) fn draw_logo(ui: &egui::Ui, logo: Logo, left: Pos2, color: Color32) {
     let rect = Rect::from_min_size(min, egui::Vec2::splat(side as f32 / ppp));
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     ui.painter().image(tex.id(), rect, uv, color);
-}
-
-/// An agent logo as a widget, for buttons and menus, in the text color.
-pub(super) fn logo_image(ctx: &egui::Context, logo: Logo) -> egui::Image<'static> {
-    let tex = logo_texture(ctx, logo, logo_pixels(ctx));
-    let size = egui::Vec2::splat(LOGO);
-    egui::Image::new(egui::load::SizedTexture::new(tex.id(), size)).tint(theme().fg)
 }
 
 /// A button that is only an icon. It lights up under the mouse.

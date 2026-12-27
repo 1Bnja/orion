@@ -14,10 +14,11 @@
 use super::agentbar;
 use super::chrome::{
     self, Icon, LOGO, LOGO_SPACE, RADIUS, draw_icon, draw_icon_size, draw_logo, icon_button, label,
-    logo_image, medium,
+    medium,
 };
 use super::motion::{self, Highlight};
 use super::orchestrate::Orchestrators;
+use super::popmenu;
 use super::{
     Action, Content, MAC, Orion, Slot, Tab, TabDrag, custom_name, default_shell, folder_name,
     plain_title, render, row_title, tab_label,
@@ -62,10 +63,9 @@ const CARD_TASK_ROW: f32 = 40.0;
 const CARD_NAME_Y: f32 = 13.0;
 const CARD_TASK_Y: f32 = 28.5;
 /// El encabezado del cuadro: la flecha, la carpeta y el nombre del proyecto.
-const CARD_HEADER: f32 = 32.0;
-/// El margen de adentro del cuadro. Uno plegado no tiene fondo: lleva solo el de los lados, para
-/// que su flecha y su nombre queden donde los de uno desplegado.
-const CARD_PAD: i8 = 4;
+const CARD_HEADER: f32 = 36.0;
+/// El margen de adentro del cuadro, a los lados y abajo.
+const CARD_PAD: f32 = 4.0;
 /// El aire alrededor de un cuadro desplegado, medido de su borde a lo que se ve antes y después
 /// (ya con el `item_spacing` de egui descontado). Los plegados van juntos, como filas.
 const CARD_GAP: f32 = 10.0;
@@ -379,12 +379,8 @@ fn project_header(
     let (rect, row) =
         ui.allocate_exact_size(vec2(ui.available_width(), CARD_HEADER), Sense::click());
     let y = rect.center().y;
-    // Desplegado no se ilumina: el cuadro ya tiene su fondo.
-    let lit = motion::hover(ui.ctx(), row.id, row.hovered()) * (1.0 - open);
-    if lit > 0.0 {
-        let fill = card_hover().gamma_multiply(lit);
-        ui.painter().rect_filled(rect, RADIUS, fill);
-    }
+    // La fila es todo el ancho del cuadro (así el clic y el hover también); lo suyo va con margen.
+    let rect = rect.shrink2(vec2(CARD_PAD, 0.0));
     let arrow = pos2(rect.min.x + 10.0, y);
     motion::chevron(ui, arrow, theme().muted(), 12.0, open);
     let folder = if active {
@@ -659,71 +655,52 @@ impl Orion {
         let providers = self.providers();
         let broken = self.broken_providers();
         egui::Popup::menu(&new).open_memory(open).show(|ui| {
-            ui.weak(t("Proyecto"));
-            if ui
-                .button(t("Nuevo proyecto (repo + agente)…"))
+            let project = popmenu::entry(Icon::Folder, t("Nuevo proyecto (repo + agente)…"));
+            if (project.keys(keys!("+Shift+O")).show(ui))
                 .on_hover_text(t(
                     "Elige un repo y un agente; con worktree, cada uno en su rama.",
                 ))
                 .clicked()
             {
                 *action = Some(Action::NewProject);
-                ui.close();
             }
-            ui.separator();
-            ui.weak(t("Terminal"));
+            popmenu::separator(ui);
+            popmenu::title(ui, t("Terminal"));
             let default = default_shell(&self.settings);
-            if ui
-                .button(tf(
-                    "Terminal ({nombre})",
-                    &[("nombre", SHELLS[default].name)],
-                ))
-                .clicked()
-            {
+            let shell = popmenu::entry(Icon::Terminal, SHELLS[default].name);
+            if shell.keys(keys!("+Shift+T")).show(ui).clicked() {
                 *action = Some(Action::NewTab(None));
-                ui.close();
             }
             for &i in installed_shells() {
-                if i != default
-                    && ui
-                        .button(tf("Terminal: {nombre}", &[("nombre", SHELLS[i].name)]))
-                        .clicked()
-                {
+                let shell = popmenu::entry(Icon::Terminal, SHELLS[i].name);
+                if i != default && shell.show(ui).clicked() {
                     *action = Some(Action::NewTab(Some(i)));
-                    ui.close();
                 }
             }
             if !providers.is_empty() || !broken.is_empty() || !self.settings.agents.is_empty() {
-                ui.separator();
-                ui.weak(t("Agente en esta carpeta"));
+                popmenu::separator(ui);
+                popmenu::title(ui, t("Agente en esta carpeta"));
             }
             for &i in &providers {
                 let provider = &crate::agents::PROVIDERS[i];
-                let logo = logo_image(ui.ctx(), provider.logo);
-                let text = tf("Agente: {nombre}", &[("nombre", provider.name)]);
-                let button = ui.add(egui::Button::image_and_text(logo, text));
-                if button.on_hover_text(provider.about).clicked() {
+                let row = popmenu::agent(provider.logo, provider.name).show(ui);
+                if row.on_hover_text(provider.about).clicked() {
                     *action = Some(Action::Provider(i));
-                    ui.close();
                 }
             }
             for (i, missing) in &broken {
                 let provider = &crate::agents::PROVIDERS[*i];
-                let logo = logo_image(ui.ctx(), provider.logo);
-                let text = tf("Agente: {nombre} (roto)", &[("nombre", provider.name)]);
+                let text = tf("{nombre} (roto)", &[("nombre", provider.name)]);
                 let missing = missing.display().to_string();
-                ui.add_enabled(false, egui::Button::image_and_text(logo, text))
-                    .on_disabled_hover_text(tf(
-                        "Instalación rota: falta {falta}. Reinstálalo ({ayuda})",
-                        &[("falta", &missing), ("ayuda", provider.about)],
-                    ));
+                (popmenu::agent(provider.logo, &text).enabled(false).show(ui)).on_hover_text(tf(
+                    "Instalación rota: falta {falta}. Reinstálalo ({ayuda})",
+                    &[("falta", &missing), ("ayuda", provider.about)],
+                ));
             }
             for (i, agent) in self.settings.agents.iter().enumerate() {
-                let logo = logo_image(ui.ctx(), crate::agents::logo_for(&agent.command));
-                let text = tf("Agente: {nombre}", &[("nombre", &agent.name)]);
-                if ui.add(egui::Button::image_and_text(logo, text)).clicked() {
+                let logo = crate::agents::logo_for(&agent.command);
+                if popmenu::agent(logo, &agent.name).show(ui).clicked() {
                     *action = Some(Action::Agent(i));
-                    ui.close();
                 }
             }
         });
@@ -812,11 +789,6 @@ impl Orion {
             ui.add_space((CARD_GAP - gap) * before.max(shown));
         }
         *prev = Some(shown);
-        // El margen de arriba y el de abajo van con `add_space`: `Margin` es de puntos enteros y
-        // al desplegarse avanzaría a saltitos.
-        let margin = egui::Margin::symmetric(CARD_PAD, 0);
-        let pad = f32::from(CARD_PAD) * shown;
-        let fill = card_fill().gamma_multiply(shown);
         let name = folder_name(repo);
         // En el título, cuántos agentes de ese repo están trabajando ahora.
         let title = match self.working_in(Some(repo)) {
@@ -827,42 +799,35 @@ impl Orion {
                 &[("nombre", &name), ("n", &n.to_string())],
             ),
         };
-        egui::Frame::new()
-            .fill(fill)
-            .corner_radius(RADIUS + 2.0)
-            .inner_margin(margin)
-            .show(ui, |ui| {
-                ui.add_space(pad);
-                let (row, plus) = project_header(ui, &title, shown, active);
-                if let Some(plus) = &plus {
-                    self.repo_menu(plus, repo, action);
-                }
-                let row = row.on_hover_text(repo.display().to_string());
-                if let Some(i) = saved {
-                    row.context_menu(|ui| {
-                        let agent = &self.saved[i].agent;
-                        if ui
-                            .button(tf("Abrir con {agente}", &[("agente", agent)]))
-                            .clicked()
-                        {
-                            *action = Some(Action::OpenSaved(i));
-                            ui.close();
-                        }
-                        if ui.button(t("Quitar de los guardados")).clicked() {
-                            *action = Some(Action::ForgetSaved(i));
-                            ui.close();
-                        }
-                    });
-                }
-                if row.clicked() {
-                    ui.data_mut(|d| d.insert_temp(key, !open));
-                }
-                motion::reveal(ui, key, shown, |ui| {
+        // El fondo es uno solo: bajo el mouse, plegado, ya tiene el ancho, el color y las esquinas
+        // del cuadro abierto. Al desplegarse solo crece hacia abajo; el encabezado no se mueve.
+        let slot = ui.painter().add(egui::Shape::Noop);
+        let card = ui.scope(|ui| {
+            let (row, plus) = project_header(ui, &title, shown, active);
+            let mut menu = false;
+            if let Some(plus) = &plus {
+                let popup = egui::Popup::menu(plus);
+                menu = (popup.show(|ui| self.repo_menu(ui, repo, saved, action))).is_some();
+            }
+            let row = row.on_hover_text(repo.display().to_string());
+            menu |= (row.context_menu(|ui| self.repo_menu(ui, repo, saved, action))).is_some();
+            if row.clicked() {
+                ui.data_mut(|d| d.insert_temp(key, !open));
+            }
+            motion::reveal(ui, key, shown, |ui| {
+                let sides = egui::Margin::symmetric(CARD_PAD as i8, 0);
+                egui::Frame::new().inner_margin(sides).show(ui, |ui| {
                     with_highlight(ui, key, |ui| self.card_body(ui, repo, group, action));
                 });
-                // Egui ya dejó su espacio después de la última fila: se descuenta.
-                ui.add_space(pad - gap);
             });
+            // El margen de abajo, sin el espacio que egui ya dejó después de la última fila.
+            ui.add_space(CARD_PAD * shown - gap);
+            // Con su menú abierto sigue encendido: se ve de qué proyecto es.
+            motion::hover(ui.ctx(), row.id, row.contains_pointer() || menu)
+        });
+        let fill = card_fill().gamma_multiply(shown.max(card.inner));
+        let shape = egui::Shape::rect_filled(card.response.rect, RADIUS + 2.0, fill);
+        ui.painter().set(slot, shape);
     }
 
     /// Lo de adentro de un cuadro desplegado: sus vistas (Grafo de git y Orquestador siempre; el
@@ -936,40 +901,61 @@ impl Orion {
         }
     }
 
-    /// The menu of a project: an agent or a terminal in its folder, and its file graph.
+    /// The menu of a project, the same from its «+» and with a right click: an agent or a terminal
+    /// in its folder, its dependency graph and, on a saved one (`saved`), what it was opened with.
     /// Agents in a new branch stay in the palette and in «Nuevo proyecto»: from here they were
     /// almost never used.
-    fn repo_menu(&self, plus: &egui::Response, repo: &Path, action: &mut Option<Action>) {
+    fn repo_menu(
+        &self,
+        ui: &mut egui::Ui,
+        repo: &Path,
+        saved: Option<usize>,
+        action: &mut Option<Action>,
+    ) {
         let choices = self.agent_choices();
-        egui::Popup::menu(plus).show(|ui| {
-            ui.menu_button(t("Agente"), |ui| {
-                for &choice in &choices {
-                    let logo = logo_image(ui.ctx(), choice.logo(&self.settings));
-                    let name = choice.name(&self.settings);
-                    if ui.add(egui::Button::image_and_text(logo, name)).clicked() {
-                        *action = Some(Action::ProjectAgent(repo.to_path_buf(), choice));
-                        ui.close();
-                    }
-                }
-                if choices.is_empty() {
-                    ui.weak(t("No hay agentes"));
-                }
-            });
-            if ui.button(t("Terminal")).clicked() {
-                *action = Some(Action::ProjectTerminal(repo.to_path_buf()));
-                ui.close();
+        if let Some(i) = saved {
+            let agent = &self.saved[i].agent;
+            let text = tf("Abrir con {agente}", &[("agente", agent)]);
+            let open = match self.saved_logo(agent) {
+                Some(logo) => popmenu::agent(logo, &text),
+                None => popmenu::entry(Icon::Robot, &text),
+            };
+            if open.show(ui).clicked() {
+                *action = Some(Action::OpenSaved(i));
             }
-            ui.separator();
-            // El del repo entero (el que toma su espacio en el cuadro).
-            if ui
-                .button(t("Grafo de dependencias"))
-                .on_hover_text(t("Abrir el grafo de dependencias del proyecto"))
-                .clicked()
-            {
-                *action = Some(Action::RepoFileGraph(repo.to_path_buf()));
-                ui.close();
+            popmenu::separator(ui);
+        }
+        popmenu::entry(Icon::Robot, t("Agente")).submenu(ui, |ui| {
+            for &choice in &choices {
+                let logo = choice.logo(&self.settings);
+                let agent = popmenu::agent(logo, choice.name(&self.settings));
+                if agent.show(ui).clicked() {
+                    *action = Some(Action::ProjectAgent(repo.to_path_buf(), choice));
+                }
+            }
+            if choices.is_empty() {
+                popmenu::note(ui, t("No hay agentes"));
             }
         });
+        let terminal = popmenu::entry(Icon::Terminal, t("Terminal"));
+        if terminal.show(ui).clicked() {
+            *action = Some(Action::ProjectTerminal(repo.to_path_buf()));
+        }
+        // El del repo entero (el que toma su espacio en el cuadro).
+        let graph = popmenu::entry(Icon::GraphNodes, t("Grafo de dependencias")).show(ui);
+        if graph
+            .on_hover_text(t("Abrir el grafo de dependencias del proyecto"))
+            .clicked()
+        {
+            *action = Some(Action::RepoFileGraph(repo.to_path_buf()));
+        }
+        if let Some(i) = saved {
+            popmenu::separator(ui);
+            let forget = popmenu::entry(Icon::Trash, t("Quitar de los guardados"));
+            if forget.danger().show(ui).clicked() {
+                *action = Some(Action::ForgetSaved(i));
+            }
+        }
     }
 
     /// El campo para escribir el nombre de la fila `i`, sobre su primera línea: Enter confirma,
@@ -1376,7 +1362,8 @@ impl Orion {
         let row = row.on_hover_text(tip);
         // Clic derecho: renombrar y colorear (todas) y, con worktree, ver, fusionar o descartar.
         row.context_menu(|ui| {
-            if ui.button(t("Renombrar…")).clicked() {
+            let rename = popmenu::entry(Icon::Font, t("Renombrar…"));
+            if rename.show(ui).clicked() {
                 let text = title.to_string();
                 let edit = RenameEdit {
                     tab: tab.id,
@@ -1384,62 +1371,54 @@ impl Orion {
                     fresh: true,
                 };
                 ui.data_mut(|d| d.insert_temp(rename_key(), edit));
-                ui.close();
             }
-            if tab.custom_title.is_some() && ui.button(t("Restaurar nombre")).clicked() {
+            let restore = popmenu::entry(Icon::ArrowBackUp, t("Restaurar nombre"));
+            if tab.custom_title.is_some() && restore.show(ui).clicked() {
                 *action = Some(Action::Rename(i, None));
-                ui.close();
             }
-            ui.menu_button(t("Color"), |ui| {
-                for color in TabColor::ALL {
-                    let text = format!("      {}", color.name());
-                    let item = ui.add(egui::Button::new(text).selected(tab.color == Some(color)));
-                    let dot = item.rect.left_center() + vec2(14.0, 0.0);
-                    ui.painter().circle_filled(dot, 5.0, color.swatch());
-                    let ring = Stroke::new(1.0, theme().line());
-                    ui.painter().circle_stroke(dot, 5.0, ring);
-                    if item.clicked() {
-                        *action = Some(Action::SetColor(i, Some(color)));
-                        ui.close();
-                    }
-                }
-                if ui.button(t("Sin color")).clicked() {
-                    *action = Some(Action::SetColor(i, None));
-                    ui.close();
-                }
-            });
+            popmenu::separator(ui);
+            popmenu::title(ui, t("Color"));
+            let colors = TabColor::ALL.map(|c| (c, c.name(), c.swatch()));
+            if let Some(color) = popmenu::swatches(ui, t("Sin color"), &colors, tab.color) {
+                *action = Some(Action::SetColor(i, color));
+            }
             if let (Some(_), Some(repo)) = (&tab.worktree, &tab.repo) {
-                ui.separator();
+                popmenu::separator(ui);
                 // Una terminal más en el mismo worktree (para un front y un back, por ejemplo): la
                 // hija de «Probar» y la del agente la tienen; cada clic abre otra.
+                let another = popmenu::entry(Icon::Terminal, t("Nueva terminal en el worktree"));
                 if tab.is_terminal()
-                    && ui
-                        .button(t("Nueva terminal en el worktree"))
+                    && (another.show(ui))
                         .on_hover_text(t(
                             "Otra terminal en la carpeta de esta rama, colgada de su agente",
                         ))
                         .clicked()
                 {
                     *action = Some(Action::NewWorktreeTerminal(i));
-                    ui.close();
                 }
-                if ui.button(t("Ver cambios")).clicked() {
+                let changes = popmenu::entry(Icon::FileDiff, t("Ver cambios"));
+                if changes.show(ui).clicked() {
                     *action = Some(Action::Review(i));
-                    ui.close();
                 }
                 // ponytail: git on the window thread, only while the menu is open.
                 let into = crate::agents::current_branch(repo).unwrap_or_else(|_| "?".into());
-                if ui
-                    .button(tf("Fusionar en {rama}", &[("rama", &into)]))
-                    .clicked()
-                {
+                let text = tf("Fusionar en {rama}", &[("rama", &into)]);
+                if popmenu::entry(Icon::GitMerge, &text).show(ui).clicked() {
                     *action = Some(Action::Merge(i));
-                    ui.close();
                 }
-                if ui.button(t("Descartar rama…")).clicked() {
+                let discard = popmenu::entry(Icon::Trash, t("Descartar rama…"));
+                if discard.danger().show(ui).clicked() {
                     *action = Some(Action::Review(i));
-                    ui.close();
                 }
+            }
+            popmenu::separator(ui);
+            let close = if tab.is_terminal() {
+                t("Cerrar la terminal")
+            } else {
+                t("Cerrar pestaña")
+            };
+            if popmenu::entry(Icon::Close, close).show(ui).clicked() {
+                *action = Some(Action::CloseTab(i));
             }
         });
         if editing {

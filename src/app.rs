@@ -40,6 +40,7 @@ mod orchestrate;
 mod overlay;
 mod palette;
 mod panes;
+mod popmenu;
 mod project;
 mod render;
 mod restore;

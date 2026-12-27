@@ -7,6 +7,7 @@ use super::chrome::{
 };
 use super::graph_panels::change_icon;
 use super::overlay::{self, Button, Kind};
+use super::popmenu;
 use crate::agents::Merged;
 use crate::colors::{readable, theme};
 use crate::git_graph::{FileChange, Refs, joined};
@@ -343,11 +344,14 @@ fn confirm(
 
 /// Un ítem de menú; si se pulsó (y está habilitado), cierra el menú.
 pub(super) fn item(ui: &mut egui::Ui, icon: Icon, text: &str, enabled: bool) -> bool {
-    let clicked = icon_text_button(ui, icon, text, enabled).clicked() && enabled;
-    if clicked {
-        ui.close();
-    }
-    clicked
+    let entry = popmenu::entry(icon, text).enabled(enabled);
+    // Los dos íconos que solo llevan las acciones que pierden algo.
+    let entry = if matches!(icon, Icon::Trash | Icon::AlertTriangle) {
+        entry.danger()
+    } else {
+        entry
+    };
+    entry.show(ui).clicked()
 }
 
 /// Título de una sección del panel de commit, con su cuenta y un botón a la derecha.
@@ -796,10 +800,11 @@ impl Actions {
             if let (true, Some(b)) = (idle, &branch) {
                 egui::Popup::menu(&push).show(|ui| {
                     if !upstream {
-                        ui.weak(tf(
+                        let text = tf(
                             "{b} no tiene upstream: se sube a origin y queda configurado.",
                             &[("b", b.as_str())],
-                        ));
+                        );
+                        popmenu::note(ui, &text);
                     }
                     if item(ui, Icon::ArrowBarUp, &tf("Push de {b}", &[("b", b.as_str())]), true) {
                         let b = b.clone();
@@ -1349,7 +1354,7 @@ impl Actions {
                 checkout: false,
             });
         }
-        ui.separator();
+        popmenu::separator(ui);
         if item(ui, Icon::GitCherryPick, t("Cherry-pick"), idle) {
             let rev = id.clone();
             self.run(
@@ -1364,7 +1369,7 @@ impl Actions {
                 git_ops::revert(r, &rev)
             });
         }
-        ui.separator();
+        popmenu::separator(ui);
         let branch = self.current.clone().unwrap_or_else(|| "HEAD".into());
         for (mode, text_mode) in [(ResetMode::Soft, "soft"), (ResetMode::Mixed, "mixed")] {
             if item(
@@ -1405,7 +1410,7 @@ impl Actions {
                 text(move |r| git_ops::reset(r, &rev, ResetMode::Hard)),
             ));
         }
-        ui.separator();
+        popmenu::separator(ui);
         if item(ui, Icon::Copy, t("Copiar hash"), true) {
             ctx.copy_text(id);
         }
@@ -1485,7 +1490,7 @@ impl Actions {
                         move |r| git_ops::rebase(r, &n),
                     );
                 }
-                ui.separator();
+                popmenu::separator(ui);
                 if item(ui, Icon::ArrowBarUp, t("Push"), idle) {
                     let n = name.clone();
                     self.run(&ctx, tf("Push de {b}", &[("b", name.as_str())]), move |r| {
@@ -1500,7 +1505,7 @@ impl Actions {
                 if item(ui, Icon::GitPullRequest, pr, current) {
                     self.open_pr();
                 }
-                ui.separator();
+                popmenu::separator(ui);
                 if item(ui, Icon::Font, t("Renombrar…"), idle) {
                     self.dialog = Some(Dialog::Name {
                         kind: NameKind::Rename(name.clone()),

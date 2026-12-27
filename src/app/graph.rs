@@ -14,7 +14,7 @@ use super::chrome::{
 };
 use super::graph_actions::{self, Actions, Target};
 use super::graph_panels::Panels;
-use super::motion;
+use super::{motion, popmenu};
 use crate::colors::{mix, readable, theme};
 use crate::git_graph::{self, Branch, Commit, Graph, Refs, Row};
 use crate::i18n::{t, tf};
@@ -1247,7 +1247,8 @@ impl GraphView {
             let response = response.on_hover_text(names.join("\n"));
             egui::Popup::menu(&response).show(|ui| {
                 for label in hidden {
-                    ui.menu_button(&label.name, |ui| ref_menu(ui, label, actions));
+                    popmenu::entry(Icon::GitBranch, &label.name)
+                        .submenu(ui, |ui| ref_menu(ui, label, actions));
                 }
             });
             x = badge.max.x + 4.0;
@@ -1375,12 +1376,12 @@ fn ref_menu(ui: &mut egui::Ui, label: &RefLabel, actions: &mut Actions) {
     match label.target() {
         Some(target) => actions.ref_menu(ui, &target),
         None => {
-            ui.weak(&label.name);
+            popmenu::title(ui, &label.name);
         }
     }
     if let Some(remote) = &label.remote {
-        ui.separator();
-        ui.menu_button(remote, |ui| {
+        popmenu::separator(ui);
+        popmenu::entry(Icon::Cloud, remote).submenu(ui, |ui| {
             actions.ref_menu(ui, &Target::Remote(remote.clone()));
         });
     }

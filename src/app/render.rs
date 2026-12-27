@@ -7,8 +7,8 @@
 //! se sigue dibujando con egui encima, en `Session::draw`.
 
 use super::chrome::{Icon, icon_button, medium, paint_icon};
-use super::motion;
 use super::session::Session;
+use super::{motion, popmenu};
 use crate::blocks::{
     Status, format_duration, logical_line, visible_logical_lines, visible_rows_of,
 };
@@ -797,68 +797,47 @@ impl Session {
                         if let Some((i, block)) =
                             block.filter(|(_, b)| matches!(b.status(), Status::Done(..)))
                         {
-                            if ui.button(t("Copiar comando")).clicked() {
+                            let copy = popmenu::entry(Icon::Terminal, t("Copiar comando"));
+                            if copy.show(ui).clicked() {
                                 actions.push(BlockAction::CopyCommand(i));
-                                ui.close();
                             }
-                            if ui.button(t("Copiar salida")).clicked() {
+                            let copy = popmenu::entry(Icon::FileText, t("Copiar salida"));
+                            if copy.show(ui).clicked() {
                                 actions.push(BlockAction::CopyOutput(i));
-                                ui.close();
                             }
                             let toggle = if block.collapsed {
-                                t("Expandir bloque")
+                                popmenu::entry(Icon::Chevron, t("Expandir bloque"))
                             } else {
-                                t("Colapsar bloque")
+                                popmenu::entry(Icon::ChevronRight, t("Colapsar bloque"))
                             };
-                            if ui.button(toggle).clicked() {
+                            if toggle.show(ui).clicked() {
                                 actions.push(BlockAction::ToggleCollapse(i));
-                                ui.close();
                             }
-                            ui.separator();
+                            popmenu::separator(ui);
                         }
-                        let has_selection = self.term.selection.is_some();
-                        if ui
-                            .add_enabled(has_selection, egui::Button::new(t("Copiar")))
-                            .clicked()
-                        {
+                        let selected = self.term.selection.is_some();
+                        let copy = popmenu::entry(Icon::Copy, t("Copiar")).enabled(selected);
+                        if copy.show(ui).clicked() {
                             self.copy_selection(ui.ctx());
-                            ui.close();
                         }
-                        if ui.button(t("Pegar")).clicked() {
+                        let paste = popmenu::entry(Icon::Clipboard, t("Pegar"));
+                        if paste.show(ui).clicked() {
                             ui.ctx()
                                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-                            ui.close();
                         }
-                        ui.separator();
-                        if ui
-                            .button(format!(
-                                "{}{}",
-                                t("Dividir a la derecha"),
-                                keys!("   ", "+Shift+D", "")
-                            ))
-                            .clicked()
-                        {
+                        popmenu::separator(ui);
+                        let right = popmenu::entry(Icon::Split, t("Dividir a la derecha"));
+                        if right.keys(keys!("+Shift+D")).show(ui).clicked() {
                             self.split_request = Some(true);
-                            ui.close();
                         }
-                        if ui
-                            .button(format!(
-                                "{}{}",
-                                t("Dividir hacia abajo"),
-                                keys!("   ", "+Shift+E", "")
-                            ))
-                            .clicked()
-                        {
+                        let down = popmenu::entry(Icon::SplitDown, t("Dividir hacia abajo"));
+                        if down.keys(keys!("+Shift+E")).show(ui).clicked() {
                             self.split_request = Some(false);
-                            ui.close();
                         }
-                        ui.separator();
-                        if ui
-                            .button(format!("{}{}", t("Configuración…"), keys!("   ", "+,", "")))
-                            .clicked()
-                        {
+                        popmenu::separator(ui);
+                        let settings = popmenu::entry(Icon::Gear, t("Configuración…"));
+                        if settings.keys(keys!("+,")).show(ui).clicked() {
                             open_menu = true;
-                            ui.close();
                         }
                     });
                 }

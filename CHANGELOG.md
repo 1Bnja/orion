@@ -18,6 +18,12 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ### Changed
 
+- **New menus everywhere:** right-click menus and the «+» ones share one design: an icon per
+  action, shortcuts aligned on the right, full-width rows, clear groups, and what deletes or
+  discards something in red. A project now shows the same menu from its «+» and with a right
+  click; a tab's color is picked right in its menu, which can also close the tab.
+- **A folded project lights up with the same box it has when open:** unfolding it only extends the
+  box downward.
 - **Showing or hiding the sidebar no longer stutters:** the terminal used to change size on every
   frame of the slide; now it does it once, at the end.
 
