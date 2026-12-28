@@ -48,6 +48,8 @@ pub(super) struct Session {
     pub(super) mouse_button: Option<u8>,
     /// Última celda informada a la app: solo avisamos movimientos cuando cambia.
     pub(super) mouse_cell: Option<(usize, usize)>,
+    /// No cambiar el tamaño de la grilla en este frame aunque cambie el del panel (se recorta).
+    pub(super) hold_grid: bool,
     /// Separa las marcas OSC 133 del resto de la salida.
     marks: MarkScanner,
     /// Un bloque por comando: lo que escribiste, dónde está su salida, código y duración.
@@ -323,6 +325,7 @@ impl Session {
             scroll_acc: 0.0,
             mouse_button: None,
             mouse_cell: None,
+            hold_grid: false,
             marks: MarkScanner::default(),
             blocks: Blocks::default(),
             context_block: None,

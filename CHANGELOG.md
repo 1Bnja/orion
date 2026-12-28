@@ -8,6 +8,25 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **Smoother navigation:** project folders and the sections of the Git graph and Settings unfold and
+  fold back, with an arrow that turns; the highlight of the active tab slides to the new one; tabs,
+  Settings sections and notices fade in; menus grow from where you clicked, and buttons and rows
+  light up gradually. Everything takes 200 ms or less and responds from the first frame. With
+  "Reduce motion" on macOS, or animation effects off on Windows, nothing is animated.
+
+### Changed
+
+- **New menus everywhere:** right-click menus and the «+» ones share one design: an icon per
+  action, shortcuts aligned on the right, full-width rows, clear groups, and what deletes or
+  discards something in red. A project now shows the same menu from its «+» and with a right
+  click; a tab's color is picked right in its menu, which can also close the tab.
+- **A folded project lights up with the same box it has when open:** unfolding it only extends the
+  box downward.
+- **Showing or hiding the sidebar no longer stutters:** the terminal used to change size on every
+  frame of the slide; now it does it once, at the end.
+
 ## [1.5.0] - 2026-12-23
 
 **If you are on 1.4.0 or older, download this version by hand once** from

@@ -108,7 +108,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Dieses Projekt orchestrieren",
         ],
     ),
-    ("Proyecto", ["Project", "Projeto", "Projet", "Projekt"]),
     (
         "Nuevo proyecto (repo + agente)…",
         [
@@ -125,24 +124,6 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
             "Escolha um repo e um agente; com worktree, cada um na sua branch.",
             "Choisissez un dépôt et un agent ; avec un worktree, chacun a sa branche.",
             "Wähle ein Repo und einen Agenten; mit Worktree hat jeder seinen eigenen Branch.",
-        ],
-    ),
-    (
-        "Terminal ({nombre})",
-        [
-            "Terminal ({nombre})",
-            "Terminal ({nombre})",
-            "Terminal ({nombre})",
-            "Terminal ({nombre})",
-        ],
-    ),
-    (
-        "Terminal: {nombre}",
-        [
-            "Terminal: {nombre}",
-            "Terminal: {nombre}",
-            "Terminal : {nombre}",
-            "Terminal: {nombre}",
         ],
     ),
     ("Agente", ["Agent", "Agente", "Agent", "Agent"]),
@@ -165,12 +146,12 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "Agente: {nombre} (roto)",
+        "{nombre} (roto)",
         [
-            "Agent: {nombre} (broken)",
-            "Agente: {nombre} (quebrado)",
-            "Agent : {nombre} (cassé)",
-            "Agent: {nombre} (defekt)",
+            "{nombre} (broken)",
+            "{nombre} (quebrado)",
+            "{nombre} (cassé)",
+            "{nombre} (defekt)",
         ],
     ),
     (

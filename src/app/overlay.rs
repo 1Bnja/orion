@@ -5,6 +5,7 @@
 //! se corta al achicar la ventana de Orion.
 
 use super::chrome::{Icon, draw_icon_size, label, medium};
+use super::motion::{ease_out, own_entrance};
 use crate::colors::theme;
 use eframe::egui::emath::TSTransform;
 use eframe::egui::{
@@ -72,13 +73,15 @@ pub(super) fn faint_text() -> Color32 {
     )
 }
 
-fn ease_out(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
-
 /// El avance de la entrada (0 = cerrado, 1 = abierto).
 fn progress(ctx: &egui::Context, id: egui::Id, open: bool) -> f32 {
-    let seconds = if open { OPEN_SECONDS } else { CLOSE_SECONDS };
+    let seconds = if ctx.global_style().animation_time == 0.0 {
+        0.0 // el sistema pide menos movimiento (ver `motion`)
+    } else if open {
+        OPEN_SECONDS
+    } else {
+        CLOSE_SECONDS
+    };
     ctx.animate_bool_with_time(id.with("visible"), open, seconds)
 }
 
@@ -162,6 +165,8 @@ pub(super) fn show<R>(
     // El fondo recién abierto va arriba de todo, y el panel siempre encima de su fondo. Solo mientras
     // entra: después los menús del panel tienen que poder quedar por encima.
     ctx.set_sublayer(scrim.response.layer_id, panel.response.layer_id);
+    own_entrance(ctx, scrim.response.layer_id);
+    own_entrance(ctx, panel.response.layer_id);
     if open && t < 1.0 {
         ctx.move_to_top(scrim.response.layer_id);
     }
