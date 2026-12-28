@@ -8,6 +8,12 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Changed
+
+- **Double-clicking a remote branch in the Git graph also pulls it**, so you land on its latest
+  commit. It only fast-forwards: if your local branch has diverged, or the pull fails, the switch
+  still happens, your commits stay as they were and Orion shows why.
+
 ## [1.5.0] - 2026-12-23
 
 **If you are on 1.4.0 or older, download this version by hand once** from

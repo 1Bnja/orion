@@ -707,7 +707,7 @@ impl Actions {
                     text(move |r| git_ops::stash_and_switch(r, &name)),
                 ));
             }
-            Done::Switch(_, Err(Blocked::Other(e))) => failed = Some(e),
+            Done::Switch(_, Err(Blocked::Pull(e) | Blocked::Other(e))) => failed = Some(e),
             Done::Terminal(path) => self.terminal = Some(path),
             Done::Pr(result) => match &mut self.dialog {
                 Some(Dialog::Pr(form)) => match result {
@@ -1411,7 +1411,8 @@ impl Actions {
         }
     }
 
-    /// Se cambia a una rama (doble clic): local, o remota, que usa su local y la crea si falta.
+    /// Se cambia a una rama (doble clic): local, o remota, que usa su local (la crea si
+    /// falta) y hace pull.
     /// No mira si ya es la rama actual: ese dato puede venir de una carga vieja, y a git le da
     /// lo mismo un checkout a la rama en que ya está.
     pub(super) fn checkout(&mut self, ctx: &egui::Context, branch: &str) {
