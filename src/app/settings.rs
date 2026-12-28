@@ -3,9 +3,11 @@
 use super::MAC;
 use super::Orion;
 use super::chrome::{
-    Icon, RADIUS, draw_icon, draw_icon_size, icon_button, medium, selectable_row, toggle,
+    Icon, RADIUS, draw_icon, draw_icon_size, icon_button, medium, paint_icon_turned,
+    row_background, selectable_row, toggle,
 };
 use super::menu::{self, SettingsMenu, color_table};
+use super::motion::{self, Highlight};
 use super::{settings_agents, settings_assistant, settings_usage};
 use crate::backdrop::BACKDROPS;
 use crate::colors::{THEMES, theme};
@@ -446,11 +448,21 @@ fn settings_body(ui: &mut egui::Ui, new: &mut Settings, menu: &mut SettingsMenu)
                             if matches.is_empty() {
                                 ui.weak(t("Sin resultados"));
                             }
+                            let highlight = Highlight::new(ui, egui::Id::unique("ajustes"));
+                            let mut chosen = None;
                             for &section in &matches {
-                                if section_nav(ui, section, section == menu.section) {
+                                let selected = section == menu.section;
+                                let (rect, clicked) = section_nav(ui, section, selected);
+                                if selected {
+                                    chosen = Some((section as u64, rect));
+                                }
+                                if clicked {
                                     menu.section = section;
                                 }
                             }
+                            highlight.paint(chosen, |rect| {
+                                egui::Shape::rect_filled(rect, RADIUS, theme().hover())
+                            });
                         });
                     matches
                 },
@@ -487,6 +499,7 @@ fn section_content(
     new: &mut Settings,
     menu: &mut SettingsMenu,
 ) {
+    motion::enter(ui, egui::Id::unique(("ajustes", section.title())));
     // Como el título de las demás ventanas: sin ícono (ya está en la navegación) y sin el
     // tamaño de `heading`, que gritaba al lado del resto.
     ui.label(
@@ -641,7 +654,9 @@ fn section_content(
                 if more_colors_header(ui, menu.more_colors) {
                     menu.more_colors = !menu.more_colors;
                 }
-                if menu.more_colors {
+                let id = ui.scope_id().with("más-colores");
+                let shown = motion::openness(ui.ctx(), id, menu.more_colors);
+                motion::reveal(ui, id, shown, |ui| {
                     ui.add_space(4.0);
                     color_table(
                         ui,
@@ -651,7 +666,7 @@ fn section_content(
                             .into_iter()
                             .filter(|(key, _)| !basic.contains(key)),
                     );
-                }
+                });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add_space(0.0);
@@ -893,25 +908,12 @@ pub(super) fn disclosure(ui: &mut egui::Ui, text: &str, open: bool) -> bool {
         egui::vec2(ui.available_width(), height),
         egui::Sense::click(),
     );
-    if response.hovered() {
-        ui.painter().rect_filled(rect, RADIUS, theme().hover());
-    }
-    let icon = if open {
-        Icon::Chevron
-    } else {
-        Icon::ChevronRight
-    };
-    let color = if response.hovered() {
-        theme().fg
-    } else {
-        theme().secondary()
-    };
-    draw_icon(
-        ui,
-        icon,
-        egui::pos2(rect.min.x + 10.0, rect.center().y),
-        color,
-    );
+    let lit = motion::hover(ui.ctx(), response.id, response.hovered());
+    row_background(ui, rect, false, lit);
+    let color = super::overlay::mix(theme().secondary(), theme().fg, lit);
+    let turn = motion::openness(ui.ctx(), response.id, open);
+    let arrow = egui::pos2(rect.min.x + 10.0, rect.center().y);
+    motion::chevron(ui, arrow, color, 16.0, turn);
     ui.painter().text(
         egui::pos2(rect.min.x + 28.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -962,7 +964,8 @@ fn search_field_hint(ui: &mut egui::Ui, filter: &mut String, hint: &str) {
 }
 
 /// One section in the settings rail: icon + title, highlighted when selected.
-fn section_nav(ui: &mut egui::Ui, section: Section, selected: bool) -> bool {
+/// El fondo de la elegida lo pinta la lista (`Highlight`): por eso devuelve también su lugar.
+fn section_nav(ui: &mut egui::Ui, section: Section, selected: bool) -> (egui::Rect, bool) {
     let height = 32.0;
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
@@ -971,11 +974,11 @@ fn section_nav(ui: &mut egui::Ui, section: Section, selected: bool) -> bool {
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, true, selected, section.title())
     });
-    if selected || response.has_focus() {
-        ui.painter().rect_filled(rect, RADIUS, theme().hover());
-    } else if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, RADIUS, theme().hover().gamma_multiply(0.5));
+    let lit = motion::hover(ui.ctx(), response.id, response.hovered());
+    if response.has_focus() && !selected {
+        row_background(ui, rect, false, 1.0);
+    } else if !selected {
+        row_background(ui, rect, false, 0.5 * lit);
     }
     let color = if selected {
         theme().fg
@@ -1000,7 +1003,7 @@ fn section_nav(ui: &mut egui::Ui, section: Section, selected: bool) -> bool {
         },
         color,
     );
-    response.clicked()
+    (rect, response.clicked())
 }
 
 /// A few terminal-like lines in the chosen font, size and line height, with the theme's colors,
@@ -1334,8 +1337,18 @@ pub(super) fn dropdown<R>(
         ui.spacing_mut().button_padding = vec2(10.0, 5.0);
         combo
             .icon(|ui, rect, _, open| {
-                let color = if open { theme().fg } else { theme().muted() };
-                draw_icon_size(ui, Icon::Chevron, rect.center(), color, 14.0);
+                // La flecha se da vuelta mientras la lista está abierta.
+                let turn = motion::openness(ui.ctx(), ui.scope_id().with("flecha"), open);
+                let color = super::overlay::mix(theme().muted(), theme().fg, turn);
+                let angle = std::f32::consts::PI * turn;
+                paint_icon_turned(
+                    ui.painter(),
+                    Icon::Chevron,
+                    rect.center(),
+                    color,
+                    14.0,
+                    angle,
+                );
             })
             .show_ui(ui, contents)
     })

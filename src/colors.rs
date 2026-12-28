@@ -347,11 +347,18 @@ impl Theme {
         };
 
         v.override_text_color = Some(fg);
-        v.window_fill = window;
+        // Menús y avisos: un escalón sobre la barra lateral. Con su mismo color, un menú abierto
+        // encima de ella se perdía.
+        v.window_fill = if self.is_light() {
+            mix(bg, Color32::WHITE, 0.5)
+        } else {
+            mix(window, fg, 0.055)
+        };
         v.panel_fill = window;
-        v.window_stroke = egui::Stroke::new(1.0, line);
+        // Contra su propio fondo: `line` está pensada para la barra lateral, que es más oscura.
+        v.window_stroke = egui::Stroke::new(1.0, mix(v.window_fill, fg, 0.13));
         v.window_corner_radius = egui::CornerRadius::same(if self.mono { 10 } else { 6 });
-        v.menu_corner_radius = egui::CornerRadius::same(8);
+        v.menu_corner_radius = egui::CornerRadius::same(10);
         v.extreme_bg_color = mix(bg, fg, 0.07); // fondo de los cuadros de texto
         v.faint_bg_color = hover;
         v.code_bg_color = raised;

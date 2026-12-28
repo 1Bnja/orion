@@ -7,7 +7,7 @@
 //! Arrastrar la barra mueve la ventana; doble clic la maximiza.
 
 use super::chrome::{Icon, icon_button, medium, paint_icon};
-use super::{Action, Content, MAC, Orion};
+use super::{Action, Content, MAC, Orion, popmenu};
 use crate::colors::{surface, theme};
 use crate::i18n::t;
 use eframe::egui::text::{LayoutJob, TextFormat};
@@ -200,27 +200,13 @@ impl Orion {
                     // Clic derecho en Dividir: elegir el lado.
                     if matches!(act, Action::SplitAuto) {
                         button.context_menu(|ui| {
-                            for (text, right) in [
-                                (
-                                    format!(
-                                        "{}{}",
-                                        t("Dividir a la derecha"),
-                                        keys!("   ", "+Shift+D", "")
-                                    ),
-                                    true,
-                                ),
-                                (
-                                    format!(
-                                        "{}{}",
-                                        t("Dividir hacia abajo"),
-                                        keys!("   ", "+Shift+E", "")
-                                    ),
-                                    false,
-                                ),
-                            ] {
-                                if ui.button(text).clicked() {
-                                    action = Some(Action::Split(right));
-                                }
+                            let right = popmenu::entry(Icon::Split, t("Dividir a la derecha"));
+                            if right.keys(keys!("+Shift+D")).show(ui).clicked() {
+                                action = Some(Action::Split(true));
+                            }
+                            let down = popmenu::entry(Icon::SplitDown, t("Dividir hacia abajo"));
+                            if down.keys(keys!("+Shift+E")).show(ui).clicked() {
+                                action = Some(Action::Split(false));
                             }
                         });
                     }

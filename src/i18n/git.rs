@@ -176,6 +176,12 @@ pub(crate) static TABLE: &[(&str, [&str; 4])] = &[
 {e}", "Le commit a été fait, mais le push a échoué :
 {e}", "Der Commit wurde erstellt, aber das Push ist fehlgeschlagen:
 {e}"]),
+    ("El cambio de rama quedó hecho, pero el pull falló:
+{e}", ["The branch was switched, but the pull failed:
+{e}", "A troca de branch foi feita, mas o pull falhou:
+{e}", "Le changement de branche a été fait, mais le pull a échoué :
+{e}", "Der Branch wurde gewechselt, aber das Pull ist fehlgeschlagen:
+{e}"]),
     ("la operación se interrumpió", ["the operation was interrupted", "a operação foi interrompida", "l'opération a été interrompue", "der Vorgang wurde unterbrochen"]),
     ("{label}: listo", ["{label}: done", "{label}: pronto", "{label} : terminé", "{label}: fertig"]),
     ("Borrar ramas ya fusionadas", ["Delete merged branches", "Apagar branches já fundidas", "Supprimer les branches déjà fusionnées", "Bereits fusionierte Branches löschen"]),

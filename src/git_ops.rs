@@ -349,6 +349,8 @@ pub(crate) enum Blocked {
     Worktree(PathBuf),
     /// Pisaría cambios sin commitear en estos archivos. No se tocó nada.
     Changes(Vec<String>),
+    /// El cambio sí se hizo, pero no se pudo traer lo nuevo del remoto. Lleva el aviso armado.
+    Pull(String),
     Other(String),
 }
 
@@ -357,7 +359,7 @@ fn has_ref(repo: &Path, name: &str) -> bool {
 }
 
 /// Se cambia a `name`: una rama local, una remota (`origin/x`: a la local `x`, que se crea si no
-/// existe) o un commit, que deja HEAD suelto.
+/// existe) o un commit, que deja HEAD suelto. Con una remota, además trae lo nuevo de ella.
 pub(crate) fn switch(repo: &Path, name: &str) -> Result<String, Blocked> {
     check(&[name]).map_err(Blocked::Other)?;
     let local = |b: &str| has_ref(repo, &format!("refs/heads/{b}"));
@@ -377,7 +379,23 @@ pub(crate) fn switch(repo: &Path, name: &str) -> Result<String, Blocked> {
     // El motivo se reconoce por el mensaje, que git traduce según el idioma del sistema.
     cmd.env("LC_ALL", "C");
     let error = match output(cmd, "git") {
-        Ok((out, err)) => return Ok(join(&out, &err)),
+        Ok((out, err)) => {
+            let text = join(&out, &err);
+            let Some((origin, _)) = name.split_once('/').filter(|_| remote) else {
+                return Ok(text);
+            };
+            // Se nombra la rama elegida: la local puede no tener upstream, o seguir a otra. Solo
+            // fast-forward: un doble clic no debe crear un merge ni reescribir commits.
+            let from = format!("refs/heads/{branch}");
+            return run(repo, &["pull", "--no-rebase", "--ff-only", origin, &from])
+                .map(|pulled| join(&text, &pulled))
+                .map_err(|e| {
+                    Blocked::Pull(tf(
+                        "El cambio de rama quedó hecho, pero el pull falló:\n{e}",
+                        &[("e", e.as_str())],
+                    ))
+                });
+        }
         Err(e) => e,
     };
     let here = crate::paths::key(repo);
@@ -404,6 +422,8 @@ pub(crate) fn stash_and_switch(repo: &Path, name: &str) -> Result<String, String
     let stash = top().filter(|now| before.as_ref() != Some(now));
     let error = match switch(repo, name) {
         Ok(text) => return Ok(join(&saved, &text)),
+        // Ya se cambió: el stash se queda guardado, como cuando todo sale bien.
+        Err(Blocked::Pull(e)) => return Err(e),
         Err(Blocked::Other(e)) => e,
         Err(Blocked::Changes(files)) => files.join("\n"),
         Err(Blocked::Worktree(path)) => path.display().to_string(),
@@ -1303,6 +1323,58 @@ mod tests {
         let (_temp, repo) = temp_repo("pr-origin");
         let err = create_pr(&repo, "Título", "Cuerpo", "main").unwrap_err();
         assert!(err.contains("GitHub"), "{err}");
+    }
+
+    #[test]
+    fn cambiar_a_una_rama_remota_trae_lo_nuevo() {
+        let (temp, repo) = temp_repo("switch-pull");
+        let bare = temp.0.join("remoto.git");
+        let bare_arg = bare.to_str().unwrap();
+        git(&temp.0, &["init", "-q", "--bare", bare_arg]);
+        git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(&repo, &["remote", "add", "origin", bare_arg]);
+        push(&repo, "main", false).unwrap();
+        let other = temp.0.join("otro");
+        git(&temp.0, &["clone", "-q", bare_arg, other.to_str().unwrap()]);
+        configure(&other);
+        create_branch(&other, "feature/x", "main", true).unwrap();
+        push(&other, "feature/x", false).unwrap();
+        fetch(&repo).unwrap();
+        let advance = |file: &str| {
+            add_commit(&other, file, "x\n", file);
+            push(&other, "feature/x", false).unwrap();
+        };
+
+        // Sin la local: se crea y queda al día, aunque el último fetch sea viejo.
+        advance("b.txt");
+        switch(&repo, "origin/feature/x").unwrap();
+        assert_eq!(head(&repo), head(&other));
+
+        // Con la local atrasada y sin upstream.
+        git(&repo, &["branch", "--unset-upstream"]);
+        switch(&repo, "main").unwrap();
+        advance("c.txt");
+        // La local por su nombre no trae nada.
+        switch(&repo, "feature/x").unwrap();
+        assert_ne!(head(&repo), head(&other));
+        switch(&repo, "main").unwrap();
+        switch(&repo, "origin/feature/x").unwrap();
+        assert_eq!(head(&repo), head(&other));
+
+        // Si divergieron, el cambio queda hecho, no se toca la local y el stash no se devuelve.
+        add_commit(&repo, "d.txt", "d\n", "propio");
+        let mine = head(&repo);
+        advance("e.txt");
+        switch(&repo, "main").unwrap();
+        write(&repo, "raiz.txt", "a medias\n");
+        assert!(stash_and_switch(&repo, "origin/feature/x").is_err());
+        assert_eq!(git(&repo, &["branch", "--show-current"]), "feature/x");
+        assert_eq!(head(&repo), mine);
+        assert_eq!(git(&repo, &["stash", "list"]).lines().count(), 1);
+        assert!(matches!(
+            switch(&repo, "origin/feature/x"),
+            Err(Blocked::Pull(_))
+        ));
     }
 
     #[test]

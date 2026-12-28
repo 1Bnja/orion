@@ -7,6 +7,7 @@ use super::chrome::{
 };
 use super::graph::{GraphView, Prefs, date_utc};
 use super::graph_actions::{Actions, Target, open_file};
+use super::{motion, popmenu};
 use crate::colors::{surface, theme};
 use crate::git_graph::{self, Commit, Details, FileChange, RefItem, Refs};
 use crate::git_ops;
@@ -365,203 +366,201 @@ impl Panels {
                             if title == "Agentes" && items.is_empty() {
                                 continue;
                             }
-                            if section_header(ui, icon, t(title), items.len(), open) {
+                            let id = ui.scope_id().with(("sección", title));
+                            let shown = motion::openness(ui.ctx(), id, open);
+                            if section_header(ui, icon, t(title), items.len(), shown) {
                                 match slot {
                                     Some(i) => self.sections[i] = !open,
                                     None => self.agents_open = !open,
                                 }
                             }
-                            if !slot.map_or(self.agents_open, |i| self.sections[i]) {
-                                continue;
-                            }
-                            // Las ramas de agentes son locales: se tratan como «Ramas».
-                            let local = matches!(title, "Ramas" | "Agentes");
-                            let branches = local || title == "Remotas";
-                            let merged = actions.merged_count(plans);
-                            if title == "Ramas" && merged > 0 {
-                                let text = tf(
-                                    "Borrar fusionadas ({merged})",
-                                    &[("merged", &merged.to_string())],
-                                );
-                                if icon_text_button(ui, Icon::Trash, &text, true)
-                                    .on_hover_text(t("Borrar ramas ya fusionadas…"))
-                                    .clicked()
-                                {
-                                    actions.ask_delete_merged(plans);
-                                }
-                            }
-                            for &item in &items {
-                                // De un worktree basta la carpeta; la ruta va en el tooltip.
-                                let name = match title {
-                                    "Worktrees" => Path::new(&item.name)
-                                        .file_name()
-                                        .map_or(item.name.clone(), |n| {
-                                            n.to_string_lossy().into_owned()
-                                        }),
-                                    _ => item.name.clone(),
-                                };
-                                let (rect, response) = selectable_row(ui, 24.0, false);
-                                let mut x = rect.min.x + 6.0;
-                                let logo = (title == "Agentes")
-                                    .then(|| agent_logo(&item.name, plans))
-                                    .flatten();
-                                if item.current {
-                                    draw_icon(
-                                        ui,
-                                        Icon::Check,
-                                        pos2(x + 7.0, rect.center().y),
-                                        theme().accent(),
+                            motion::reveal(ui, id, shown, |ui| {
+                                // Las ramas de agentes son locales: se tratan como «Ramas».
+                                let local = matches!(title, "Ramas" | "Agentes");
+                                let branches = local || title == "Remotas";
+                                let merged = actions.merged_count(plans);
+                                if title == "Ramas" && merged > 0 {
+                                    let text = tf(
+                                        "Borrar fusionadas ({merged})",
+                                        &[("merged", &merged.to_string())],
                                     );
-                                } else if let Some(logo) = logo {
-                                    let left = pos2(x, rect.center().y);
-                                    draw_logo(ui, logo, left, theme().secondary());
-                                }
-                                x += 18.0;
-                                // Junto a una rama local, cuánto va adelante y atrás de su upstream.
-                                let mut end = rect.max.x - 6.0;
-                                // De un plan en curso: un botón lleva a su tarjeta en el orquestador.
-                                let in_plan = title == "Agentes" && plans.contains_key(&item.name);
-                                if in_plan {
-                                    let button = egui::Rect::from_center_size(
-                                        pos2(end - 9.0, rect.center().y),
-                                        vec2(18.0, 18.0),
-                                    );
-                                    let id = egui::Id::unique(("grafo-plan", &item.name));
-                                    if icon_button(ui, button, id, Icon::ExternalLink)
-                                        .on_hover_text(t("Ver su tarjeta en el orquestador"))
+                                    if icon_text_button(ui, Icon::Trash, &text, true)
+                                        .on_hover_text(t("Borrar ramas ya fusionadas…"))
                                         .clicked()
                                     {
-                                        self.open_plan = Some(item.name.clone());
-                                    }
-                                    end -= 22.0;
-                                }
-                                let track = local
-                                    .then(|| actions.tracking(&item.name))
-                                    .flatten()
-                                    .filter(|&(ahead, behind)| ahead + behind > 0);
-                                if let Some((ahead, behind)) = track {
-                                    let text = [(ahead, '↑'), (behind, '↓')]
-                                        .iter()
-                                        .filter(|(n, _)| *n > 0)
-                                        .map(|(n, arrow)| format!("{arrow}{n}"))
-                                        .collect::<Vec<_>>()
-                                        .join(" ");
-                                    let drawn = ui.painter().text(
-                                        pos2(end, rect.center().y),
-                                        egui::Align2::RIGHT_CENTER,
-                                        text,
-                                        FontId::proportional(11.5),
-                                        theme().muted(),
-                                    );
-                                    end = drawn.min.x - 6.0;
-                                }
-                                // Ya fusionada: atenuada y con el ícono de merge.
-                                let merged = local && actions.is_merged(&item.name);
-                                if merged {
-                                    let center = pos2(end - 8.0, rect.center().y);
-                                    draw_icon(ui, Icon::GitMerge, center, theme().muted());
-                                    end -= 22.0;
-                                }
-                                let text_rect = egui::Rect::from_min_max(
-                                    pos2(x, rect.min.y),
-                                    pos2(end, rect.max.y),
-                                );
-                                let (font, color) = if item.current {
-                                    (medium(13.0), theme().fg)
-                                } else if merged {
-                                    (FontId::proportional(13.0), theme().muted())
-                                } else {
-                                    (FontId::proportional(13.0), theme().secondary())
-                                };
-                                label(ui.painter(), text_rect, name, font, color);
-                                let mut hover = format!("{}\n{}", item.name, short(&item.target));
-                                if in_plan {
-                                    hover += t("\nDe un plan del orquestador en curso");
-                                }
-                                if merged {
-                                    hover += t("\nYa fusionada en la rama actual");
-                                }
-                                let response = response.on_hover_text(hover);
-                                if response.clicked() {
-                                    clicked = Some(item.target.clone());
-                                }
-                                let target = match title {
-                                    "Ramas" | "Agentes" => Some(Target::Local(item.name.clone())),
-                                    "Remotas" => Some(Target::Remote(item.name.clone())),
-                                    "Tags" => Some(Target::Tag(item.name.clone())),
-                                    "Stashes" => {
-                                        Some(Target::Stash(item.name.clone(), item.target.clone()))
-                                    }
-                                    _ => Some(Target::Worktree(PathBuf::from(&item.name))),
-                                };
-                                if response.double_clicked() {
-                                    if branches {
-                                        actions.checkout(ui.ctx(), &item.name);
-                                    } else if title == "Tags" {
-                                        actions.ask_checkout(&item.target);
+                                        actions.ask_delete_merged(plans);
                                     }
                                 }
-                                response.context_menu(|ui| {
-                                    if branches {
-                                        let only = icon_text_button(
+                                for &item in &items {
+                                    // De un worktree basta la carpeta; la ruta va en el tooltip.
+                                    let name = match title {
+                                        "Worktrees" => Path::new(&item.name)
+                                            .file_name()
+                                            .map_or(item.name.clone(), |n| {
+                                                n.to_string_lossy().into_owned()
+                                            }),
+                                        _ => item.name.clone(),
+                                    };
+                                    let (rect, response) = selectable_row(ui, 24.0, false);
+                                    let mut x = rect.min.x + 6.0;
+                                    let logo = (title == "Agentes")
+                                        .then(|| agent_logo(&item.name, plans))
+                                        .flatten();
+                                    if item.current {
+                                        draw_icon(
                                             ui,
-                                            Icon::GitBranch,
-                                            t("Solo esta rama"),
-                                            true,
+                                            Icon::Check,
+                                            pos2(x + 7.0, rect.center().y),
+                                            theme().accent(),
                                         );
-                                        if only.clicked() {
-                                            change = Some(Some(item.name.clone()));
-                                            ui.close();
-                                        }
-                                        if let Some((current, tip)) = &head
-                                            && *tip != item.target
-                                            && icon_text_button(
-                                                ui,
-                                                Icon::FileDiff,
-                                                t("Comparar con la rama actual"),
-                                                true,
-                                            )
-                                            .on_hover_text(tf(
-                                                "Lo que cambia de {current} a {to}",
-                                                &[("current", current), ("to", &item.name)],
-                                            ))
-                                            .clicked()
-                                        {
-                                            compare = Some((tip.clone(), item.target.clone()));
-                                            ui.close();
-                                        }
-                                        if in_plan
-                                            && icon_text_button(
-                                                ui,
-                                                Icon::ExternalLink,
-                                                t("Ver en el orquestador"),
-                                                true,
-                                            )
+                                    } else if let Some(logo) = logo {
+                                        let left = pos2(x, rect.center().y);
+                                        draw_logo(ui, logo, left, theme().secondary());
+                                    }
+                                    x += 18.0;
+                                    // Junto a una rama local, cuánto va adelante y atrás de su upstream.
+                                    let mut end = rect.max.x - 6.0;
+                                    // De un plan en curso: un botón lleva a su tarjeta en el orquestador.
+                                    let in_plan =
+                                        title == "Agentes" && plans.contains_key(&item.name);
+                                    if in_plan {
+                                        let button = egui::Rect::from_center_size(
+                                            pos2(end - 9.0, rect.center().y),
+                                            vec2(18.0, 18.0),
+                                        );
+                                        let id = egui::Id::unique(("grafo-plan", &item.name));
+                                        if icon_button(ui, button, id, Icon::ExternalLink)
+                                            .on_hover_text(t("Ver su tarjeta en el orquestador"))
                                             .clicked()
                                         {
                                             self.open_plan = Some(item.name.clone());
-                                            ui.close();
                                         }
-                                        ui.separator();
+                                        end -= 22.0;
                                     }
-                                    if let Some(target) = &target {
-                                        actions.ref_menu(ui, target);
+                                    let track = local
+                                        .then(|| actions.tracking(&item.name))
+                                        .flatten()
+                                        .filter(|&(ahead, behind)| ahead + behind > 0);
+                                    if let Some((ahead, behind)) = track {
+                                        let text = [(ahead, '↑'), (behind, '↓')]
+                                            .iter()
+                                            .filter(|(n, _)| *n > 0)
+                                            .map(|(n, arrow)| format!("{arrow}{n}"))
+                                            .collect::<Vec<_>>()
+                                            .join(" ");
+                                        let drawn = ui.painter().text(
+                                            pos2(end, rect.center().y),
+                                            egui::Align2::RIGHT_CENTER,
+                                            text,
+                                            FontId::proportional(11.5),
+                                            theme().muted(),
+                                        );
+                                        end = drawn.min.x - 6.0;
                                     }
-                                });
-                            }
-                            if items.is_empty() {
-                                let (rect, _) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 22.0),
-                                    Sense::hover(),
-                                );
-                                label(
-                                    ui.painter(),
-                                    rect.shrink2(vec2(24.0, 0.0)),
-                                    t("Vacío"),
-                                    FontId::proportional(12.0),
-                                    theme().muted(),
-                                );
-                            }
+                                    // Ya fusionada: atenuada y con el ícono de merge.
+                                    let merged = local && actions.is_merged(&item.name);
+                                    if merged {
+                                        let center = pos2(end - 8.0, rect.center().y);
+                                        draw_icon(ui, Icon::GitMerge, center, theme().muted());
+                                        end -= 22.0;
+                                    }
+                                    let text_rect = egui::Rect::from_min_max(
+                                        pos2(x, rect.min.y),
+                                        pos2(end, rect.max.y),
+                                    );
+                                    let (font, color) = if item.current {
+                                        (medium(13.0), theme().fg)
+                                    } else if merged {
+                                        (FontId::proportional(13.0), theme().muted())
+                                    } else {
+                                        (FontId::proportional(13.0), theme().secondary())
+                                    };
+                                    label(ui.painter(), text_rect, name, font, color);
+                                    let mut hover =
+                                        format!("{}\n{}", item.name, short(&item.target));
+                                    if in_plan {
+                                        hover += t("\nDe un plan del orquestador en curso");
+                                    }
+                                    if merged {
+                                        hover += t("\nYa fusionada en la rama actual");
+                                    }
+                                    let response = response.on_hover_text(hover);
+                                    if response.clicked() {
+                                        clicked = Some(item.target.clone());
+                                    }
+                                    let target = match title {
+                                        "Ramas" | "Agentes" => {
+                                            Some(Target::Local(item.name.clone()))
+                                        }
+                                        "Remotas" => Some(Target::Remote(item.name.clone())),
+                                        "Tags" => Some(Target::Tag(item.name.clone())),
+                                        "Stashes" => Some(Target::Stash(
+                                            item.name.clone(),
+                                            item.target.clone(),
+                                        )),
+                                        _ => Some(Target::Worktree(PathBuf::from(&item.name))),
+                                    };
+                                    if response.double_clicked() {
+                                        if branches {
+                                            actions.checkout(ui.ctx(), &item.name);
+                                        } else if title == "Tags" {
+                                            actions.ask_checkout(&item.target);
+                                        }
+                                    }
+                                    response.context_menu(|ui| {
+                                        if branches {
+                                            if popmenu::entry(Icon::GitBranch, t("Solo esta rama"))
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                change = Some(Some(item.name.clone()));
+                                            }
+                                            if let Some((current, tip)) = &head
+                                                && *tip != item.target
+                                                && popmenu::entry(
+                                                    Icon::FileDiff,
+                                                    t("Comparar con la rama actual"),
+                                                )
+                                                .show(ui)
+                                                .on_hover_text(tf(
+                                                    "Lo que cambia de {current} a {to}",
+                                                    &[("current", current), ("to", &item.name)],
+                                                ))
+                                                .clicked()
+                                            {
+                                                compare = Some((tip.clone(), item.target.clone()));
+                                            }
+                                            if in_plan
+                                                && popmenu::entry(
+                                                    Icon::ExternalLink,
+                                                    t("Ver en el orquestador"),
+                                                )
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                self.open_plan = Some(item.name.clone());
+                                            }
+                                            popmenu::separator(ui);
+                                        }
+                                        if let Some(target) = &target {
+                                            actions.ref_menu(ui, target);
+                                        }
+                                    });
+                                }
+                                if items.is_empty() {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 22.0),
+                                        Sense::hover(),
+                                    );
+                                    label(
+                                        ui.painter(),
+                                        rect.shrink2(vec2(24.0, 0.0)),
+                                        t("Vacío"),
+                                        FontId::proportional(12.0),
+                                        theme().muted(),
+                                    );
+                                }
+                            });
                         }
                     });
             });

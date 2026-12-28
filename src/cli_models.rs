@@ -6,6 +6,7 @@
 //! (`~/.claude/cache/model-catalog/`) sale solo qué versión es hoy, para mostrarla.
 //! OpenCode lista los suyos (incluidos los de Ollama) con `opencode models --verbose`: una línea
 //! `provider/modelo` por modelo, seguida de un JSON con su nombre para mostrar.
+//! Antigravity CLI lista los suyos con `agy models`: una línea `slug<TAB>Nombre` por modelo.
 
 use crate::agents::{Located, locate};
 use crate::config::Executor;
@@ -314,6 +315,89 @@ pub(crate) fn opencode_executor(model: &CliModel) -> Executor {
     }
 }
 
+/// Los modelos que ofrece Antigravity CLI (`agy models`), cacheados 30 s y refrescados en un hilo
+/// para no frenar la ventana.
+pub(crate) fn antigravity_models() -> Vec<CliModel> {
+    static CACHE: Mutex<Option<(Instant, Vec<CliModel>)>> = Mutex::new(None);
+    let lock = || CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock();
+    match &mut *cache {
+        Some((at, models)) => {
+            if at.elapsed() >= Duration::from_secs(30) {
+                *at = Instant::now();
+                std::thread::spawn(move || {
+                    let found = list_antigravity_models();
+                    *lock() = Some((Instant::now(), found));
+                });
+            }
+            models.clone()
+        }
+        None => {
+            let models = list_antigravity_models();
+            *cache = Some((Instant::now(), models.clone()));
+            models
+        }
+    }
+}
+
+fn list_antigravity_models() -> Vec<CliModel> {
+    let Some(Located::Ready(path)) = locate("agy") else {
+        return Vec::new();
+    };
+    crate::process::quiet(&path.to_string_lossy())
+        .arg("models")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| parse_antigravity_models(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default()
+}
+
+/// Una línea `slug\tNombre` por modelo (como imprime `agy models`), ignorando encabezados como
+/// `Fetching available models...`, slugs inseguros para la shell y duplicados.
+pub(crate) fn parse_antigravity_models(stdout: &str) -> Vec<CliModel> {
+    let mut models: Vec<CliModel> = Vec::new();
+    for raw in stdout.lines() {
+        let Some((slug, name)) = raw.split_once('\t') else {
+            continue;
+        };
+        let slug = slug.trim();
+        let name = name.trim();
+        if !safe_slug(slug) || models.iter().any(|m| m.slug == slug) {
+            continue;
+        }
+        models.push(CliModel {
+            slug: slug.into(),
+            name: if name.is_empty() {
+                slug.into()
+            } else {
+                name.into()
+            },
+            about: String::new(),
+        });
+    }
+    models
+}
+
+/// El id del ejecutor de Antigravity con ese modelo («antigravity-gemini-4-neon-high»).
+pub(crate) fn antigravity_executor_id(model: &CliModel) -> String {
+    let slug = (model.slug.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    format!("antigravity-{slug}")
+}
+
+/// Un ejecutor de Antigravity fijo en `model`, en modo interactivo como el genérico.
+pub(crate) fn antigravity_executor(model: &CliModel) -> Executor {
+    Executor {
+        id: antigravity_executor_id(model),
+        use_for: format!("programar con Antigravity ({})", model.name),
+        command: format!("agy --model {} -i {{prompt}}", model.slug),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,6 +512,34 @@ x;rm/y
             opencode_executor(model).command,
             "opencode -m ollama/qwen3:8b --prompt {prompt}"
         );
+    }
+
+    #[test]
+    fn antigravity_models_parse_tab_separated_lines_and_build_executor() {
+        let out = "Fetching available models...
+gemini-4-neon-high\tGemini Neon (High)
+gemini-4-neon-high\tDuplicado
+bad;slug\tMalo
+claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)
+solo-slug\t
+";
+        let models = parse_antigravity_models(out);
+        let pairs: Vec<_> = (models.iter())
+            .map(|m| (m.slug.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("gemini-4-neon-high", "Gemini Neon (High)"),
+                ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
+                ("solo-slug", "solo-slug"),
+            ]
+        );
+        let ex = antigravity_executor(&models[0]);
+        assert_eq!(ex.id, "antigravity-gemini-4-neon-high");
+        assert_eq!(ex.command, "agy --model gemini-4-neon-high -i {prompt}");
+        assert!(ex.use_for.contains("Gemini Neon (High)"));
+        assert!(parse_antigravity_models("").is_empty());
     }
 
     #[test]
