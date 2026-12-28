@@ -32,6 +32,12 @@ const cardIcons = [
 
 // Los instaladores están en Cloudflare R2 (los sube el workflow de Release).
 const DOWNLOADS = "https://downloads.orioncat.app";
+const repoUrl = "https://github.com/1Bnja/orion";
+const licenseUrl = `${repoUrl}/blob/main/LICENSE`;
+const changelogUrl = `${repoUrl}/blob/main/CHANGELOG.md`;
+// Tabler: brand-github.
+const githubIcon =
+  "M9 19c-4.3 1.4 -4.3 -2.5 -6 -3m12 5v-3.5c0 -1 .1 -1.4 -.5 -2c2.8 -.3 5.5 -1.4 5.5 -6a4.6 4.6 0 0 0 -1.3 -3.2a4.2 4.2 0 0 0 -.1 -3.2s-1.1 -.3 -3.5 1.3a12.3 12.3 0 0 0 -6.2 0c-2.4 -1.6 -3.5 -1.3 -3.5 -1.3a4.2 4.2 0 0 0 -.1 3.2a4.6 4.6 0 0 0 -1.3 3.2c0 4.6 2.7 5.7 5.5 6c-.6 .6 -.6 1.2 -.5 2v3.5";
 // Para apoyar el proyecto. Es un enlace propio en vez del widget de Ko-fi: el widget carga un script
 // de afuera que escribe su propio botón (con su fuente y su color) y no se adapta a la página.
 const kofiUrl = "https://ko-fi.com/B6E02BVTZG";
@@ -73,6 +79,8 @@ const jsonLd = {
   operatingSystem: "Windows 11, macOS 11+, Linux",
   ...(version && { softwareVersion: version }),
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  license: "https://opensource.org/licenses/MIT",
+  sameAs: repoUrl,
 };
 ---
 
@@ -122,6 +130,10 @@ const jsonLd = {
         </a>
         <nav aria-label={s.navLabel}>
           <a class="nav-link" href={`#${s.idAgents}`}>{s.navAgents}</a>
+          <a class="nav-link nav-github" href={repoUrl} aria-label="GitHub">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={githubIcon} /></svg>
+            <span>GitHub</span>
+          </a>
           <span class="lang">
             {Object.entries(languages).map(([l, name]) => (
               <a href={pathFor(l as Lang)} hreflang={l} lang={l} title={name} aria-current={l === lang ? "page" : undefined}>
@@ -143,6 +155,10 @@ const jsonLd = {
           <p class="lead">{s.lead}</p>
           <div class="cta">
             <a class="button primary" id="primary-download" href={`#${s.idDownload}`} data-label={s.downloadFor}>{s.download}</a>
+            <a class="button" href={repoUrl}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d={githubIcon} /></svg>
+              {s.viewOnGitHub}
+            </a>
           </div>
           <p class="meta">{s.meta(version && `v${version}`)}</p>
         </div>
@@ -199,6 +215,21 @@ const jsonLd = {
         </ul>
       </section>
 
+      <section class="feature">
+        <div class="feature-text">
+          <h2>{s.ossH}</h2>
+          <p>{s.ossP}</p>
+          <pre><code>git clone {repoUrl}.git{"\n"}cd orion{"\n"}cargo run --release</code></pre>
+        </div>
+        <ul class="facts">
+          <li><a href={repoUrl}>{s.source}</a></li>
+          <li><a href={`${repoUrl}/issues`}>{s.issues}</a></li>
+          <li><a href={`${repoUrl}/blob/main/README.md#contributing`}>{s.contributing}</a></li>
+          <li><a href={changelogUrl}>{s.changelog}</a></li>
+          <li><a href={licenseUrl}>{s.license}</a></li>
+        </ul>
+      </section>
+
       <section class="download" id={s.idDownload}>
         <h2>{s.downloadH}</h2>
         <p class="lead">{version ? `Orion v${version}.` : s.latest} {s.free}</p>
@@ -210,7 +241,7 @@ const jsonLd = {
             </a>
           ))}
         </div>
-        <p class="meta">{s.checksums}</p>
+        <p class="meta">{s.checksums} <a href={`${repoUrl}/releases`}>{s.releases}</a></p>
 
         <div class="support">
           <p>{s.supportP}</p>
@@ -225,6 +256,9 @@ const jsonLd = {
     <footer>
       <span>{s.footer}</span>
       <span class="footer-links">
+        <a href={repoUrl}>GitHub</a>
+        <a href={licenseUrl}>{s.license}</a>
+        <a href={changelogUrl}>{s.changelog}</a>
         <a href={kofiUrl}>Ko-fi</a>
       </span>
     </footer>
@@ -396,6 +430,8 @@ const jsonLd = {
     border: 1px solid var(--line-2);
     transition: background-color 0.25s var(--ease), border-color 0.25s var(--ease), transform 0.25s var(--ease);
   }
+  .button { gap: 9px; }
+  .button svg, .nav-github svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
   .button:hover { border-color: var(--dim); }
   .button:active { transform: scale(0.98); }
   .button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
@@ -421,6 +457,14 @@ const jsonLd = {
   .facts li { padding: 18px 0; border-top: 1px solid var(--line); }
   .facts li:first-child { padding-top: 0; border-top: 0; }
   .facts li:last-child { padding-bottom: 0; }
+
+  /* Los comandos para compilar: en el teléfono la URL se parte en vez de ensanchar la página. */
+  .feature pre {
+    margin: 24px 0 0; padding: 16px; border: 1px solid var(--line); border-radius: var(--r-lg);
+    background: var(--panel); line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .facts a { text-underline-offset: 3px; text-decoration-color: var(--line-2); transition: color 0.2s; }
+  .facts a:hover { color: var(--fg); }
 
   /* Los pasos, numerados como las subtareas del orquestador (overlay: un círculo tenue). */
   .how h2 { margin-bottom: 40px; }
@@ -465,18 +509,16 @@ const jsonLd = {
   /* El apoyo al proyecto: después de las descargas, más bajo de tono que ellas. */
   .support { display: grid; justify-items: center; gap: 20px; margin-top: 64px; }
   .support p { margin: 0; max-width: 34rem; color: var(--muted); text-wrap: balance; }
-  .support .button { gap: 9px; }
-  .support svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 
   /* El pie deja libre lo que tapa la barra flotante de Safari abajo. */
   footer {
     /* Fuera de main: toma el mismo ancho de contenido que las secciones, con su mismo margen. */
-    display: flex; justify-content: space-between; gap: 16px;
+    display: flex; justify-content: space-between; flex-wrap: wrap; gap: 16px;
     width: min(1040px, 100% - 2 * max(24px, env(safe-area-inset-left))); margin: 0 auto;
     padding: 24px 0 calc(24px + env(safe-area-inset-bottom));
     color: var(--dim); font-size: 0.85rem; border-top: 1px solid var(--line);
   }
-  .footer-links { display: flex; gap: 20px; }
+  .footer-links { display: flex; flex-wrap: wrap; gap: 8px 20px; }
   footer a { text-decoration: none; transition: color 0.2s; }
   footer a:hover { color: var(--fg); }
 
@@ -494,8 +536,10 @@ const jsonLd = {
     .steps { gap: 24px; }
     .steps li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 16px; align-items: start; }
     .steps li::before { margin: 0; }
-    /* En el teléfono: los idiomas y Descargar; «Agentes» queda en la página. */
-    .nav-link { display: none; }
+    /* En el teléfono: GitHub (solo el ícono), los idiomas y Descargar; «Agentes» queda en la página. */
+    .nav-link:not(.nav-github) { display: none; }
+    .nav-github { padding: 0 7px; }
+    .nav-github span { display: none; }
     .lang { margin-left: 4px; }
     .nav-cta { margin-left: 8px; padding: 0 12px; }
     .hero-logo { width: 84px; height: 84px; border-radius: 20px; }
