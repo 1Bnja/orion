@@ -112,7 +112,8 @@ ships as a single binary with no server and no telemetry.
 ### Git, built in
 
 - A branch and commit graph with search, ref labels and commit details. Double-click anywhere in
-  the graph (commits, local or remote branches, tags) to switch branches.
+  the graph (commits, local or remote branches, tags) to switch branches;
+  a remote branch is also pulled (fast-forward only).
 - Fetch, pull, push, branches, stashes, merges and pull requests from the same view.
 - Stage changes by file or by hunk before committing.
 - An interactive map of the files in a folder and the links between them, with the option to send a
