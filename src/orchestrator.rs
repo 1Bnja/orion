@@ -308,16 +308,11 @@ pub(crate) fn plan(
         (!enforced).then_some(schema.as_str()),
     );
     let mut cmd = program(planner_cli)?;
-    cmd.args(planner_args(planner_cli, &schema, &prompt));
-    // `opencode run` lee el mensaje de stdin si no hay argumento (probado con 1.19).
-    let by_stdin = planner_cli.binary != "agy";
+    cmd.args(planner_args(planner_cli, &schema));
+    // Todos los planificadores reciben el prompt por stdin (evita límites y comillas de Windows).
     let mut child = cmd
         .current_dir(dir)
-        .stdin(if by_stdin {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -359,15 +354,22 @@ pub(crate) fn plan(
     }
     let offered = executors.iter().map(|e| e.id.clone()).collect();
     let subtasks = if enforced {
-        parse_plan(&stdout, &executors, name)
+        parse_plan(&stdout, &executors, name).map_err(|err| {
+            let detail = stderr.trim();
+            if err == tf("{name} no devolvió un plan", &[("name", name)]) && !detail.is_empty() {
+                format!("{err}: {detail}")
+            } else {
+                err
+            }
+        })
     } else {
         parse_text_plan(&stdout, &executors, name)
     };
     subtasks.map(|subtasks| (subtasks, offered))
 }
 
-/// Los argumentos del planificador, sin el programa. Salvo en Antigravity, el prompt llega por stdin.
-fn planner_args(p: &PlannerCli, schema: &str, prompt: &str) -> Vec<String> {
+/// Los argumentos del planificador, sin el programa. El prompt llega siempre por stdin.
+fn planner_args(p: &PlannerCli, schema: &str) -> Vec<String> {
     let model = p.model.as_deref();
     let args: Vec<&str> = match p.binary {
         "claude" => {
@@ -398,19 +400,24 @@ fn planner_args(p: &PlannerCli, schema: &str, prompt: &str) -> Vec<String> {
             args.extend(["--agent", "plan"]);
             args
         }
-        // agy no documenta leer el prompt por stdin: va como argumento. Es un binario nativo, sin
-        // shim .cmd, así que las comillas no pasan por cmd.
-        "agy" => vec![
-            "--mode",
-            "plan",
-            "--output-format",
-            "json",
-            "--json-schema",
-            schema,
-            "--disable-slash-commands",
-            "-p",
-            prompt,
-        ],
+        // Sin `-p`, `agy` lee el prompt por stdin. No se pasa `--disable-slash-commands` porque
+        // desactiva `--mode plan` en `agy`. `--sandbox` y `--settings` con `command(*)` permiten
+        // explorar el repo con comandos (listar o buscar archivos) sin chocar con la denegación
+        // automática de permisos en modo headless.
+        "agy" => {
+            let mut args = vec![
+                "--mode",
+                "plan",
+                "--sandbox",
+                "--settings",
+                r#"{"permissions":{"allow":["command(*)"]}}"#,
+            ];
+            if let Some(model) = model {
+                args.extend(["--model", model]);
+            }
+            args.extend(["--output-format", "json", "--json-schema", schema]);
+            args
+        }
         // Gemini y Qwen (su fork): `-p` es headless y se suma a lo que llega por stdin.
         _ => {
             let mut args = Vec::new();
@@ -424,8 +431,10 @@ fn planner_args(p: &PlannerCli, schema: &str, prompt: &str) -> Vec<String> {
     args.into_iter().map(String::from).collect()
 }
 
-/// Lee lo que imprime `claude -p` o `agy -p` con `--output-format json`: el plan viene en
-/// `structured_output`. Claude marca el fallo con `is_error` + `result`; agy, con `status` + `error`.
+/// Lee lo que imprime `claude -p` o `agy` con `--output-format json`: el plan viene en
+/// `structured_output`; si falta (por ejemplo cuando el CLI no pudo validar el esquema pero dejó
+/// el JSON en `response`/`result`), intenta extraerlo del texto con `parse_text_plan`.
+/// Claude marca el fallo con `is_error` + `result`; agy, con `status` + `error`.
 fn parse_plan(stdout: &str, executors: &[Executor], name: &str) -> Result<Vec<Subtask>, String> {
     #[derive(serde::Deserialize)]
     struct Output {
@@ -434,10 +443,12 @@ fn parse_plan(stdout: &str, executors: &[Executor], name: &str) -> Result<Vec<Su
         #[serde(default)]
         result: Option<String>,
         #[serde(default)]
+        response: Option<String>,
+        #[serde(default)]
         status: Option<String>,
         #[serde(default)]
         error: Option<serde_json::Value>,
-        structured_output: Option<Plan>,
+        structured_output: Option<serde_json::Value>,
     }
     let output: Output = serde_json::from_str(stdout.trim()).map_err(|e| {
         tf(
@@ -457,10 +468,22 @@ fn parse_plan(stdout: &str, executors: &[Executor], name: &str) -> Result<Vec<Su
             &[("name", name), ("why", &why)],
         ));
     }
-    let plan = output
-        .structured_output
-        .ok_or_else(|| tf("{name} no devolvió un plan", &[("name", name)]))?;
-    check(plan.subtasks, executors)
+    if let Some(value) = output.structured_output
+        && !value.is_null()
+        && let Ok(plan) = serde_json::from_value::<Plan>(value)
+    {
+        return check(plan.subtasks, executors);
+    }
+    if let Some(text) = output
+        .response
+        .as_deref()
+        .or(output.result.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return parse_text_plan(text, executors, name);
+    }
+    Err(tf("{name} no devolvió un plan", &[("name", name)]))
 }
 
 #[derive(serde::Deserialize)]
@@ -846,7 +869,7 @@ mod tests {
             codex_model("gpt-a", "GPT-A"),
             codex_model("gpt-b.1", "GPT-B"),
         ];
-        let all = build_planners(&models, &[]);
+        let all = build_planners(&models, &[], &[]);
         let codex: Vec<_> = all.iter().filter(|p| p.group == "Codex").collect();
         let ids: Vec<_> = codex.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["codex", "codex-gpt-a", "codex-gpt-b-1"]);
@@ -857,7 +880,7 @@ mod tests {
         let unique: std::collections::HashSet<_> = all.iter().map(|p| &p.id).collect();
         assert_eq!(unique.len(), all.len());
         // Sin caché de Codex queda la lista de siempre, con Opus primero.
-        let plain = build_planners(&[], &[]);
+        let plain = build_planners(&[], &[], &[]);
         assert_eq!(plain[0].id, "claude-opus");
         assert_eq!(plain.iter().filter(|p| p.binary == "codex").count(), 1);
     }
@@ -866,8 +889,12 @@ mod tests {
     fn the_team_lists_models_instead_of_the_generic_agents() {
         let models = [codex_model("gpt-a", "GPT-A"), codex_model("gpt-b", "GPT-B")];
         let opencode = [codex_model("ollama/qwen3:8b", "ollama/qwen3:8b")];
+        let agy = [
+            codex_model("gemini-4-neon-high", "Gemini Neon (High)"),
+            codex_model("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
+        ];
         let ids = |settings: &Settings, models: &[CliModel]| -> Vec<String> {
-            catalog_from(settings, models, &opencode)
+            catalog_from(settings, models, &opencode, &agy)
                 .into_iter()
                 .map(|(e, _)| e.id)
                 .collect()
@@ -886,6 +913,27 @@ mod tests {
                 .iter()
                 .any(|id| id == "codex")
         );
+        // Antigravity: un ejecutor por modelo, y ya no el genérico; apagando uno o el proveedor.
+        assert!(all.iter().any(|id| id == "antigravity-gemini-4-neon-high"));
+        assert!(
+            all.iter()
+                .any(|id| id == "antigravity-claude-sonnet-5-5-high")
+        );
+        assert!(!all.iter().any(|id| id == "antigravity-cli"));
+        assert!(
+            catalog_from(&Settings::default(), &[], &[], &[])
+                .iter()
+                .any(|(e, _)| e.id == "antigravity-cli")
+        );
+        let agy_off = Settings {
+            disabled_executors: vec!["antigravity-cli".into()],
+            ..Settings::default()
+        };
+        assert!(
+            !catalog_from(&agy_off, &[], &[], &agy)
+                .iter()
+                .any(|(e, _)| e.id.starts_with("antigravity"))
+        );
 
         // OpenCode: sin favoritos, el genérico; con favoritos, esos modelos fijados y no el genérico.
         assert!(all.iter().any(|id| id == "opencode"));
@@ -894,7 +942,7 @@ mod tests {
             favorite_models: vec!["opencode-ollama-qwen3-8b".into()],
             ..Settings::default()
         };
-        let favorite = catalog_from(&off, &[], &opencode);
+        let favorite = catalog_from(&off, &[], &opencode, &[]);
         assert!(
             favorite
                 .iter()
@@ -903,7 +951,7 @@ mod tests {
         assert!(!favorite.iter().any(|(e, _)| e.id == "opencode"));
         off.disabled_executors = vec!["opencode".into()];
         assert!(
-            !catalog_from(&off, &[], &opencode)
+            !catalog_from(&off, &[], &opencode, &[])
                 .iter()
                 .any(|(e, _)| e.id.starts_with("opencode"))
         );
@@ -929,8 +977,9 @@ mod tests {
         let all = build_planners(
             &[codex_model("gpt-a", "GPT-A")],
             &[codex_model("ollama/qwen3:8b", "ollama/qwen3:8b")],
+            &[codex_model("gemini-4-neon-high", "Gemini Neon (High)")],
         );
-        let args = |id: &str| planner_args(all.iter().find(|p| p.id == id).unwrap(), "{}", "P");
+        let args = |id: &str| planner_args(all.iter().find(|p| p.id == id).unwrap(), "{}");
         // Al elegir planificador, de OpenCode solo se ofrecen el genérico y los favoritos.
         let shown = |favorites: &[String]| -> Vec<&str> {
             (all.iter())
@@ -958,9 +1007,36 @@ mod tests {
             args("opencode-ollama-qwen3-8b"),
             ["run", "-m", "ollama/qwen3:8b", "--agent", "plan"]
         );
-        // El prompt solo va como argumento en Antigravity.
-        assert_eq!(args("antigravity").last().map(String::as_str), Some("P"));
-        assert!(!args("codex-gpt-a").contains(&"P".to_string()));
+        assert_eq!(
+            args("antigravity"),
+            [
+                "--mode",
+                "plan",
+                "--sandbox",
+                "--settings",
+                r#"{"permissions":{"allow":["command(*)"]}}"#,
+                "--output-format",
+                "json",
+                "--json-schema",
+                "{}"
+            ]
+        );
+        assert_eq!(
+            args("antigravity-gemini-4-neon-high"),
+            [
+                "--mode",
+                "plan",
+                "--sandbox",
+                "--settings",
+                r#"{"permissions":{"allow":["command(*)"]}}"#,
+                "--model",
+                "gemini-4-neon-high",
+                "--output-format",
+                "json",
+                "--json-schema",
+                "{}",
+            ]
+        );
     }
 
     /// Las pruebas del planificador también cubren el catálogo anterior, sin autodetección.
@@ -1457,6 +1533,19 @@ executor = "mi-agente --interactive {prompt}"
         assert_eq!(
             parse_plan(agy, &legacy_catalog(&[]), "Antigravity").unwrap()[0].title,
             "T"
+        );
+        // Si agy devuelve el JSON dentro de `response` sin `structured_output`, se recupera igual.
+        let agy_fallback = r#"{"status":"SUCCESS","response":"```json\n{\"subtasks\":[{\"title\":\"Desde response\",\"prompt\":\"p\",\"executor\":\"claude-haiku\"}]}\n```"}"#;
+        assert_eq!(
+            parse_plan(agy_fallback, &legacy_catalog(&[]), "Antigravity").unwrap()[0].title,
+            "Desde response"
+        );
+        // Si `response` no trae JSON, el error incluye el texto devuelto para diagnóstico.
+        let agy_prose = r#"{"status":"SUCCESS","response":"Necesito más contexto del repo"}"#;
+        assert!(
+            parse_plan(agy_prose, &legacy_catalog(&[]), "Antigravity")
+                .unwrap_err()
+                .contains("Necesito más contexto")
         );
         let agy = r#"{"status":"ERROR","error":"authentication required"}"#;
         assert!(

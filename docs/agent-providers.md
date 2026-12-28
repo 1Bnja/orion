@@ -68,7 +68,7 @@ the planner picker after restarting Orion. The window shows only planners whose 
 | OpenCode | `opencode` (configured model) and one `opencode-<slug>` per favorite model | `opencode run --agent plan` (generic) or `opencode run -m <model> --agent plan`; prompt on stdin; `plan` agent is read-only; plan parsed from text | In the instructions |
 | Gemini CLI | `gemini` | `gemini --approval-mode plan -p Responde`; prompt on stdin; uses the account/model configured in Gemini | In the instructions |
 | Qwen Code | `qwen` | Same arguments as Gemini (`qwen` is a fork of Gemini CLI) | In the instructions |
-| Antigravity CLI | `antigravity` | `agy --mode plan --output-format json --json-schema <schema> --disable-slash-commands -p <prompt>`; prompt as an argument (not stdin); plan read from `structured_output` | Enforced by `--json-schema` |
+| Antigravity CLI | `antigravity` (configured model) and one `antigravity-<slug>` per model from `agy models` | `agy --mode plan --sandbox --settings '{"permissions":{"allow":["command(*)"]}}' [--model <model>] --output-format json --json-schema <schema>`; prompt on stdin; plan read from `structured_output` (falling back to `response`) | Enforced by `--json-schema` |
 
 Claude and Antigravity make the CLI enforce the schema and return it in `structured_output`;
 Gemini, Codex, Qwen and OpenCode receive the schema in the instructions and Orion parses the plan

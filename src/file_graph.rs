@@ -46,12 +46,59 @@ const IGNORED_DIRS: &[&str] = &[
     "vendor",
     ".idea",
     ".vscode",
+    ".godot",
+    ".gradle",
+    ".dart_tool",
+    ".svelte-kit",
+    ".nuxt",
+    ".astro",
+    "Pods",
+    "DerivedData",
+    "out",
+    "obj",
 ];
 
-/// Extensiones (en minúsculas) que entran al grafo.
-const EXTENSIONS: &[&str] = &[
-    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "c", "h", "cpp", "cc", "hpp", "css",
-    "scss", "html", "vue", "svelte", "md", "mdx", "go", "rb", "php", "lua", "sh", "zsh", "ps1",
+/// Extensiones (en minúsculas) excluidas del grafo: binarios, multimedia, metadatos de motor y
+/// lockfiles/sourcemaps. El resto de archivos de texto/código entran por defecto.
+const IGNORED_EXTENSIONS: &[&str] = &[
+    // Imágenes y vectores
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "svg", "tif", "tiff", "psd", "tga",
+    "dds", "exr", "hdr", "ctex", // Audio/video
+    "mp3", "wav", "ogg", "flac", "aac", "m4a", "mp4", "webm", "mov", "avi", "mkv",
+    // Fuentes
+    "ttf", "otf", "woff", "woff2", "eot", // Assets 3D / binarios / metadatos de motor
+    "glb", "gltf", "fbx", "blend", "dae", "3ds", "stl", "mesh", "scn", "bin", "dat", "pak", "wasm",
+    "import", "uid", "md5", "cache", // Comprimidos y compilados
+    "zip", "tar", "gz", "bz2", "xz", "7z", "rar", "exe", "dll", "so", "dylib", "a", "lib", "o",
+    "obj", "pdb", "class", "jar", "pyc", "pyo", "rlib", "rmeta",
+    // Documentos binarios, DBs y sourcemaps
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "sqlite", "sqlite3", "db", "lock", "map",
+];
+
+/// Nombres de archivo (en minúsculas) excluidos del grafo: control de git/SO y lockfiles.
+const IGNORED_FILES: &[&str] = &[
+    // Archivos de control de git/SO
+    ".gitignore",
+    ".gitattributes",
+    ".gitmodules",
+    ".gitkeep",
+    ".keep",
+    ".gdignore",
+    ".ds_store",
+    "thumbs.db",
+    // Lockfiles
+    "cargo.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "poetry.lock",
+    "uv.lock",
+    "gemfile.lock",
+    "composer.lock",
+    "pipfile.lock",
+    "flake.lock",
 ];
 
 /// Extensiones probadas al resolver imports relativos de JS/TS/Vue/Svelte sin extensión explícita.
@@ -115,12 +162,22 @@ pub(crate) fn load(root: &Path) -> Result<FileGraph, String> {
     for rel in paths {
         let full = root.join(&rel);
         let content = match std::fs::metadata(&full) {
-            Ok(meta) if meta.len() <= MAX_FILE_BYTES => std::fs::read_to_string(&full).ok(),
+            Ok(meta) if meta.len() <= MAX_FILE_BYTES => read_text_file(&full),
             _ => None,
         };
         items.push((rel, content));
     }
     Ok(build_graph(root.to_path_buf(), items, truncated))
+}
+
+/// Lee un archivo como UTF-8 si no contiene bytes NUL (`\0`), descartando binarios con
+/// extensiones inusuales.
+pub(super) fn read_text_file(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    if text.as_bytes().contains(&0) {
+        return None;
+    }
+    Some(text)
 }
 
 /// Construye un `FileGraph` en memoria a partir de pares `(ruta_relativa, contenido)`.
@@ -178,7 +235,7 @@ fn git_ls_files(root: &Path) -> Option<Vec<String>> {
             continue;
         };
         let norm = normalize_raw_path(raw);
-        if norm.is_empty() || !has_supported_ext(&norm) {
+        if norm.is_empty() || !is_graphable_file(&norm) {
             continue;
         }
         // `ls-files --cached` puede incluir archivos borrados del disco sin commitear.
@@ -226,7 +283,7 @@ fn walk_dir(root: &Path) -> Result<Vec<String>, String> {
                 } else {
                     format!("{prefix}/{name_str}")
                 };
-                if has_supported_ext(&rel) {
+                if is_graphable_file(&rel) {
                     files.push(rel);
                 }
             }
@@ -397,9 +454,21 @@ fn ext_lower(name: &str) -> Option<String> {
     Some(ext.to_lowercase())
 }
 
-fn has_supported_ext(path: &str) -> bool {
+fn is_graphable_file(path: &str) -> bool {
     let name = path.rsplit_once('/').map_or(path, |(_, n)| n);
-    ext_lower(name).is_some_and(|e| EXTENSIONS.contains(&e.as_str()))
+    if name.is_empty() {
+        return false;
+    }
+    let lower_name = name.to_ascii_lowercase();
+    if IGNORED_FILES.contains(&lower_name.as_str()) {
+        return false;
+    }
+    if let Some(ext) = ext_lower(name)
+        && IGNORED_EXTENSIONS.contains(&ext.as_str())
+    {
+        return false;
+    }
+    true
 }
 
 pub(super) fn file_stem(name: &str) -> &str {
@@ -427,7 +496,7 @@ pub(super) fn extract_links(
         "rb" => extract_ruby(node, content, index, out),
         "lua" => extract_lua(node, content, index, out),
         "php" => extract_php(node, content, index, out),
-        _ => {}
+        _ => extract_generic(node, content, index, out),
     }
 }
 
@@ -1377,6 +1446,239 @@ fn extract_call_arg(after_kw: &str) -> Option<&str> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Extractor genérico (fallback para lenguajes y formatos sin extractor propio)
+// ---------------------------------------------------------------------------
+
+/// Palabras clave habituales para sentencias de importación o herencia sin comillas.
+const GENERIC_IMPORT_KEYWORDS: &[&str] = &[
+    "import", "from", "use", "using", "include", "extends", "require",
+];
+
+/// Prefijos virtuales comunes (Godot, Dart/Flutter, bundlers, URIs locales) que se quitan antes
+/// de resolver la ruta contra el proyecto.
+const GENERIC_VIRTUAL_PREFIXES: &[&str] =
+    &["res://", "user://", "file://", "package:", "@/", "~/", "$/"];
+
+fn extract_generic(node: &FileNode, content: &str, index: &FileIndex, out: &mut Vec<usize>) {
+    for raw_line in content.lines() {
+        let line = strip_line_comments(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        // Paso A: rutas entre comillas ("..." / '...').
+        for lit in extract_quoted_literals(line) {
+            if !looks_like_quoted_path(lit) {
+                continue;
+            }
+            let rel = normalize_generic_path(lit);
+            if rel.is_empty() {
+                continue;
+            }
+            resolve_generic_candidate(node, rel, index, out);
+        }
+
+        // Paso B: sentencias de importación/herencia sin comillas (Java, C#, Kotlin, GDScript…).
+        for kw in GENERIC_IMPORT_KEYWORDS {
+            let Some(after) = line.strip_prefix(kw) else {
+                continue;
+            };
+            if !after.starts_with(char::is_whitespace) {
+                continue;
+            }
+            let mut rest = after.trim_start();
+            if rest.starts_with(['"', '\'']) {
+                break;
+            }
+            if let Some(after_static) = rest.strip_prefix("static")
+                && after_static.starts_with(char::is_whitespace)
+            {
+                rest = after_static.trim_start();
+            }
+            let Some(raw_tok) = rest.split_whitespace().next() else {
+                break;
+            };
+            let tok = raw_tok.trim_end_matches([';', ',', '{', '}', '(', ')', '*', '.', ':']);
+            if tok.is_empty()
+                || !tok.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':' | b'/')
+                })
+            {
+                break;
+            }
+            let rel = tok.replace("::", "/").replace('.', "/");
+            if !resolve_generic_in_ancestors(node, &rel, index, out)
+                && let Some((parent, _)) = rel.rsplit_once('/')
+            {
+                resolve_generic_in_ancestors(node, parent, index, out);
+            }
+            break;
+        }
+    }
+}
+
+/// Quita comentarios de línea (`//` y `#`) fuera de comillas dobles o simples.
+fn strip_line_comments(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut in_quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+        } else if b == b'#' || (b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/') {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
+}
+
+/// Extrae todos los literales entre comillas dobles o simples de una línea.
+fn extract_quoted_literals(line: &str) -> Vec<&str> {
+    let bytes = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            let start = i + 1;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    out.push(&line[start..i]);
+                    break;
+                }
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn looks_like_quoted_path(s: &str) -> bool {
+    if s.is_empty() || s.len() > 260 || is_external_url(s) {
+        return false;
+    }
+    if s.contains(['\n', '\r', '\t']) || matches!(s, "." | "..") {
+        return false;
+    }
+    s.contains(['/', '\\', '.'])
+}
+
+fn normalize_generic_path(s: &str) -> &str {
+    let without_query = s.split(['?', '#']).next().unwrap_or("").trim();
+    let mut rest = without_query;
+    for prefix in GENERIC_VIRTUAL_PREFIXES {
+        if rest.len() >= prefix.len()
+            && rest.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+        {
+            rest = &rest[prefix.len()..];
+            break;
+        }
+    }
+    rest.trim_start_matches('/')
+}
+
+/// Devuelve la carpeta actual y todos sus ancestros hasta la raíz `""`.
+fn ancestor_folders(folder: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut cur = folder;
+    loop {
+        out.push(cur);
+        if cur.is_empty() {
+            break;
+        }
+        match cur.rsplit_once('/') {
+            Some((parent, _)) => cur = parent,
+            None => cur = "",
+        }
+    }
+    out
+}
+
+fn resolve_generic_candidate(
+    node: &FileNode,
+    rel: &str,
+    index: &FileIndex,
+    out: &mut Vec<usize>,
+) -> bool {
+    if resolve_generic_in_ancestors(node, rel, index, out) {
+        return true;
+    }
+    // Si aún no coincide y tiene al menos dos segmentos (ej. `package:mi_app/modelos/usuario.dart`),
+    // prueba quitando el primer segmento bajo los ancestros y `src/`/`lib/`.
+    if let Some((_, tail)) = rel.split_once('/')
+        && !tail.is_empty()
+    {
+        return resolve_generic_in_ancestors(node, tail, index, out);
+    }
+    false
+}
+
+fn resolve_generic_in_ancestors(
+    node: &FileNode,
+    rel: &str,
+    index: &FileIndex,
+    out: &mut Vec<usize>,
+) -> bool {
+    let ancestors = ancestor_folders(&node.folder);
+    for &base in &ancestors {
+        if try_resolve_generic_path(base, rel, &node.ext, index, out) {
+            return true;
+        }
+    }
+    for &base in &ancestors {
+        for sub in ["src", "lib"] {
+            let dir = join_folder(base, sub);
+            if try_resolve_generic_path(&dir, rel, &node.ext, index, out) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn try_resolve_generic_path(
+    base: &str,
+    rel: &str,
+    node_ext: &str,
+    index: &FileIndex,
+    out: &mut Vec<usize>,
+) -> bool {
+    let Some(cand) = resolve_rel_path(base, rel) else {
+        return false;
+    };
+    if let Some(idx) = index.get(&cand) {
+        out.push(idx);
+        return true;
+    }
+    let name = cand.rsplit_once('/').map_or(cand.as_str(), |(_, n)| n);
+    if ext_lower(name).is_none()
+        && !node_ext.is_empty()
+        && let Some(idx) = index.get(&format!("{cand}.{node_ext}"))
+    {
+        out.push(idx);
+        return true;
+    }
+    false
+}
+
 fn is_external_url(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     lower.starts_with("http://")
@@ -1384,6 +1686,9 @@ fn is_external_url(s: &str) -> bool {
         || lower.starts_with("mailto:")
         || lower.starts_with("tel:")
         || lower.starts_with("data:")
+        || lower.starts_with("ws://")
+        || lower.starts_with("wss://")
+        || lower.starts_with("ftp://")
         || lower.starts_with('#')
         || lower.starts_with("//")
 }
@@ -1743,5 +2048,152 @@ mod tests {
         let huge_node = node(&graph, "huge.rs");
         assert_eq!(huge_node.outgoing, 0);
         assert_eq!(huge_node.incoming, 1);
+    }
+
+    #[test]
+    fn generalized_file_filter_includes_code_and_excludes_binaries_and_lockfiles() {
+        for included in [
+            "beegame/juego/combate.gd",
+            "beegame/escenas/combate.tscn",
+            "src/Program.cs",
+            "src/com/app/Main.java",
+            "src/main.zig",
+            "src/app/render/gpu/grid.wgsl",
+            "site/src/pages/index.astro",
+            "Makefile",
+            "docker/Dockerfile",
+            "Cargo.toml",
+        ] {
+            assert!(
+                is_graphable_file(included),
+                "debería incluirse en el grafo: {included}"
+            );
+        }
+
+        for excluded in [
+            "assets/logo.png",
+            "assets/icon.svg",
+            "assets/sprite.ctex",
+            "assets/sprite.png.import",
+            "Cargo.lock",
+            "site/package-lock.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "poetry.lock",
+            "algo.lock",
+            ".gitignore",
+            "beegame/.gdignore",
+            ".DS_Store",
+            "Thumbs.db",
+            "dist/app.js.map",
+            "bin/tool.exe",
+            "db/data.sqlite3",
+            "audio/music.ogg",
+            "fonts/mono.woff2",
+        ] {
+            assert!(
+                !is_graphable_file(excluded),
+                "debería excluirse del grafo: {excluded}"
+            );
+        }
+    }
+
+    #[test]
+    fn generic_extractor_resolves_godot_subproject_and_package_prefixes() {
+        let graph = build_from_sources(
+            PathBuf::from("beegame-repo"),
+            &[
+                (
+                    "beegame/juego/combate.gd",
+                    "extends Node\n\
+                     const ABEJA = preload(\"res://entidades/abeja.gd\")\n\
+                     var escena = load('res://juego/combate.tscn')\n\
+                     var titulo = \"Puntuación.\"\n\
+                     # const IGNORADO = preload(\"res://entidades/fantasma.gd\")\n",
+                ),
+                (
+                    "beegame/juego/combate.tscn",
+                    "[gd_scene load_steps=2 format=3]\n\
+                     [ext_resource type=\"Script\" path=\"res://juego/combate.gd\" id=\"1\"]\n\
+                     [ext_resource type=\"Script\" path=\"res://entidades/abeja.gd\" id=\"2\"]\n",
+                ),
+                ("beegame/entidades/abeja.gd", "class_name Abeja\n"),
+                ("beegame/entidades/fantasma.gd", "class_name Fantasma\n"),
+                (
+                    "mobile/lib/main.dart",
+                    "import 'package:mi_app/modelos/usuario.dart';\n",
+                ),
+                ("mobile/lib/modelos/usuario.dart", "class Usuario {}\n"),
+            ],
+        );
+
+        let pairs = edge_pairs(&graph);
+        assert!(pairs.contains(&("beegame/juego/combate.gd", "beegame/entidades/abeja.gd")));
+        assert!(pairs.contains(&("beegame/juego/combate.gd", "beegame/juego/combate.tscn")));
+        assert!(pairs.contains(&("beegame/juego/combate.tscn", "beegame/juego/combate.gd")));
+        assert!(pairs.contains(&("beegame/juego/combate.tscn", "beegame/entidades/abeja.gd")));
+        assert!(!pairs.contains(&("beegame/juego/combate.gd", "beegame/entidades/fantasma.gd",)));
+        assert!(pairs.contains(&("mobile/lib/main.dart", "mobile/lib/modelos/usuario.dart")));
+        assert_eq!(pairs.len(), 5);
+    }
+
+    #[test]
+    fn generic_extractor_handles_html_dotted_imports_comments_and_external_urls() {
+        let graph = build_from_sources(
+            PathBuf::from("polyglot"),
+            &[
+                (
+                    "web/index.html",
+                    "<link rel=\"stylesheet\" href=\"styles/main.css?v=2\">\n\
+                     <script src=\"./app.js#init\"></script>\n\
+                     <a href=\"https://example.com/styles/main.css\">ext</a>\n\
+                     <a href=\"mailto:dev@example.com\">mail</a>\n\
+                     <a href=\"#top\">top</a>\n",
+                ),
+                ("web/styles/main.css", "body {}\n"),
+                ("web/app.js", "console.log('ok');\n"),
+                (
+                    "java/src/com/app/Main.java",
+                    "// import com.app.Ignored;\n\
+                     import com.app.Util;\n",
+                ),
+                ("java/src/com/app/Util.java", "class Util {}\n"),
+                ("java/src/com/app/Ignored.java", "class Ignored {}\n"),
+                (
+                    "csharp/src/Program.cs",
+                    "using Core.Helper;\n\
+                     // using Core.Fake;\n",
+                ),
+                ("csharp/src/Core/Helper.cs", "class Helper {}\n"),
+                ("csharp/src/Core/Fake.cs", "class Fake {}\n"),
+            ],
+        );
+
+        let pairs = edge_pairs(&graph);
+        assert!(pairs.contains(&("web/index.html", "web/styles/main.css")));
+        assert!(pairs.contains(&("web/index.html", "web/app.js")));
+        assert!(pairs.contains(&("java/src/com/app/Main.java", "java/src/com/app/Util.java")));
+        assert!(!pairs.contains(&(
+            "java/src/com/app/Main.java",
+            "java/src/com/app/Ignored.java",
+        )));
+        assert!(pairs.contains(&("csharp/src/Program.cs", "csharp/src/Core/Helper.cs")));
+        assert!(!pairs.contains(&("csharp/src/Program.cs", "csharp/src/Core/Fake.cs")));
+        assert_eq!(pairs.len(), 4);
+    }
+
+    #[test]
+    fn load_skips_link_extraction_for_nul_containing_files() {
+        let dir = std::env::temp_dir().join(format!("orion-file-graph-nul-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("target.gd"), "extends Node\n").unwrap();
+        std::fs::write(dir.join("weird.custom"), b"preload(\"target.gd\")\0binary").unwrap();
+
+        let graph = load(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(graph.nodes.iter().any(|n| n.path == "weird.custom"));
+        assert!(graph.edges.is_empty());
     }
 }

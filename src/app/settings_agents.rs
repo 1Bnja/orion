@@ -416,6 +416,16 @@ fn agent_card(
                     &crate::cli_models::opencode_models(),
                     search,
                 ),
+                "agy" if broken.is_none() => cli_models(
+                    ui,
+                    new,
+                    &id,
+                    &crate::cli_models::antigravity_models(),
+                    crate::cli_models::antigravity_executor_id,
+                    crate::i18n::t(
+                        "Antigravity CLI no devolvió modelos: verifica tu sesión con `agy login`.",
+                    ),
+                ),
                 _ => {}
             }
         });

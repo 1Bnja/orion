@@ -137,6 +137,12 @@ pub(in crate::app) fn display_name(id: &str) -> String {
     {
         return model.name;
     }
+    if id.starts_with("antigravity-")
+        && let Some(model) = (crate::cli_models::antigravity_models().into_iter())
+            .find(|m| crate::cli_models::antigravity_executor_id(m) == id)
+    {
+        return model.name;
+    }
     if let Some(name) = crate::cli_models::claude_version_name(id) {
         return name;
     }
@@ -166,6 +172,8 @@ pub(in crate::app) fn member_group(id: &str) -> String {
         "Codex".into()
     } else if id.starts_with("opencode-") {
         "OpenCode".into()
+    } else if id == "antigravity-cli" || id.starts_with("antigravity-") {
+        "Antigravity CLI".into()
     } else if id.starts_with("ollama-") {
         "Ollama".into()
     } else if provider() {
@@ -179,7 +187,7 @@ pub(in crate::app) fn member_group(id: &str) -> String {
 /// «Predeterminado» (usa el modelo de la config del CLI).
 fn member_label(id: &str, group_size: usize) -> String {
     match id {
-        "codex" if group_size > 1 => t("Predeterminado").into(),
+        "codex" | "antigravity-cli" if group_size > 1 => t("Predeterminado").into(),
         _ => display_name(id),
     }
 }
@@ -208,10 +216,11 @@ const CHIP_GAP: f32 = 8.0;
 /// El equipo agrupado por CLI, siempre en el mismo orden. Dentro de Codex, el que usa el modelo de
 /// su config va primero, como en el planificador.
 fn team_groups(team: &[Member]) -> Vec<(String, Vec<&Member>)> {
-    const ORDER: [&str; 6] = [
+    const ORDER: [&str; 7] = [
         "Claude Code",
         "Codex",
         "OpenCode",
+        "Antigravity CLI",
         "Otros",
         "Ollama",
         "Tus agentes",
@@ -222,7 +231,7 @@ fn team_groups(team: &[Member]) -> Vec<(String, Vec<&Member>)> {
         // Un agente tuyo que corre un CLI con sección propia («opencode -m …») va con los de ese CLI.
         if group == "Tus agentes"
             && let Some(cli) = crate::agents::provider_for(&member.0.command)
-            && ORDER[..5].contains(&cli.name)
+            && ORDER[..6].contains(&cli.name)
         {
             group = cli.name.to_string();
         }
@@ -233,7 +242,7 @@ fn team_groups(team: &[Member]) -> Vec<(String, Vec<&Member>)> {
     }
     groups.sort_by_key(|(g, _)| ORDER.iter().position(|o| o == g).unwrap_or(ORDER.len()));
     for (_, members) in &mut groups {
-        members.sort_by_key(|m| m.0.id != "codex");
+        members.sort_by_key(|m| !matches!(m.0.id.as_str(), "codex" | "antigravity-cli"));
     }
     groups
 }
