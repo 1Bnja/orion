@@ -26,6 +26,9 @@ The release workflow uses the section for each tag as the GitHub Release notes.
   box downward.
 - **Showing or hiding the sidebar no longer stutters:** the terminal used to change size on every
   frame of the slide; now it does it once, at the end.
+- **Double-clicking a remote branch in the Git graph also pulls it**, so you land on its latest
+  commit. It only fast-forwards: if your local branch has diverged, or the pull fails, the switch
+  still happens, your commits stay as they were and Orion shows why.
 
 ## [1.5.0] - 2026-12-23
 

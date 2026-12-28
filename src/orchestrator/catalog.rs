@@ -63,6 +63,7 @@ pub(crate) fn all_planners() -> &'static [PlannerCli] {
         build_planners(
             &crate::cli_models::codex_models(),
             &crate::cli_models::opencode_models(),
+            &crate::cli_models::antigravity_models(),
         )
     })
 }
@@ -70,6 +71,7 @@ pub(crate) fn all_planners() -> &'static [PlannerCli] {
 pub(super) fn build_planners(
     codex: &[crate::cli_models::CliModel],
     opencode: &[crate::cli_models::CliModel],
+    antigravity: &[crate::cli_models::CliModel],
 ) -> Vec<PlannerCli> {
     let claude = |alias: &str, name: &str, about: &str| {
         let id = format!("claude-{alias}");
@@ -167,6 +169,16 @@ pub(super) fn build_planners(
             None,
         ),
     ]);
+    for model in antigravity {
+        all.push(PlannerCli {
+            id: crate::cli_models::antigravity_executor_id(model),
+            name: model.name.clone(),
+            group: "Antigravity CLI",
+            binary: "agy",
+            about: "Antigravity CLI de Google con este modelo (modo plan: solo lectura).".into(),
+            model: Some(model.slug.clone()),
+        });
+    }
     all
 }
 
@@ -210,6 +222,7 @@ pub(crate) fn catalog_with_sources(settings: &Settings) -> Vec<(Executor, Execut
         settings,
         &detected_codex_models(),
         &detected_opencode_models(),
+        &detected_antigravity_models(),
     )
 }
 
@@ -232,16 +245,26 @@ pub(super) fn detected_opencode_models() -> Vec<crate::cli_models::CliModel> {
     }
 }
 
-/// `catalog_with_sources` con los modelos de Codex a la vista. Claude Code no entra como agente
-/// detectado: sus modelos ya están, y uno más «con el modelo por defecto» sobraría. Codex, con su
-/// lista de modelos, entra con uno por modelo en vez del genérico; sin lista, como `codex`.
-/// Con OpenCode entran solo sus modelos favoritos (OpenCode lista más de cien), fijados con `-m`;
-/// sin ninguno, como `opencode`.
-/// Apagar `codex` apaga también sus modelos; cada modelo se puede apagar por su id.
+/// Lo mismo con Antigravity CLI.
+pub(super) fn detected_antigravity_models() -> Vec<crate::cli_models::CliModel> {
+    if cfg!(test) {
+        Vec::new()
+    } else {
+        crate::cli_models::antigravity_models()
+    }
+}
+
+/// `catalog_with_sources` con los modelos de cada CLI a la vista. Claude Code no entra como agente
+/// detectado: sus modelos ya están, y uno más «con el modelo por defecto» sobraría. Codex y
+/// Antigravity, con su lista de modelos, entran con uno por modelo en vez del genérico; sin lista,
+/// con el genérico. Con OpenCode entran solo sus modelos favoritos (OpenCode lista más de cien),
+/// fijados con `-m`; sin ninguno, como `opencode`.
+/// Apagar un proveedor apaga también sus modelos; cada modelo se puede apagar por su id.
 pub(super) fn catalog_from(
     settings: &Settings,
     codex: &[crate::cli_models::CliModel],
     opencode: &[crate::cli_models::CliModel],
+    antigravity: &[crate::cli_models::CliModel],
 ) -> Vec<(Executor, ExecutorSource)> {
     let mut all: Vec<_> = CLAUDE
         .iter()
@@ -279,6 +302,9 @@ pub(super) fn catalog_from(
                 "codex" if !codex.is_empty() => Some((codex, crate::cli_models::codex_executor)),
                 "opencode" if !favorites.is_empty() => {
                     Some((&favorites[..], crate::cli_models::opencode_executor))
+                }
+                "agy" if !antigravity.is_empty() => {
+                    Some((antigravity, crate::cli_models::antigravity_executor))
                 }
                 _ => None,
             };
