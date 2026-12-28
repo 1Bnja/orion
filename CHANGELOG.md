@@ -8,8 +8,17 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-27
+
+**If you are on 1.4.0 or older, download this version by hand once** from
+[orioncat.app](https://orioncat.app): those versions can no longer update themselves from GitHub.
+
 ### Added
 
+- **Antigravity models in the orchestrator:** each model of your Antigravity CLI can be the planner
+  or receive subtasks, as with Codex. Without a list, the model configured in the CLI is used.
+- **More languages in the file map:** Godot, C#, Java, Kotlin, Dart, HTML, Astro and other text
+  files now appear with their links. Images, binaries and lockfiles stay out.
 - **Smoother navigation:** project folders and the sections of the Git graph and Settings unfold and
   fold back, with an arrow that turns; the highlight of the active tab slides to the new one; tabs,
   Settings sections and notices fade in; menus grow from where you clicked, and buttons and rows
@@ -29,6 +38,14 @@ The release workflow uses the section for each tag as the GitHub Release notes.
 - **Double-clicking a remote branch in the Git graph also pulls it**, so you land on its latest
   commit. It only fast-forwards: if your local branch has diverged, or the pull fails, the switch
   still happens, your commits stay as they were and Orion shows why.
+- **The Antigravity planner can look through the repository:** it runs in Antigravity's sandbox with
+  permission to use commands, which it needs to list and search files.
+
+### Fixed
+
+- **Long tasks with the Antigravity planner:** the task no longer travels as a command argument,
+  which had a length limit and quoting problems on Windows, and a plan that arrives as text is
+  read too.
 
 ## [1.5.0] - 2026-12-23
 
