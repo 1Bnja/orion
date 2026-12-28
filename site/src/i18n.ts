@@ -10,7 +10,7 @@ export const t = {
   en: {
     title: "Orion: a terminal for working with coding agents",
     description:
-      "The agentic terminal for coding with every AI provider you already use. Orion plans the work and runs Claude Code, Codex, Gemini CLI and more in parallel, each on its own branch. For Windows, macOS and Linux.",
+      "The agentic terminal for coding with every AI provider you already use. Orion plans the work and runs Claude Code, Codex, Gemini CLI and more in parallel, each on its own branch. For Windows, macOS and Linux. Free and open source.",
     ogDescription: "A terminal for working with coding agents.",
     logoAlt: "Orion's icon: a winking cat face",
     navLabel: "Main",
@@ -23,7 +23,7 @@ export const t = {
     download: "Download Orion",
     downloadFor: "Download for",
     // La línea bajo los botones; con la versión publicada, si se pudo leer al compilar.
-    meta: (v: string) => `${v ? `Orion ${v} for` : "For"} Windows, macOS and Linux.`,
+    meta: (v: string) => `${v ? `Orion ${v} for` : "For"} Windows, macOS and Linux. Free and open source.`,
     // El orquestador del inicio. Los textos son los de la app (src/i18n/agents.rs), para que la
     // demo diga lo mismo que Orion.
     orc: {
@@ -129,7 +129,7 @@ export const t = {
     termP: "Every command and its output form a block labeled with its result and duration, such as <code>✓ 120 ms</code>. Failed commands stand out in red. You can copy and collapse any block, and jump between them with <span class='keys'><kbd>Ctrl</kbd>+<kbd>↑</kbd></span> (<span class='keys'><kbd>Cmd</kbd>+<kbd>↑</kbd></span> on macOS). Tabs live in a sidebar grouped by repository, with split panes and a command palette for every action.",
     termFacts: [
       "Orion is written in Rust and rendered on the GPU. It ships as a single binary, with no server and no telemetry.",
-      "It runs the shell you already use, whether that is PowerShell, cmd or WSL on Windows, or zsh, bash, fish or PowerShell on macOS and Linux. Command blocks are available in PowerShell and zsh.",
+      "It runs the shell you already use, whether that is PowerShell, cmd or WSL on Windows, or zsh, bash, fish or PowerShell on macOS and Linux. Command blocks work in PowerShell, zsh and bash.",
       "It blends in with your system, with Mica or acrylic on Windows 11 and vibrancy on macOS, and comes with seven themes, any font you like and five languages.",
     ],
     // El grafo de git no lleva textos: este es el que leen los lectores de pantalla.
@@ -141,7 +141,16 @@ export const t = {
     gitAlt: "A Git graph: a feature branch leaves main, three agents work on their own branches, each one merges back, and the pull request returns to main.",
     downloadH: "Download",
     latest: "The latest version.",
-    free: "Free, with no accounts and no telemetry.",
+    free: "Free and open source, with no accounts and no telemetry.",
+    viewOnGitHub: "View on GitHub",
+    ossH: "Open source.",
+    ossP: "Orion is released under the MIT license. You can read the code, report a problem, send a change or build it yourself with a stable Rust toolchain.",
+    source: "Source code",
+    issues: "Issues",
+    contributing: "How to contribute",
+    changelog: "Changelog",
+    license: "MIT license",
+    releases: "All releases on GitHub",
     // Lo que dice el README de cada descarga (Instalación), corto.
     platforms: { windows: "x64, portable", macos: "Apple Silicon and Intel, macOS 11 or later", linux: "x86_64, X11 and Wayland" },
     checksums: "Every file comes with its SHA-256 checksum.",
@@ -152,7 +161,7 @@ export const t = {
   es: {
     title: "Orion: una terminal para trabajar con agentes",
     description:
-      "La terminal agéntica para programar con todos los proveedores de IA que ya usas. Orion planifica el trabajo y ejecuta Claude Code, Codex, Gemini CLI y más en paralelo, cada uno en su rama. Para Windows, macOS y Linux.",
+      "La terminal agéntica para programar con todos los proveedores de IA que ya usas. Orion planifica el trabajo y ejecuta Claude Code, Codex, Gemini CLI y más en paralelo, cada uno en su rama. Para Windows, macOS y Linux. Gratis y de código abierto.",
     ogDescription: "Una terminal para trabajar con agentes.",
     logoAlt: "El ícono de Orion: la cara de un gato que guiña un ojo",
     navLabel: "Principal",
@@ -164,7 +173,7 @@ export const t = {
     lead: "Orion coordina los agentes de código que ya usas: Claude Code, Codex, Gemini CLI y más. Describes la tarea una vez y Orion la planifica y ejecuta los agentes en paralelo, cada uno en su rama.",
     download: "Descargar Orion",
     downloadFor: "Descargar para",
-    meta: (v: string) => `${v ? `Orion ${v} para` : "Para"} Windows, macOS y Linux.`,
+    meta: (v: string) => `${v ? `Orion ${v} para` : "Para"} Windows, macOS y Linux. Gratis y de código abierto.`,
     orc: {
       repo: "api",
       ask: "¿Qué quieres lograr en {repo}?",
@@ -268,7 +277,7 @@ export const t = {
     termP: "Cada comando y su salida forman un bloque con su resultado y su duración, como <code>✓ 120 ms</code>. Los comandos que fallan se marcan en rojo. Puedes copiar y plegar cada bloque, y saltar entre ellos con <span class='keys'><kbd>Ctrl</kbd>+<kbd>↑</kbd></span> (<span class='keys'><kbd>Cmd</kbd>+<kbd>↑</kbd></span> en macOS). Las pestañas van en una barra lateral, agrupadas por repo, con paneles divididos y una paleta de comandos para cada acción.",
     termFacts: [
       "Orion se escribió en Rust y se dibuja en la GPU. Es un solo binario, sin servidor y sin telemetría.",
-      "Usa la shell que ya tienes, sea PowerShell, cmd o WSL en Windows, o zsh, bash, fish o PowerShell en macOS y Linux. Los bloques de comandos están disponibles en PowerShell y zsh.",
+      "Usa la shell que ya tienes, sea PowerShell, cmd o WSL en Windows, o zsh, bash, fish o PowerShell en macOS y Linux. Los bloques de comandos funcionan en PowerShell, zsh y bash.",
       "Se integra con tu sistema, con las transparencias nativas de Windows 11 (Mica y acrílico) y de macOS, y trae siete temas, la fuente que quieras y cinco idiomas.",
     ],
     gitH: "Todas las ramas, en un grafo.",
@@ -278,7 +287,16 @@ export const t = {
     gitAlt: "Un grafo de Git: una rama de trabajo sale de main, tres agentes trabajan cada uno en su rama, cada una se fusiona y la pull request vuelve a main.",
     downloadH: "Descargar",
     latest: "La última versión.",
-    free: "Gratis, sin cuentas y sin telemetría.",
+    free: "Gratis y de código abierto, sin cuentas ni telemetría.",
+    viewOnGitHub: "Ver en GitHub",
+    ossH: "Código abierto.",
+    ossP: "Orion se publica con licencia MIT. Puedes leer el código, avisar de un problema, enviar un cambio o compilarlo tú con la versión estable de Rust.",
+    source: "Código fuente",
+    issues: "Issues",
+    contributing: "Cómo contribuir",
+    changelog: "Registro de cambios",
+    license: "Licencia MIT",
+    releases: "Todas las versiones en GitHub",
     platforms: { windows: "x64, portátil", macos: "Apple Silicon e Intel, desde macOS 11", linux: "x86_64, X11 y Wayland" },
     checksums: "Cada archivo trae su suma de verificación SHA-256.",
     supportP: "Si Orion te ahorra tiempo, puedes apoyar su desarrollo.",
