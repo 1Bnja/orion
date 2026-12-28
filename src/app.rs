@@ -35,10 +35,12 @@ mod home;
 #[cfg(target_os = "macos")]
 mod macmenu;
 mod menu;
+mod motion;
 mod orchestrate;
 mod overlay;
 mod palette;
 mod panes;
+mod popmenu;
 mod project;
 mod render;
 mod restore;
@@ -494,6 +496,8 @@ pub(crate) struct Orion {
     focused: bool,
     /// La barra lateral de pestañas está oculta: la terminal usa todo el ancho.
     sidebar_hidden: bool,
+    /// Cuánto se ve la barra lateral en este frame, de 0 a 1: entre medio, se está deslizando.
+    sidebar_shown: f32,
     /// Aviso breve ("Salida copiada") y desde cuándo se muestra.
     toast: Option<(String, Instant)>,
     /// La limpieza de worktrees en curso: avisa su resumen al terminar.
@@ -881,6 +885,7 @@ impl Orion {
         crate::renderer::set_grid(grid_renderer);
         apply_font(&cc.egui_ctx, &settings.font.family);
         menu::apply_theme(&cc.egui_ctx, &settings);
+        motion::install(&cc.egui_ctx);
         // Sobre la escala de Windows, que eframe ya respeta (pixels_per_point = sistema × zoom).
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         // Real OS windows for child viewports (settings), not popups trapped in the terminal.
@@ -908,6 +913,7 @@ impl Orion {
             saved: project::load_saved(),
             focused: true,
             sidebar_hidden: false,
+            sidebar_shown: 1.0,
             toast: None,
             cleaning: None,
             graph_cache_job: None,
@@ -2175,7 +2181,7 @@ impl Orion {
         let menu_open = self.menu.open || self.palette.open || self.project.open || renaming;
         // The panes float inside the frame: a gap on the right, below and between them. The
         // title bar and the sidebar already frame the other two sides.
-        let left = if self.sidebar_hidden { PANE_GAP } else { 0.0 };
+        let left = PANE_GAP * (1.0 - self.sidebar_shown);
         let inner = egui::Rect::from_min_max(
             area.min + egui::vec2(left, 0.0),
             area.max - egui::Vec2::splat(PANE_GAP),
@@ -2259,6 +2265,10 @@ impl Orion {
             // Cada panel dibuja en su pedazo; id_salt separa los ids de egui de un panel y otro.
             let mut pane_ui = ui.new_child(egui::UiBuilder::new().max_rect(terminal).id_salt(id));
             let active = Some(id) == focus;
+            // Mientras la barra lateral se desliza, la terminal conserva sus columnas (se recorta)
+            // y se acomoda una sola vez al final: rehacer el historial y avisarle a la shell en
+            // cada frame era lo que trababa la animación.
+            session.hold_grid = self.sidebar_shown > 0.0 && self.sidebar_shown < 1.0;
             open_menu |= session.draw(&mut pane_ui, &self.settings.font, menu_open, active);
             // Con varios paneles, cada uno tiene arriba a la derecha su asa (para llevarlo a
             // otro lugar) y su × (lo saca de la vista; la terminal sigue en la barra lateral).
@@ -2324,6 +2334,9 @@ impl Orion {
                 let dim = egui::Color32::from_black_alpha(if theme().is_light() { 16 } else { 60 });
                 ui.painter().rect_filled(rect, PANE_RADIUS, dim);
             }
+            // La terminal que recién aparece (otra pestaña, un panel nuevo) entra con un fundido.
+            let key = egui::Id::unique(("panel", id));
+            motion::veil(ui, key, rect, PANE_RADIUS, theme().bg);
             // A thin border. It takes the accent on the pane that asks for attention and,
             // with several panes, a softer accent on the one that has the focus.
             // Un panel de worktree lo lleva teñido del acento, como su banda: no se confunde
@@ -2421,6 +2434,8 @@ impl Orion {
                     Content::Terminal(_) | Content::Orchestrate(_) => {}
                 }
             });
+        let key = egui::Id::unique(("panel", self.tabs.get(i).map(|tab| tab.id)));
+        motion::veil(ui, key, inner, PANE_RADIUS, theme().bg);
         let stroke = egui::Stroke::new(1.0, theme().line());
         ui.painter()
             .rect_stroke(inner, PANE_RADIUS, stroke, egui::StrokeKind::Inside);
@@ -3065,7 +3080,14 @@ impl eframe::App for Orion {
         {
             session.write(if focused { b"\x1b[I" } else { b"\x1b[O" });
         }
+        if focused && !self.focused {
+            motion::follow_system(&ctx);
+        }
         self.focused = focused;
+        // El mismo reloj y la misma curva que el panel de egui (`Panel::show_collapsible`), y antes
+        // que él: los dos terminan de deslizarse en el mismo frame.
+        self.sidebar_shown =
+            ctx.animate_bool_responsive(egui::Id::unique("barra-lateral"), !self.sidebar_hidden);
 
         // Archivos arrastrados: las fuentes se instalan; el resto se escribe como rutas, como un pegado.
         let dropped: Vec<PathBuf> = ui.input(|i| {

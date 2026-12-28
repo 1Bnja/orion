@@ -71,7 +71,7 @@ fn shortcut_text(keys: &str, mac: bool) -> String {
     text
 }
 
-fn shortcut(keys: &str) -> String {
+pub(super) fn shortcut(keys: &str) -> String {
     shortcut_text(keys, cfg!(target_os = "macos"))
 }
 
@@ -120,11 +120,7 @@ impl Orion {
         ui.painter().rect_filled(area, 0.0, frame);
         // El mismo marco que los paneles de la terminal (`draw_panes`): junto a la barra lateral
         // no hay hueco a la izquierda, así el inicio y la terminal quedan en el mismo lugar.
-        let left = if self.sidebar_hidden {
-            super::PANE_GAP
-        } else {
-            0.0
-        };
+        let left = super::PANE_GAP * (1.0 - self.sidebar_shown);
         let inner = egui::Rect::from_min_max(
             area.min + egui::vec2(left, 0.0),
             area.max - egui::Vec2::splat(super::PANE_GAP),

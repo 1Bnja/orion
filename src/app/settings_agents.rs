@@ -3,6 +3,7 @@
 
 use super::Orion;
 use super::chrome::{LOGO_SPACE, RADIUS, draw_logo, medium, search_field, toggle};
+use super::motion;
 use super::orchestrate::{display_name, group_name, member_group};
 use super::settings::{disclosure, dropdown, group_heading, setting_row};
 use crate::agents::{Located, PROVIDERS, Provider, locate, slug};
@@ -328,14 +329,16 @@ fn known_agents(ui: &mut egui::Ui, new: &mut Settings, panel: &mut AgentsPanel) 
     if disclosure(ui, &title, panel.show_missing) {
         panel.show_missing = !panel.show_missing;
     }
-    if panel.show_missing {
+    let id = ui.scope_id().with("otros-agentes");
+    let shown = motion::openness(ui.ctx(), id, panel.show_missing);
+    motion::reveal(ui, id, shown, |ui| {
         ui.add_space(4.0);
         for provider in missing {
             setting_row(ui, provider.name, t(provider.about), |ui| {
                 copy_button(ui, provider.install);
             });
         }
-    }
+    });
 }
 
 /// Una tarjeta por agente instalado: logo, nombre, de dónde es y si recibe tareas del orquestador.
@@ -415,6 +418,16 @@ fn agent_card(
                     new,
                     &crate::cli_models::opencode_models(),
                     search,
+                ),
+                "agy" if broken.is_none() => cli_models(
+                    ui,
+                    new,
+                    &id,
+                    &crate::cli_models::antigravity_models(),
+                    crate::cli_models::antigravity_executor_id,
+                    crate::i18n::t(
+                        "Antigravity CLI no devolvió modelos: verifica tu sesión con `agy login`.",
+                    ),
                 ),
                 _ => {}
             }
