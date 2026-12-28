@@ -5,7 +5,7 @@
 <h1 align="center">Orion</h1>
 
 <p align="center">
-  The agentic terminal for coding with every AI provider you already use.
+  The open-source (MIT) agentic terminal for coding with every AI provider you already use.
 </p>
 
 <p align="center">
@@ -16,9 +16,11 @@
 
 <p align="center">
   <a href="https://orioncat.app"><b>orioncat.app</b></a> |
-  <a href="https://github.com/1Bnja/orion/releases/latest">Download</a> |
+  <a href="#installation">Download</a> |
   <a href="docs/configuration.md">Configuration</a> |
-  <a href="CHANGELOG.md">Changelog</a>
+  <a href="CHANGELOG.md">Changelog</a> |
+  <a href="https://github.com/1Bnja/orion/issues">Issues</a> |
+  <a href="#contributing">Contributing</a>
 </p>
 
 <p align="center">
@@ -43,15 +45,14 @@ ships as a single binary with no server and no telemetry.
 
 ## How it works
 
-1. Open the orchestrator tab from the command palette (**Orchestrate a task with agents**) and
-   describe what you want done. You can paste images into the task; hovering an image's name shows
-   a thumbnail and its path.
-2. A planner agent splits the work into independent subtasks, chooses an executor for each one
-   and maps the dependencies between them. You can edit any of it before launching. Attached
-   images travel with the task as absolute paths, so the planner can use them in the subtasks that
-   need them.
-3. Orion opens one tab per subtask, each in its own worktree and branch, and runs them in rounds
-   as their dependencies are completed.
+1. Open the project's orchestrator tab (beside the Git graph) and describe what you want done.
+   You can paste images or use `+` to attach an image, a project file or folder, a document or a
+   link.
+2. A planner agent splits the work into subtasks on a vertical board with rounds and dependencies,
+   chooses an executor for each one, and warns when subtasks touch the same files so you can
+   serialize them (**Chain**). You can edit any of it before launching.
+3. Orion opens one tab per subtask, each in its own worktree and branch, runs them in rounds as
+   their dependencies complete, and surfaces a notice for the first subtask that needs you.
 4. You review what each agent changed on its branch, merge it or discard it, and Orion cleans up
    the worktrees afterwards.
 
@@ -62,13 +63,15 @@ ships as a single binary with no server and no telemetry.
 - Plans with any supported CLI you have installed: Claude Code, Codex, Gemini CLI, Qwen Code,
   Antigravity or OpenCode. See [agents and executors](docs/agent-providers.md) for the full list
   and what each one can do.
-- Assigns each subtask the most cost-effective executor that fits it, and lets you switch it per
-  subtask before launching.
-- An editable plan: rename subtasks, rewrite prompts, add or remove them, and edit the dependency
-  graph.
-- Attach images to the task by pasting them from the clipboard. Each one is saved as a PNG, can be
-  removed with its X before planning, and shows a thumbnail and its path when hovered.
-- Live progress for every agent: its round, elapsed time and latest line of activity.
+- Asks Claude Code for the latest Opus, Sonnet, Haiku and Fable without updating Orion (or pin an
+  older version with `[[executor]]`), and assigns each subtask the most cost-effective executor.
+- A vertical board for planning and tracking: rename subtasks, rewrite prompts, add or remove
+  them, edit dependencies, spot file clashes and click **Chain** to run conflicting subtasks in
+  order.
+- Attach context from `+` (images, project files or folders, documents, links) or paste
+  screenshots from the clipboard.
+- Live progress for every agent: its round, elapsed time, latest line of activity, and a top
+  notice showing the first subtask that needs you.
 - Team-wide rules (such as "run the tests" or "commit on your branch") written once in
   `.orion/instructions.md` and added to every subtask.
 - A **Test** button on each subtask opens a terminal in its worktree and types the command from
@@ -108,10 +111,19 @@ ships as a single binary with no server and no telemetry.
 
 ### Git, built in
 
-- A branch and commit graph with search, ref labels and commit details.
+- A branch and commit graph with search, ref labels and commit details. Double-click anywhere in
+  the graph (commits, local or remote branches, tags) to switch branches.
 - Fetch, pull, push, branches, stashes, merges and pull requests from the same view.
 - Stage changes by file or by hunk before committing.
-- An interactive map of the files in a folder and the links between them.
+- An interactive map of the files in a folder and the links between them, with the option to send a
+  file and its dependencies straight to the orchestrator.
+
+From the terminal, `orion graph` queries the cached dependency graph (`query`, `summary`, `path`,
+`refresh`, `list`, `clear`) without rescanning the repo:
+
+```sh
+orion graph query src/app.rs
+```
 
 ### A terminal worth using on its own
 
@@ -140,6 +152,8 @@ never run automatically. The assistant is disabled by default.
 - **Themes:** seven built-in dark and light themes, including Tokyo Night, Catppuccin, Dracula
   and Gruvbox.
 - **Native translucency:** Mica or acrylic on Windows 11 and vibrancy on macOS.
+- **Motion:** smooth UI transitions that respect "Reduce motion" on macOS and disabled animation
+  effects on Windows.
 - **Fonts:** any installed font, or drop a `.ttf` / `.otf` file onto the window.
 - **Shells:** PowerShell, Windows PowerShell, cmd and WSL on Windows; zsh, bash, fish and
   PowerShell on macOS and Linux.
@@ -152,8 +166,12 @@ never run automatically. The assistant is disabled by default.
 
 ## Installation
 
-Download the latest build for your platform from the
-[Orion website](https://orioncat.app).
+Download the latest build for your platform from [orioncat.app](https://orioncat.app) (or from
+[GitHub Releases](https://github.com/1Bnja/orion/releases/latest)). Updates are served from
+`downloads.orioncat.app`.
+
+> If you are on 1.4.0 or older, download 1.5.0 or later manually once: older versions can no
+> longer update themselves from GitHub.
 
 ### Windows
 
@@ -275,13 +293,22 @@ from files already on your disk.
 
 ## Contributing
 
-Issues and pull requests are welcome. Before opening a pull request, make sure the same checks
-that run in CI pass on your machine:
+Issues and pull requests are welcome — target the `develop` branch (`main` only accepts PRs from
+`develop`). Before opening a pull request, make sure the same checks that run in CI pass on your
+machine:
 
 ```sh
 cargo fmt
 cargo clippy --all-targets -- -D warnings
 cargo test
+```
+
+To work on the landing page (outside the Rust CI):
+
+```sh
+cd site
+npm ci
+npm run dev
 ```
 
 [`AGENTS.md`](AGENTS.md) describes the project structure and conventions. Every source file starts
